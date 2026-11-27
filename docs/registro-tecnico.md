@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **5** · aggiornato il 26/11/2026 (attività 01 DA COLLAUDARE, pubblicata in Preview con `7a05bdc` su `feature/access-management-v1`; P12 MITIGATO, NON RISOLTO; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **6** · aggiornato il 27/11/2026 (correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; attività 01 DA COLLAUDARE; P12 MITIGATO, NON RISOLTO; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -139,7 +139,9 @@ L'Atlante del 2–3/11 prevale.
 | Commit | Contenuto |
 |---|---|
 | `4949ba5` | `main`, Production |
-| `7a05bdc` | P12: importi simulati su dati non verificati indicati «NON VERIFICATI» (Preview attuale, deploy Vercel riuscito il 26/11/2026) |
+| `66fd2e4` | Versace Elios: potenze equivalenti una volta con le fonti, unità non ripetute (Preview attuale, deploy Vercel riuscito il 27/11/2026) |
+| `ae67ae5` | Registro: pubblicazione Preview `7a05bdc` (Preview) |
+| `7a05bdc` | P12: importi simulati su dati non verificati indicati «NON VERIFICATI» (Preview) |
 | `7e710a9` | Registro: commit P12, P12 MITIGATO NON RISOLTO (Preview) |
 | `6c7c94e` | P12: quantità in kW ambigue bloccano la proposta definitiva (Preview) |
 | `011cb08` | Registro: attività 01 DA COLLAUDARE (Preview) |
@@ -364,7 +366,9 @@ Fonte: screenshot di Tony della Preview `7a05bdc`. Bolletta `EE21738_2026_VERSAC
 - P-C2: non aggiungere l'unità quando il testo stampato ne contiene già una; altrimenti mostrarla in forma leggibile («€/kWh»).
 - P-C3 (rinviata all'attività 02): mostrare nel tracciato l'esito della riconciliazione sintetica/dettaglio, che oggi si calcola solo nel motore.
 
-**Correzione applicata in locale (27/11/2026, autorizzazioni di Tony delle 12:49Z e 13:23Z, NON committata)**
+**Correzione (27/11/2026, autorizzazioni di Tony delle 12:49Z e 13:23Z; commit, push e Preview autorizzati alle 13:38Z)**
+- Commit `66fd2e4` (diff SHA-256 `1adf5ec2…be2df`, 4 file), push lineare `7a05bdc..66fd2e4` su `feature/access-management-v1` insieme al registro `ae67ae5`. Deploy Vercel Preview riuscito («Deployment has completed», ambiente Preview). Nessun merge su `main`; Production invariata a `4949ba5`.
+- Stato: attività 01 DA COLLAUDARE; P12 MITIGATO, NON RISOLTO.
 - Perimetro: `reading/bill-field-trace.ts`, `components/BillFieldTrace.tsx` (dalle 13:23Z), `tests/bill-field-trace.smoke.mjs`, questo registro. Lettore, estrazione, completamento del profilo, motore, CTE, API e dati ARERA/GME invariati.
 - C1 risolto in presentazione:
   - le quantità in kW uguali come numero e riferite allo stesso periodo sono un solo valore («3 kW»);
@@ -394,6 +398,7 @@ Fonte: screenshot di Tony della Preview `7a05bdc`. Bolletta `EE21738_2026_VERSAC
 - Nessuna verifica sul PDF reale né sulla lettura salvata della bolletta Versace.
 - Le righe di dettaglio non portano la pagina (`reading/bill-reader-map.ts` non la passa): per esse la fonte ha pagina vuota. Correggerlo richiede una modifica del lettore, non autorizzata.
 - Il resto dello stile della tabella (stati di affidabilità, schermi stretti) resta all'attività 03.
+- Collaudo sul PDF originale Versace NON eseguito; collaudo funzionale nell'app NON eseguito (Preview non raggiungibile dall'ambiente, nessun accesso).
 - La visualizzazione è verificata sul sorgente, non nell'app.
 - P12: MITIGATO, NON RISOLTO.
 - Il calcolo della quota potenza e P12 nel completamento del profilo restano come prima (attività 06).
