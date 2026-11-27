@@ -349,10 +349,12 @@ function bta6PowerChecks(context: Context, bill: StructuredBillExtraction, power
   }
   if (upTo30 && committed !== null && months) {
     if (documented) {
-      // The power the calculation uses (calculation/trusted-ee-supply-context.ts, regulated-ee.ts, not changed): the maximum
-      // drawn when read, for a one-month bill; otherwise the committed power.
+      // The power the calculation really uses today (calculation/trusted-ee-supply-context.ts `regulatoryPowerBasis`, applied by
+      // regulated-ee.ts `powerComponent` to every month): the maximum drawn when read (printed, or completed from the kW lines),
+      // otherwise the committed power; one value for all the months of the bill. Tony 27/11, 17:07: the multi-month committed
+      // power at regulated-ee.ts:226 is never used, so it is not assumed here either.
       const maximumKw = text ? italianNumber(text.replace(/\s*kW$/i, "")) : null;
-      const calculationKw = maximumKw !== null && months.length === 1 ? maximumKw : committed;
+      const calculationKw = maximumKw ?? committed;
       const differing = months.filter((month) => Math.abs((documented.get(month) ?? -1) - calculationKw) > 0.001);
       if (!differing.length) return;
       issue(context, "BTA6_POWER_BASIS_MISMATCH", "BLOCCANTE", "potenzaMassima", `${label}: la bolletta fattura la quota potenza su ${differing.map((month) => `${String(documented.get(month)).replace(".", ",")} kW (${month})`).join(", ")}, il calcolo userebbe ${String(calculationKw).replace(".", ",")} kW. Proposta definitiva non disponibile.`);

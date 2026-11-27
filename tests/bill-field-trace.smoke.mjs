@@ -423,7 +423,17 @@ console.log("BTA6_POWER=PASS");
   // Blocked as a mismatch: the bill bills a power the calculation would not use.
   blockedBy(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22")] })), "BTA6_POWER_BASIS_MISMATCH");
   blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("13,4", "01/08/2026-31/08/2026"), kw("15", "01/09/2026-30/09/2026")] })), "BTA6_POWER_BASIS_MISMATCH");
-  blockedBy(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18", "01/08/2026-31/08/2026"), kw("18", "01/09/2026-30/09/2026")] })), "BTA6_POWER_BASIS_MISMATCH");
+  // Tony 27/11, 17:07 (defect 2 of 311169c): over several months the calculation applies the maximum read to every month (the
+  // committed power at regulated-ee.ts:226 is never used). Coincident: allowed; billed committed but maximum printed: blocked.
+  assert.deepEqual(bta6(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18", "01/08/2026-31/08/2026"), kw("18", "01/09/2026-30/09/2026")] }))), [], "two months, maximum = billed kW in both");
+  const defect = run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22", "01/08/2026-31/08/2026"), kw("22", "01/09/2026-30/09/2026")] }));
+  blockedBy(defect, "BTA6_POWER_BASIS_MISMATCH");
+  assert.ok(defect.openIssues.find((item) => item.code === "BTA6_POWER_BASIS_MISMATCH").message.includes("il calcolo userebbe 18 kW"));
+  // Different monthly maxima billed month by month: the calculation uses one value (the highest), so blocked.
+  blockedBy(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "15", dettaglio: [kw("13,4", "01/08/2026-31/08/2026"), kw("15", "01/09/2026-30/09/2026")] })), "BTA6_POWER_BASIS_MISMATCH");
+  // One month: coincident maximum and billed kW, allowed.
+  assert.deepEqual(bta6(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18")] }))), [], "one month, maximum = billed kW");
+  assert.equal(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18")] })).definitiveAllowed, true);
   // Ambiguous stays ambiguous (P12 kept), also with a documented month next to it.
   blockedBy(run(SMALL({ dettaglio: [kw("22"), kw("2l2")] })), "POWER_QUANTITY_AMBIGUOUS");
   // Above 30 kW: unchanged, lines on the committed power do not unblock.
