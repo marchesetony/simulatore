@@ -397,4 +397,37 @@ console.log("SOURCES_SHOWN=PASS");
   assert.ok(!open(run(LARGE({ livelloTensione: "MT", tensioneStampata: "20.000 V" }))).some((code) => code.startsWith("BTA6_")));
 }
 console.log("BTA6_POWER=PASS");
+
+// 16. BTA6 up to 30 kW, documented base (Tony 27/11/2026, 16:15): not blocked when the €/kW lines document, for every billed
+//     month, the kW the power quota is billed on and the calculation uses the same power. Available = committed + 10% is never a
+//     proof of the limiter; one peak is never spread over several months; above 30 kW nothing changes.
+{
+  const biz = (impegnata, disponibile, extra = {}) => ({ tipoCliente: "ALTRI_USI", tipoClienteStampato: "Altri usi", intestatario: "AZIENDA PROVA SRL", codiceFiscalePartitaIva: "01234567890", potenzaImpegnataKw: impegnata, potenzaDisponibileKw: disponibile, ...extra });
+  const SMALL = (extra) => biz("22", "24,2", extra), LARGE = (extra) => biz("45", "49,5", extra);
+  const TWO_MONTHS = { periodoStampato: "01/08/2026 - 30/09/2026", periodoDal: "2026-08-01", periodoAl: "2026-09-30" };
+  const kw = (quantita, periodo = "") => ({ voce: "TRASPORTO_POTENZA", descrizione: "Quota potenza", fascia: "NESSUNA", quantita, unita: "kW", prezzo: "1,80", unitaPrezzo: "€/kW/mese", importo: "39,60", periodo, pagina: 3 });
+  const run = (overrides) => { const { structured } = read(overrides); return traceBillFields({ structuredBill: structured, fields: fieldsOf(structured, ALL) }); };
+  const bta6 = (result) => open(result).filter((code) => code.startsWith("BTA6_"));
+  const blockedBy = (result, code) => { assert.ok(open(result).includes(code), `${code}: ${open(result).join()}`); assert.equal(result.definitiveAllowed, false); assert.throws(() => assertDefinitiveBillFields(result), /SOURCE_BILL_FIELDS_UNVERIFIED/); };
+
+  // Unblocked: one month billed on the committed 22 kW (the calculation uses 22 kW).
+  assert.deepEqual(bta6(run(SMALL({ dettaglio: [kw("22")] }))), [], "one month, documented 22 kW");
+  assert.equal(run(SMALL({ dettaglio: [kw("22")] })).definitiveAllowed, true);
+  // Unblocked: two months, each dated line on 22 kW.
+  assert.deepEqual(bta6(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("22", "01/08/2026-31/08/2026"), kw("22", "01/09/2026-30/09/2026")] }))), [], "two months documented");
+  assert.deepEqual(bta6(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("22", "01/08/2026 - 30/09/2026")] }))), [], "one line dated on both months");
+  // Still blocked: available = committed + 10% alone, an undated line on a two-month bill, a month not covered.
+  blockedBy(run(SMALL()), "BTA6_MAX_POWER_MISSING");
+  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("22")] })), "BTA6_MAX_POWER_MISSING");
+  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("22", "01/08/2026-31/08/2026")] })), "BTA6_MAX_POWER_MISSING");
+  // Blocked as a mismatch: the bill bills a power the calculation would not use.
+  blockedBy(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22")] })), "BTA6_POWER_BASIS_MISMATCH");
+  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("13,4", "01/08/2026-31/08/2026"), kw("15", "01/09/2026-30/09/2026")] })), "BTA6_POWER_BASIS_MISMATCH");
+  blockedBy(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18", "01/08/2026-31/08/2026"), kw("18", "01/09/2026-30/09/2026")] })), "BTA6_POWER_BASIS_MISMATCH");
+  // Ambiguous stays ambiguous (P12 kept), also with a documented month next to it.
+  blockedBy(run(SMALL({ dettaglio: [kw("22"), kw("2l2")] })), "POWER_QUANTITY_AMBIGUOUS");
+  // Above 30 kW: unchanged, lines on the committed power do not unblock.
+  blockedBy(run(LARGE({ dettaglio: [kw("45")] })), "BTA6_MAX_POWER_MISSING");
+}
+console.log("BTA6_DOCUMENTED_BASIS=PASS");
 console.log("bill-field-trace: ok");

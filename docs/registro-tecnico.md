@@ -446,6 +446,55 @@ Decisione di Tony del 27/11 al §4. Solo verifica: nessun file applicativo modif
 
 **Limiti:** verifica sul codice e con bollette sintetiche, senza bollette BTA6 reali né collaudo nell'app. La misura blocca anche BTA6 con limitatore realmente installato, finché l'eccezione non è studiata e approvata.
 
+### 7.4 Attività 06: verifica regolatoria BTA6, limitatore e potenza impegnata (27/11/2026)
+Commit locale della misura cautelativa: `ad7c37d` (non pubblicato). Nessuna modifica al codice in questa verifica. Le citazioni sono brevi estratti dai testi ufficiali letti il 27/11/2026.
+
+**Fonti ufficiali lette**
+- TIT 2024-2027, Allegato A alla delibera 616/2023/R/eel, testo in vigore dal 1° luglio 2025 (modificato da 585/2024, 22/2025, 130/2025/R/COM, 259/2025): https://www.arera.it/fileadmin/allegati/docs/23/TIT_Alla_aggiornato.pdf — letto integralmente tranne la parte finale (art. 41–44, Scheda 1, solo in sintesi).
+- TIC, Allegato C alla delibera 616/2023/R/eel, «in vigore dall'1 gennaio 2024» (modificato fino a 575/2025/R/eel): https://www.arera.it/fileadmin/allegati/docs/23/TIC_in_vigore_dall_1_gennaio_2026.pdf — letti gli art. 1–26; dall'art. 27 in poi solo in sintesi.
+- TIME 2024-2027, Allegato B alla delibera 616/2023/R/eel (modificato da 325/2024/R/eel), letto il 27/11 fino all'art. 33.3: https://www.arera.it/fileadmin/allegati/docs/23/616-23allb_ti.pdf
+- Non letti: tabelle tariffarie (Tabella 3 TIT), FAQ TIT 348/07, delibera 87/2016 (contatori 2G), TIS.
+
+**Cosa prevede la normativa**
+- N1 (TIT art. 1.1): potenza impegnata = «la potenza contrattualmente impegnata ove consentito» (dove ci sono dispositivi che limitano il prelievo); negli altri casi «il valore massimo della potenza prelevata nel mese». Il distributore «può derogare dall'installazione del limitatore» per sicurezza o continuità.
+- N2 (TIT art. 25.2–25.3): i livelli di potenza contrattuale con limitatore arrivano fino a 30 kW (oltre 10 kW a passi di 5 kW); il limitatore è tarato sulla potenza contrattualmente impegnata aumentata di almeno il 10%.
+- N3 (TIC art. 8.7–8.8): fino a 30 kW richiesti il distributore «può installare» il limitatore e la disponibile è la richiesta + 10%; oltre 30 kW la disponibile è pari alla richiesta. Art. 8.6: facoltà di limitatori a qualsiasi potenza.
+- N4 (TIT art. 25.4–25.5): la quota potenza (€/kW impegnato/anno) si addebita in quote mensili (1/12), con il rateo a giorni nel mese di attivazione, cessazione, voltura o cambio fornitore.
+- N5: il TIT non contiene regole sulla fatturazione plurimensile né stime della potenza prelevata non misurata (rimanda al TIME, non letto). Deduzione, non testo: con quote mensili, senza limitatore serve la massima di ciascun mese.
+- La soglia di 16,5 kW nel TIT letto compare per l'energia reattiva (art. 32.1); la classe BTA6 (>16,5 kW) viene dalle tabelle tariffarie, non rilette.
+- N6 (TIME art. 14.3–14.4, 24, 26): per i punti BT trattati per fasce la potenza attiva massima mensile si raccoglie «ove consentito dal misuratore»; per i monorari oltre 16,5 kW la lettura va tentata ogni mese; il TIME non obbliga a trasmettere la potenza massima al venditore e non cita limitatore né potenza impegnata; i dati mancanti si stimano (art. 26) e vanno marcati come stimati (art. 24.10). Quindi la potenza massima può mancare in bolletta anche senza limitatore: la sua assenza non prova il limitatore.
+
+**Classificazione delle informazioni (decisione di Tony del 27/11, 16:15: disponibile = impegnata + 10% NON prova il limitatore)**
+- Presenza documentata del limitatore: nessuna regola ARERA letta impone di stamparla in bolletta; oggi il lettore non la estrae.
+- Base di fatturazione documentata: righe di quota potenza in €/kW con la quantità in kW, un valore per ciascun mese fatturato.
+- Semplice indizio (mai sufficiente): disponibile = impegnata + 10%; impegnata a un livello dell'art. 25.2; assenza della potenza massima.
+- Dato assente o ambiguo: nessuna riga in kW, righe senza data su più mesi, quantità illeggibili (P12), valori diversi nello stesso mese.
+
+**Differenze con il motore attuale (`trusted-ee-supply-context.ts`, `regulated-ee.ts`)**
+- M1: fino a 30 kW senza massima letta il motore usa l'impegnata, cioè presume il limitatore. Per N1–N3 il limitatore è facoltativo e derogabile: la presunzione non è garantita dalla norma.
+- M2: oltre 30 kW il motore usa sempre la massima. Coerente con N2 (livelli con limitatore fino a 30 kW); N3 art. 8.6 ammette limitatori anche oltre, caso raro non gestito.
+- M3: su più mesi fino a 30 kW il motore usa l'impegnata anche quando la massima è letta. Corretto solo con limitatore; senza limitatore servono le massime mensili (N4–N5).
+- M4: la massima ricavata dalle righe in €/kW con meno kW dell'impegnata indica assenza di limitatore (regola del 30/10): coerente con N1.
+- Non verificato: che il motore applichi la quota potenza mese per mese con il rateo a giorni (N4).
+
+**Informazioni necessarie per applicare la regola**
+- Con limitatore: potenza impegnata (contrattuale) e prova della presenza del limitatore.
+- Senza limitatore: la potenza massima prelevata di ogni mese fatturato.
+- Prova del limitatore in bolletta (nessuna è certa da sola): righe di quota potenza fatturate sui kW dell'impegnata per ogni mese (il distributore applica l'impegnata); impegnata a un livello dell'art. 25.2 fino a 30 kW con disponibile stampata pari all'impegnata + 10% (indizio, N2–N3); indicazione stampata del limitatore o della base «potenza impegnata».
+
+**Correzione locale dei controlli (27/11/2026, autorizzazione delle 15:15Z, NON committata; motore invariato)**
+- `reading/bill-field-trace.ts`: per le BTA6 fino a 30 kW la base documentata è la quantità delle righe in €/kW, un solo valore per ciascun mese fatturato (bolletta di un mese: tutte le righe; più mesi: solo righe datate su quel mese). Se esiste ed è uguale alla potenza che userebbe il calcolo (massima letta su bolletta di un mese, altrimenti impegnata), nessun blocco; se è diversa, `BTA6_POWER_BASIS_MISMATCH` (BLOCCANTE). Senza base documentata restano i blocchi del 27/11 (`BTA6_MAX_POWER_MISSING`, `BTA6_MONTHLY_MAX_REQUIRED`, `BTA6_MAX_POWER_UNVERIFIED`). Oltre 30 kW e P12: invariati.
+- Sbloccati: bolletta di un mese fatturata sui kW impegnati; bolletta di più mesi con righe datate sui kW impegnati per ogni mese.
+- Restano bloccati: nessuna riga in kW (anche con disponibile = impegnata + 10%); righe non datate su più mesi; mesi non coperti; quantità ambigue; massima stampata diversa dai kW fatturati; massime mensili diverse dall'impegnata su più mesi; oltre 30 kW senza massima.
+- Test: gruppo `BTA6_DOCUMENTED_BASIS` (sblocchi, blocchi, discordanze, P12, oltre 30 kW) più i gruppi esistenti. Suite 231 OK / 57 falliti preesistenti con le stesse cause; `tsc` pulito; lint invariato (34 su `app`, 59 su tutto); build riuscita; 26 file esclusi intatti.
+- Interventi sul motore necessari per sbloccare anche i casi discordanti (attività 06, non autorizzati): usare la base documentata mese per mese quando la bolletta la stampa (oggi su più mesi fino a 30 kW usa sempre l'impegnata, oltre 30 kW si ferma); quando la bolletta fattura l'impegnata ma stampa anche una massima, oggi il motore usa la massima. Da verificare anche l'addebito mensile della quota potenza con rateo a giorni (TIT art. 25.4–25.5).
+
+**Proposta minima per eliminare i blocchi impropri (superata dalla correzione sopra)**
+- Non bloccare una BTA6 fino a 30 kW senza massima, o plurimensile, quando la bolletta documenta che la quota potenza è fatturata sull'impegnata: righe in €/kW con quantità uguale all'impegnata (per ogni mese, se datate) e nessuna riga con meno kW. In quel caso il motore usa già l'impegnata: il risultato coincide con quanto fatturato dal distributore.
+- Il solo indizio «disponibile = impegnata + 10%» resta, per ora, non sufficiente: da decidere (Tony).
+- Oltre 30 kW, senza massima o plurimensile: il blocco resta.
+- Correzioni del motore (M1, M3, verifica di N4): attività 06, con autorizzazione.
+
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 
 ### 8.1 Principi vincolanti
