@@ -264,13 +264,14 @@ console.log("STORED=PASS");
   assert.match(screen, /<BillSummary context=\{quote\.context\} bill=\{quote\.bill\} \/>\n\s*\{uncertainDataNote\(quote\.bill\.fieldTrace\)/, "shown above the simulated offers");
   assert.match(screen, /definitiveProposalBlock\(quote\.bill\.fieldTrace\) !== null\}/, "proposal button disabled");
   assert.equal(path.result.definitiveAllowed, false); assert.equal(valid.result.definitiveAllowed, true);
-  // Absent and documented zero quantities do not block.
-  assert.equal(withRows([kwRow("")]).result.definitiveAllowed, true, "no quantity printed");
+  // Absent and documented zero quantities are not P12 ambiguities. (This 22 kW business supply is BTA6: since 27/11 the missing
+  // maximum drawn power blocks it on its own, BTA6_MAX_POWER_MISSING, group 15.)
+  assert.ok(!open(withRows([kwRow("")]).result).includes("POWER_QUANTITY_AMBIGUOUS"), "no quantity printed");
   assert.equal(field(withRows([kwRow("")]).result, "potenzaFatturata"), undefined);
   const zero = withRows([kwRow("0", { importo: "0,00" })]);
-  assert.deepEqual([zero.result.definitiveAllowed, field(zero.result, "potenzaFatturata").value], [true, "0 kW"]);
+  assert.deepEqual([open(zero.result).includes("POWER_QUANTITY_AMBIGUOUS"), field(zero.result, "potenzaFatturata").value], [false, "0 kW"]);
   // kWh lines are energy, not power: never checked here.
-  assert.equal(withRows([kwRow("1l,4", { unita: "kWh", unitaPrezzo: "€/kWh", voce: "TRASPORTO_ENERGIA" })]).result.definitiveAllowed, true);
+  assert.ok(!open(withRows([kwRow("1l,4", { unita: "kWh", unitaPrezzo: "€/kWh", voce: "TRASPORTO_ENERGIA" })]).result).includes("POWER_QUANTITY_AMBIGUOUS"));
   // Household: a valid scontrino quota potenza in kW passes, an ambiguous one blocks.
   const quota = (quantita) => [sc("Quota per consumi", "QUOTA_TOTALE", "CONSUMI", "80,00", { quantita: "300", unita: "kWh" }), sc("Quota potenza", "QUOTA_TOTALE", "POTENZA", "20,00", { quantita, unita: "kW" }), sc("Totale bolletta", "TOTALE_BOLLETTA", "NESSUNA", "100,00")];
   const household = (quantita) => { const { structured } = read({ scontrino: quota(quantita) }); return traceBillFields({ structuredBill: structured, fields: fieldsOf(structured, ALL) }); };
@@ -353,4 +354,47 @@ console.log("VERSACE_KW_UNITS=PASS");
   assert.match(component, /SCONTRINO: "scontrino", DETTAGLIO: "dettaglio"/);
 }
 console.log("SOURCES_SHOWN=PASS");
+
+// 15. BTA6 (Tony 27/11/2026, decisione A, misura cautelativa): the power quota of a BTA6 supply rests on the maximum power drawn.
+//     Absent, ambiguous or one maximum for several months: no definitive proposal (server guard), proposal button disabled and
+//     amounts NOT VERIFIED (same trace flag, wiring checked in group 12). The calculation is not touched; other classes are not
+//     blocked; the limiter exception up to 30 kW is not applied (activity 06).
+{
+  const biz = (impegnata, disponibile, extra = {}) => ({ tipoCliente: "ALTRI_USI", tipoClienteStampato: "Altri usi", intestatario: "AZIENDA PROVA SRL", codiceFiscalePartitaIva: "01234567890", potenzaImpegnataKw: impegnata, potenzaDisponibileKw: disponibile, ...extra });
+  const SMALL = (extra) => biz("22", "24,2", extra), LARGE = (extra) => biz("45", "49,5", extra);
+  const TWO_MONTHS = { periodoStampato: "01/08/2026 - 30/09/2026", periodoDal: "2026-08-01", periodoAl: "2026-09-30" };
+  const run = (overrides) => { const { structured } = read(overrides); return traceBillFields({ structuredBill: structured, fields: fieldsOf(structured, ALL) }); };
+  const blockedBy = (result, code) => { assert.ok(open(result).includes(code), `${code}: ${open(result).join()}`); assert.equal(result.definitiveAllowed, false); assert.throws(() => assertDefinitiveBillFields(result), /SOURCE_BILL_FIELDS_UNVERIFIED/); };
+  const allowed = (result, label) => { assert.equal(result.definitiveAllowed, true, `${label}: ${open(result).join()}`); assert.ok(!open(result).some((code) => code.startsWith("BTA6_")), label); };
+
+  // Up to 30 kW and above 30 kW, without the maximum: blocked (no limiter assumed).
+  blockedBy(run(SMALL()), "BTA6_MAX_POWER_MISSING");
+  blockedBy(run(LARGE()), "BTA6_MAX_POWER_MISSING");
+  // With a printed maximum, one month: allowed.
+  allowed(run(SMALL({ potenzaMassimaPrelevataKw: "18,4" })), "22 kW, max 18,4");
+  allowed(run(LARGE({ potenzaMassimaPrelevataKw: "40" })), "45 kW, max 40");
+  // Maximum completed from the €/kW lines (one value): allowed, as the calculation uses it.
+  const kwLine = (quantita) => ({ voce: "TRASPORTO_POTENZA", descrizione: "Quota potenza", fascia: "NESSUNA", quantita, unita: "kW", prezzo: "1,80", unitaPrezzo: "€/kW/mese", importo: "24,12", periodo: "", pagina: 3 });
+  allowed(run(SMALL({ dettaglio: [kwLine("13,4"), kwLine("13,40")] })), "max from the kW lines");
+  // Several months with one maximum: blocked, at any power.
+  blockedBy(run(SMALL({ potenzaMassimaPrelevataKw: "18,4", ...TWO_MONTHS })), "BTA6_MONTHLY_MAX_REQUIRED");
+  blockedBy(run(LARGE({ potenzaMassimaPrelevataKw: "40", ...TWO_MONTHS })), "BTA6_MONTHLY_MAX_REQUIRED");
+  // Ambiguous: printed maximum, kW lines (P12 kept) or kW lines that disagree.
+  blockedBy(run(SMALL({ potenzaMassimaPrelevataKw: "1l8" })), "BTA6_MAX_POWER_UNVERIFIED");
+  const p12 = run(SMALL({ dettaglio: [kwLine("1l,4")] }));
+  blockedBy(p12, "POWER_QUANTITY_AMBIGUOUS"); assert.ok(open(p12).includes("BTA6_MAX_POWER_UNVERIFIED"));
+  blockedBy(run(SMALL({ dettaglio: [kwLine("13,4"), kwLine("15")] })), "BTA6_MAX_POWER_UNVERIFIED");
+  // The amounts are said NOT VERIFIED and the proposal is refused for the same flag the button reads.
+  const missing = run(SMALL());
+  assert.ok(missing.openIssues.find((item) => item.code === "BTA6_MAX_POWER_MISSING").message.includes("Proposta definitiva non disponibile"));
+  assert.equal(field(missing, "potenzaMassima").presence, "ASSENTE");
+  // Not BTA6: business up to 16,5 kW, household, committed 15 kW without available (class 16,5 kW): never blocked for this.
+  allowed(run(biz("6", "6,6")), "business 6 kW");
+  allowed(run(biz("15", "")), "business 15 kW, class power 16,5 kW");
+  allowed(run({}), "household");
+  allowed(run({ ...TWO_MONTHS, scontrino: HOUSEHOLD.scontrino }), "household over two months");
+  // Medium voltage is out of BT classes: not checked here.
+  assert.ok(!open(run(LARGE({ livelloTensione: "MT", tensioneStampata: "20.000 V" }))).some((code) => code.startsWith("BTA6_")));
+}
+console.log("BTA6_POWER=PASS");
 console.log("bill-field-trace: ok");

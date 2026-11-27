@@ -118,6 +118,8 @@ L'Atlante del 2–3/11 prevale.
   - mai inventare, si legge solo ciò che è stampato;
   - i valori regolati sono identici per ogni CTE.
 
+- **Potenza massima prelevata (27/11, decisione definitiva, rettifica l'indicazione precedente):** non si elimina. Per le forniture BTA6 serve alla quota potenza secondo le regole tariffarie ed è il picco prelevato nel periodo. Schermata principale: solo la potenza impegnata; la massima resta conservata internamente. Impegnata, disponibile e massima non si confondono; un valore assente non si sostituisce in automatico con un'altra grandezza; se la potenza necessaria al calcolo BTA6 manca o è ambigua, niente proposta definitiva non verificata. Controlli P12 mantenuti; motore invariato senza autorizzazione. Interfaccia: poche informazioni essenziali, nessuna duplicazione. Verifica sul codice: §7.3.
+
 **Processo di lavoro**
 - **Rilasci:** nessun commit, push o deploy senza autorizzazione esplicita. Production solo con una nuova autorizzazione. Nessuna migrazione Supabase da parte di Claude.
 - **Progressione operazioni (24/11):** percentuale solo per i byte inviati; tempi reali; il passo fallito resta visibile.
@@ -168,7 +170,7 @@ Ogni attività richiede l'autorizzazione di Tony prima delle modifiche applicati
 | 03 | Restyling grafico completo | DA FARE | — |
 | 04 | Progressione delle operazioni | DA COLLAUDARE | P11 |
 | 05 | Eliminazione delle bollette | DA FARE | — |
-| 06 | Affidabilità CTE e simulazioni | DA FARE | P6, P7, P12 |
+| 06 | Affidabilità CTE e simulazioni | DA FARE | P6, P7, P12, BTA6 limitatore (§7.3) |
 | 07 | Coordinamento operativo | DA FARE | P10 |
 | 08 | Collaudo finale | DA FARE | P3, P4, P5, P8 |
 
@@ -402,6 +404,47 @@ Fonte: screenshot di Tony della Preview `7a05bdc`. Bolletta `EE21738_2026_VERSAC
 - La visualizzazione è verificata sul sorgente, non nell'app.
 - P12: MITIGATO, NON RISOLTO.
 - Il calcolo della quota potenza e P12 nel completamento del profilo restano come prima (attività 06).
+
+### 7.3 Potenza massima prelevata e forniture BTA6: verifica sul codice (27/11/2026, codice `66fd2e4`)
+Decisione di Tony del 27/11 al §4. Solo verifica: nessun file applicativo modificato.
+
+**Conforme**
+- La potenza massima non è stata eliminata: è conservata nel profilo di fornitura (`ingestion/bill-supply-profile.ts`, `powerMaximumDrawn`) e arriva al motore (`calculation/trusted-ee-supply-context.ts`).
+- Schermata principale: il riepilogo della bolletta (`QuickQuoteFlow.tsx`, `BillSummary`) mostra solo tensione e potenza impegnata.
+- Tre grandezze distinte nel motore: impegnata (`parseContractedPowerKw`), disponibile (`parseAvailablePowerKw`), massima (`parseMaximumDrawnPowerKw`); la disponibile non sostituisce la massima.
+- BTA6 con potenza massima letta: la quota potenza usa la massima (`regulatoryPowerBasis`, regola di Tony dell'1/11).
+- BTA6 oltre 30 kW senza potenza massima: il motore si ferma (`BTA6_MAXIMUM_DRAWN_POWER_REQUIRED`), nessuna simulazione né proposta.
+- Potenza massima stampata ambigua (es. «3l5 kW»): rifiutata dal motore (`BTA6_MAXIMUM_DRAWN_POWER_INVALID`).
+- Potenza massima ricavata da righe in kW ambigue (P12): proposta definitiva bloccata (`POWER_QUANTITY_AMBIGUOUS`); il completamento resta da correggere (attività 06).
+
+**Difformità rispetto alla decisione del 27/11 (non corrette: motore, serve autorizzazione)**
+- D1. BTA6 fino a 30 kW senza potenza massima letta: il motore usa la potenza impegnata (`regulatoryPowerBasis`: base «CONTRACTUAL_COMMITTED» quando la bolletta non dice la base). È la regola dell'1/11 («solo una bolletta che non la stampa mantiene la potenza impegnata») e corrisponde al caso con limitatore (TIT art. 1), ma la presenza del limitatore non è verificata: in contrasto con la regola 5 (nessuna sostituzione automatica).
+- D2. BTA6 fino a 30 kW su più mesi con potenza massima letta: il motore usa la potenza impegnata al posto della massima (`regulated-ee.ts`, «months > 1»), perché un solo picco non vale per più mesi. Oltre 30 kW si ferma (`BTA6_MONTHLY_MAX_POWER_PROFILE_REQUIRED`). Anche qui una grandezza sostituisce l'altra.
+- D3. Nel tracciato di lettura la potenza massima non è «indispensabile» per le BTA6: nei casi D1 e D2 la proposta definitiva resta possibile, in contrasto con la regola 6.
+
+**Correzioni proposte (in attesa di autorizzazione)**
+- Per D3, solo validazione (`reading/bill-field-trace.ts`): per le forniture BTA6 (altri usi BT oltre 16,5 kW) la potenza massima diventa indispensabile; se manca, è ambigua o la bolletta copre più mesi con un solo picco, la proposta definitiva è bloccata e gli importi restano «NON VERIFICATI». Motore invariato.
+- Per D1 e D2 (motore, attività 06): decidere se il caso con limitatore fino a 30 kW resta ammesso come base contrattuale o va bloccato.
+- Interfaccia (attività 03): in «Dati letti» e nella tabella di provenienza mostrare la potenza massima solo dove serve (BTA6), lasciando visibile di base solo l'impegnata.
+
+**Mitigazione temporanea (27/11/2026, decisione A di Tony delle 14:08Z, in locale, NON committata)**
+- Solo validazione: `reading/bill-field-trace.ts` (`bta6PowerChecks`) e `tests/bill-field-trace.smoke.mjs`. Motore, parametri ufficiali e formule BTA6 invariati.
+- Fornitura BTA6 riconosciuta come fa il calcolo: cliente non domestico, uso altri usi (o non stampato), BT, potenza di classe oltre 16,5 kW (disponibile; se manca, impegnata oltre 30 kW o impegnata + 10%). MT e altre classi non sono toccate.
+- Potenza massima valutata come la userebbe il calcolo: stampata, oppure completata dalle righe in kW (`supply-profile-completion.ts`, solo letto).
+- Proposta definitiva bloccata (BLOCCANTE), importi «NON VERIFICATI», pulsante disattivato:
+  - `BTA6_MAX_POWER_MISSING`: potenza massima assente (il calcolo userebbe l'impegnata fino a 30 kW o si fermerebbe oltre);
+  - `BTA6_MAX_POWER_UNVERIFIED`: potenza massima ambigua (es. «1l8»), righe in kW ambigue (P12) o righe in kW con valori diversi;
+  - `BTA6_MONTHLY_MAX_REQUIRED`: bolletta di più mesi (o periodo non determinato) con una sola potenza massima.
+- Il limitatore non è mai presunto. P12 invariato.
+- Test (gruppo `BTA6_POWER`): fino a 30 kW e oltre, con e senza potenza massima, massima dalle righe in kW, plurimensili, valori ambigui, blocco lato server (`assertDefinitiveBillFields` → `SOURCE_BILL_FIELDS_UNVERIFIED`), stesso indicatore del pulsante e della dicitura «NON VERIFICATI»; nessun blocco per business fino a 16,5 kW, domestici (anche su due mesi) e MT.
+- Tre verifiche P12 del 26/11 riscritte: la fornitura di prova (22 kW impegnati, 24,2 disponibili) è BTA6, quindi senza potenza massima ora è bloccata da questa misura; le verifiche controllano che P12 non segnali ambiguità, come prima.
+- Suite: 231 OK, 57 falliti preesistenti con le stesse cause; `tsc` pulito; lint invariato (34 su `app`, 59 su tutto il progetto; nessun problema nei file toccati); `next build` riuscita; 26 file esclusi intatti.
+
+**Correzione regolatoria futura (attività 06, da studiare, NON implementata)**
+- Eccezione del limitatore per BTA6 fino a 30 kW: secondo il TIT (art. 1, definizione di potenza impegnata; riferimenti già citati nel codice: FAQ TIT 348/07, e-distribuzione BTA6) la potenza impegnata è quella contrattuale dove è installato un limitatore, altrimenti la massima prelevata nel mese. Da verificare sul testo ufficiale ARERA vigente: soglia dei 30 kW, come si documenta la presenza del limitatore, trattamento delle bollette plurimensili. Il riferimento nel codice non è stato riletto sul testo ufficiale.
+- Da decidere poi nel motore: D1 (impegnata senza massima fino a 30 kW) e D2 (impegnata al posto della massima su più mesi), più la correzione alla radice di P12 nel completamento.
+
+**Limiti:** verifica sul codice e con bollette sintetiche, senza bollette BTA6 reali né collaudo nell'app. La misura blocca anche BTA6 con limitatore realmente installato, finché l'eccezione non è studiata e approvata.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

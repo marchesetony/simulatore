@@ -2,6 +2,8 @@ import type { StructuredBillExtraction, StructuredBillField } from "../ingestion
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { customerTypeOf } from "../ingestion/customer-type.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { completeSupplyProfile } from "../ingestion/supply-profile-completion.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { ANNUAL_ESTIMATE_LABEL, resolveAnnualConsumption } from "../calculation/annual-consumption.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { italianNumber, BANDS_SUM_TOLERANCE_KWH } from "./bill-reader-checks.ts";
@@ -278,6 +280,51 @@ function period(bill: StructuredBillExtraction | null, fields: ConfirmedFields):
   return { raw: bill ? rawOf(field, () => "") : confirmed, from: null, to: null };
 }
 
+// Tony (27/11/2026, decisione A, misura cautelativa): for a BTA6 supply (BT other uses above 16,5 kW, the class the
+// calculation derives in calculation/trusted-ee-supply-context.ts) the power quota rests on the maximum power drawn in the
+// period. Until that basis is verified, no definitive proposal: the simulation stays possible and its amounts are NOT VERIFIED.
+// Blocked when the maximum the calculation would use (printed, or completed from the kW lines as in supply-profile-completion)
+// is absent, ambiguous or not a single value, or the bill covers several months with one maximum: in those cases the
+// calculation falls back to the committed power or stops, and a power limiter (TIT art. 1) is never assumed. The calculation
+// is not changed here; the limiter exception up to 30 kW is a study for activity 06. Other tariff classes are not touched.
+const PLAIN_POWER = /^\d+(?:[.,]\d+)?(?:\s*kW)?$/i;
+const LIMITER_MAX_KW = 30;
+function calendarMonths(from: string | null, to: string | null): number | null {
+  const a = /^(\d{4})-(\d{2})/.exec(from ?? ""), b = /^(\d{4})-(\d{2})/.exec(to ?? "");
+  if (!a || !b) return null;
+  const months = (Number(b[1]) - Number(a[1])) * 12 + Number(b[2]) - Number(a[2]) + 1;
+  return months > 0 ? months : null;
+}
+function bta6PowerChecks(context: Context, bill: StructuredBillExtraction, power: { readonly committedKw: number | null; readonly availableKw: number | null; readonly voltage: string | null; readonly from: string | null; readonly to: string | null; readonly kwAmbiguous: boolean }): void {
+  if (power.voltage && power.voltage !== "LV") return;
+  const profile = bill.supplyProfile;
+  if (!profile || customerTypeOf(bill) !== "NON_RESIDENTIAL") return;
+  const completed = completeSupplyProfile(profile, bill);
+  const use = completed.supplyUseCategory.status === "FOUND" ? completed.supplyUseCategory.normalizedValue : null;
+  if (use !== null && use !== "OTHER_USE") return;
+  // The class power as the calculation takes it: the available power, else the committed (above 30 kW) or the committed + 10%.
+  const committed = power.committedKw;
+  const classKw = power.availableKw ?? (committed === null ? null : committed > LIMITER_MAX_KW ? committed : Math.round(committed * 1.1 * 100) / 100);
+  if (classKw === null || classKw <= 16.5) return;
+  const label = `Fornitura BTA6 (altri usi BT, ${String(classKw).replace(".", ",")} kW${committed !== null && committed <= LIMITER_MAX_KW ? ", fino a 30 kW" : ", oltre 30 kW"})`;
+  const maximum = completed.powerMaximumDrawn;
+  const text = maximum.status === "FOUND" ? String(maximum.rawValue ?? maximum.normalizedValue ?? "").trim() : "";
+  const kwValues = new Set((bill.economicChargeLines ?? []).filter((line) => /\bkw\b/i.test(line.unit ?? "") && !/kwh/i.test(line.unit ?? "") && PLAIN_KW_QUANTITY.test((line.quantity ?? "").trim())).map((line) => italianNumber(line.quantity.trim().replace(/\s*kW$/i, ""))).filter((value) => value !== null && value > 0));
+  const fromLines = completed.powerBillingBasis.status === "FOUND" && completed.powerBillingBasis.normalizedValue === "MONTHLY_MAX_DRAWN" && profile.powerMaximumDrawn.status !== "FOUND";
+  if (!text) {
+    issue(context, "BTA6_MAX_POWER_MISSING", "BLOCCANTE", "potenzaMassima", `${label}: potenza massima prelevata non letta. La quota potenza si calcola sulla massima; il calcolo userebbe la potenza impegnata senza che sia verificata la presenza del limitatore. Proposta definitiva non disponibile.`);
+    return;
+  }
+  if (!PLAIN_POWER.test(text) || /\d[A-Za-z]\d/.test(text) || power.kwAmbiguous || (fromLines && kwValues.size > 1)) {
+    issue(context, "BTA6_MAX_POWER_UNVERIFIED", "BLOCCANTE", "potenzaMassima", `${label}: potenza massima prelevata «${text}» ambigua o non verificata${fromLines && kwValues.size > 1 ? " (le righe in kW riportano valori diversi)" : ""}. Proposta definitiva non disponibile.`);
+    return;
+  }
+  const months = calendarMonths(power.from, power.to);
+  if (months === null || months > 1) {
+    issue(context, "BTA6_MONTHLY_MAX_REQUIRED", "BLOCCANTE", "potenzaMassima", `${label}: ${months === null ? "periodo fatturato non determinato" : `la bolletta copre ${months} mesi`} con una sola potenza massima (${text}); la quota potenza richiede la massima di ogni mese e il calcolo userebbe la potenza impegnata. Proposta definitiva non disponibile.`);
+  }
+}
+
 /** The trace of a stored bill version: each field with provenance, presence and reliability, the issues and whether a definitive
  *  proposal may rest on it. Deterministic: the same stored version gives the same trace. */
 export function traceBillFields(input: BillFieldTraceInput): BillFieldTrace {
@@ -453,6 +500,7 @@ export function traceBillFields(input: BillFieldTraceInput): BillFieldTrace {
     const voltage = rawOf(bill!.voltageLevel);
     if (!voltage.present) issue(context, "VOLTAGE_UNKNOWN", "AVVISO", "tensione", "Livello di tensione non letto.");
     out.push(traced(context, { key: "tensione", label: "Livello di tensione", names: ["tensioneStampata"], indispensable: false }, voltage.present ? { ...voltage, value: ({ LV: "BT", MV: "MT", HV: "AT", EHV: "AAT" } as Record<string, string>)[voltage.value] ?? voltage.value } : voltage));
+    bta6PowerChecks(context, bill!, { committedKw: committed.number, availableKw: available.number, voltage: voltage.present ? voltage.value : null, from: billing.from, to: billing.to, kwAmbiguous: ambiguousKw.length > 0 });
   }
 
   // Offer, prices, PCV: optional; traced when printed, never an error when absent.
