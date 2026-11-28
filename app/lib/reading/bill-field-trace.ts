@@ -4,6 +4,8 @@ import { customerTypeOf } from "../ingestion/customer-type.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { completeSupplyProfile } from "../ingestion/supply-profile-completion.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { bta6PowerBasis, describeBta6PowerBasis, monthsBetween, plainKw } from "../ingestion/bta6-power-basis.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { ANNUAL_ESTIMATE_LABEL, resolveAnnualConsumption } from "../calculation/annual-consumption.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { italianNumber, BANDS_SUM_TOLERANCE_KWH } from "./bill-reader-checks.ts";
@@ -92,7 +94,6 @@ const POD_STRICT = /^IT\d{3}E\d{8,9}$/;
 const POD_SHAPE = /^IT\d{3}E[0-9A-Z]{8,9}$/;
 const PDR_FORMAT = /^\d{14}$/;
 /** A kW quantity as a plain number ("13,4", "22", "0", "16.5"), optionally followed by its unit; anything else is not interpretable. */
-const PLAIN_KW_QUANTITY = /^\d+(?:[.,]\d+)?(?:\s*kW)?$/i;
 const VAT_NUMBER = /^\d{11}$/;
 const TAX_CODE = /^[A-Z]{6}[0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$/;
 const DAY = 86_400_000;
@@ -280,49 +281,14 @@ function period(bill: StructuredBillExtraction | null, fields: ConfirmedFields):
   return { raw: bill ? rawOf(field, () => "") : confirmed, from: null, to: null };
 }
 
-// Tony (27/11/2026, decisione A, misura cautelativa): for a BTA6 supply (BT other uses above 16,5 kW, the class the
-// calculation derives in calculation/trusted-ee-supply-context.ts) the power quota rests on the maximum power drawn in the
-// period. Until that basis is verified, no definitive proposal: the simulation stays possible and its amounts are NOT VERIFIED.
-// Blocked when the maximum the calculation would use (printed, or completed from the kW lines as in supply-profile-completion)
-// is absent, ambiguous or not a single value, or the bill covers several months with one maximum: in those cases the
-// calculation falls back to the committed power or stops, and a power limiter (TIT art. 1) is never assumed. The calculation
-// is not changed here; the limiter exception up to 30 kW is a study for activity 06. Other tariff classes are not touched.
-const PLAIN_POWER = /^\d+(?:[.,]\d+)?(?:\s*kW)?$/i;
+// Tony (27/11/2026, 17:36, attività 06): for a BTA6 supply (BT other uses above 16,5 kW, the class the calculation derives in
+// calculation/trusted-ee-supply-context.ts) the power of each month is decided by the same rule the calculation uses
+// (ingestion/bta6-power-basis.ts): the kW billed that month, the printed maximum of a one-month bill, or the committed power
+// with a documented limiter (up to 30 kW). The check and the calculation can no longer diverge (it replaces the cautionary
+// block of decision A and the mismatch check of 311169c/003c19f). A month without a documented power, or ambiguous values (P12),
+// stop the definitive proposal: the calculation leaves that power quota NON DETERMINABILE. Other tariff classes are untouched.
 const LIMITER_MAX_KW = 30;
-// Tony (27/11/2026, 16:15, «la disponibile = impegnata + 10% non prova il limitatore»): up to 30 kW a BTA6 bill is not blocked
-// when it documents, for every billed month, the kW on which the power quota is billed (its €/kW lines, all equal for that
-// month) and the calculation uses that same power. Never deduced from the committed/available ratio, never a limiter assumed,
-// never one peak spread over several months. A documented base the calculation does not use is a mismatch: blocked.
-const DATE = /(\d{4})-(\d{2})-\d{2}|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/g;
-function monthKey(year: number, month: number): string { return `${year}-${String(month).padStart(2, "0")}`; }
-function monthsBetween(from: string | null, to: string | null): string[] | null {
-  const a = /^(\d{4})-(\d{2})/.exec(from ?? ""), b = /^(\d{4})-(\d{2})/.exec(to ?? "");
-  if (!a || !b) return null;
-  const out: string[] = [];
-  for (let year = Number(a[1]), month = Number(a[2]); year * 12 + month <= Number(b[1]) * 12 + Number(b[2]); month === 12 ? (year += 1, month = 1) : (month += 1)) out.push(monthKey(year, month));
-  return out.length ? out : null;
-}
-/** The calendar months a printed line period covers ("01/08/2026 - 30/09/2026", ISO too); null when it names no two dates. */
-function lineMonths(period: string): string[] | null {
-  const dates = [...period.matchAll(DATE)].map((match) => match[1] ? `${match[1]}-${match[2]}-01` : `${match[5]}-${String(match[4]).padStart(2, "0")}-01`);
-  return dates.length >= 2 ? monthsBetween(dates[0], dates[dates.length - 1]) : dates.length === 1 ? monthsBetween(dates[0], dates[0]) : null;
-}
-/** The kW the bill bills the power quota on, per billed month; null when a month is not documented or not by one value. */
-function documentedBasis(bill: StructuredBillExtraction, months: readonly string[]): Map<string, number> | null {
-  const lines = (bill.economicChargeLines ?? []).filter((line) => /\bkw\b/i.test(line.unit ?? "") && !/kwh/i.test(line.unit ?? "") && PLAIN_KW_QUANTITY.test((line.quantity ?? "").trim()))
-    .map((line) => ({ kw: italianNumber(line.quantity.trim().replace(/\s*kW$/i, "")), months: lineMonths((line.periodRaw ?? "").trim()) }))
-    .filter((line): line is { kw: number; months: string[] | null } => line.kw !== null && line.kw > 0);
-  if (!lines.length) return null;
-  const basis = new Map<string, number>();
-  for (const month of months) {
-    // One month: every kW line documents it. Several months: only the lines dated on that month do (Tony: per month).
-    const values = new Set(lines.filter((line) => months.length === 1 ? !line.months || line.months.includes(month) : line.months?.includes(month)).map((line) => line.kw));
-    if (values.size !== 1) return null;
-    basis.set(month, [...values][0]);
-  }
-  return basis;
-}
-function bta6PowerChecks(context: Context, bill: StructuredBillExtraction, power: { readonly committedKw: number | null; readonly availableKw: number | null; readonly voltage: string | null; readonly from: string | null; readonly to: string | null; readonly kwAmbiguous: boolean }): void {
+function bta6PowerChecks(context: Context, bill: StructuredBillExtraction, power: { readonly committedKw: number | null; readonly availableKw: number | null; readonly voltage: string | null; readonly from: string | null; readonly to: string | null }): void {
   if (power.voltage && power.voltage !== "LV") return;
   const profile = bill.supplyProfile;
   if (!profile || customerTypeOf(bill) !== "NON_RESIDENTIAL") return;
@@ -335,38 +301,37 @@ function bta6PowerChecks(context: Context, bill: StructuredBillExtraction, power
   if (classKw === null || classKw <= 16.5) return;
   const upTo30 = committed !== null && committed <= LIMITER_MAX_KW;
   const label = `Fornitura BTA6 (altri usi BT, ${String(classKw).replace(".", ",")} kW${upTo30 ? ", fino a 30 kW" : ", oltre 30 kW"})`;
-  const maximum = completed.powerMaximumDrawn;
-  const text = maximum.status === "FOUND" ? String(maximum.rawValue ?? maximum.normalizedValue ?? "").trim() : "";
-  const kwValues = new Set((bill.economicChargeLines ?? []).filter((line) => /\bkw\b/i.test(line.unit ?? "") && !/kwh/i.test(line.unit ?? "") && PLAIN_KW_QUANTITY.test((line.quantity ?? "").trim())).map((line) => italianNumber(line.quantity.trim().replace(/\s*kW$/i, ""))).filter((value) => value !== null && value > 0));
-  const fromLines = completed.powerBillingBasis.status === "FOUND" && completed.powerBillingBasis.normalizedValue === "MONTHLY_MAX_DRAWN" && profile.powerMaximumDrawn.status !== "FOUND";
-  const maxAmbiguous = text !== "" && (!PLAIN_POWER.test(text) || /\d[A-Za-z]\d/.test(text));
-  const months = monthsBetween(power.from, power.to);
-  const documented = months ? documentedBasis(bill, months) : null;
-  // Different kW values are ambiguous unless the lines document one value per billed month.
-  if (power.kwAmbiguous || maxAmbiguous || (fromLines && kwValues.size > 1 && !documented)) {
-    issue(context, "BTA6_MAX_POWER_UNVERIFIED", "BLOCCANTE", "potenzaMassima", `${label}: potenza massima prelevata${text ? ` «${text}»` : ""} ambigua o non verificata${fromLines && kwValues.size > 1 ? " (le righe in kW riportano valori diversi)" : ""}. Proposta definitiva non disponibile.`);
+  const printed = profile.powerMaximumDrawn;
+  const basis = bta6PowerBasis({
+    lines: bill.economicChargeLines ?? [],
+    printedMaximum: printed.status === "NOT_FOUND" ? null : String(printed.rawValue ?? "").trim() || null,
+    statedBasis: profile.powerBillingBasis.status === "FOUND" ? profile.powerBillingBasis.normalizedValue : "UNKNOWN",
+    committedKw: committed ?? 0,
+    availableKw: power.availableKw,
+  }, monthsBetween(power.from, power.to));
+  const described = describeBta6PowerBasis(basis);
+  // Tony (28/11/2026, decisione A): the checks of the same rule. Informative ones never block; the blocking one (kW billed above
+  // the maximum of the same month) leaves that month NON DETERMINABILE, below.
+  const warnings = new Map<string, string[]>();
+  basis.checks.filter((check) => check.severity === "AVVISO").forEach((check) => warnings.set(check.code, [...(warnings.get(check.code) ?? []), check.message]));
+  for (const [code, messages] of warnings) issue(context, `BTA6_${code}`, "AVVISO", "potenzaMassima", `${label}: ${messages.join("; ")}.`);
+  const aboveMaximum = basis.checks.filter((check) => check.code === "BILLED_ABOVE_PRINTED_MAXIMUM");
+  if (aboveMaximum.length) {
+    issue(context, "BTA6_BILLED_ABOVE_MAXIMUM", "BLOCCANTE", "potenzaMassima", `${label}: ${aboveMaximum.map((check) => check.message).join("; ")}. Proposta definitiva non disponibile.`);
     return;
   }
-  if (upTo30 && committed !== null && months) {
-    if (documented) {
-      // The power the calculation really uses today (calculation/trusted-ee-supply-context.ts `regulatoryPowerBasis`, applied by
-      // regulated-ee.ts `powerComponent` to every month): the maximum drawn when read (printed, or completed from the kW lines),
-      // otherwise the committed power; one value for all the months of the bill. Tony 27/11, 17:07: the multi-month committed
-      // power at regulated-ee.ts:226 is never used, so it is not assumed here either.
-      const maximumKw = text ? italianNumber(text.replace(/\s*kW$/i, "")) : null;
-      const calculationKw = maximumKw ?? committed;
-      const differing = months.filter((month) => Math.abs((documented.get(month) ?? -1) - calculationKw) > 0.001);
-      if (!differing.length) return;
-      issue(context, "BTA6_POWER_BASIS_MISMATCH", "BLOCCANTE", "potenzaMassima", `${label}: la bolletta fattura la quota potenza su ${differing.map((month) => `${String(documented.get(month)).replace(".", ",")} kW (${month})`).join(", ")}, il calcolo userebbe ${String(calculationKw).replace(".", ",")} kW. Proposta definitiva non disponibile.`);
-      return;
-    }
-  }
-  if (!text) {
-    issue(context, "BTA6_MAX_POWER_MISSING", "BLOCCANTE", "potenzaMassima", `${label}: potenza massima prelevata non letta${upTo30 ? " e base della quota potenza non documentata mese per mese dalle righe in kW" : ""}. Il limitatore non si presume. Proposta definitiva non disponibile.`);
+  if (basis.blocked?.reason === "KW_QUANTITY_AMBIGUOUS" || basis.blocked?.reason === "MAXIMUM_AMBIGUOUS" || basis.undetermined.some((item) => item.reason === "MONTH_VALUES_DIFFER")) {
+    issue(context, "BTA6_MAX_POWER_UNVERIFIED", "BLOCCANTE", "potenzaMassima", `${label}: potenza della quota potenza ambigua o non verificata (${described}). Quota potenza non determinabile. Proposta definitiva non disponibile.`);
     return;
   }
-  if (months === null || months.length > 1) {
-    issue(context, "BTA6_MONTHLY_MAX_REQUIRED", "BLOCCANTE", "potenzaMassima", `${label}: ${months === null ? "periodo fatturato non determinato" : `la bolletta copre ${months.length} mesi`} con una sola potenza massima (${text}); serve la base della quota potenza di ogni mese. Proposta definitiva non disponibile.`);
+  if (basis.blocked?.reason === "PERIOD_UNKNOWN") {
+    issue(context, "BTA6_MONTHLY_MAX_REQUIRED", "BLOCCANTE", "potenzaMassima", `${label}: periodo fatturato non determinato, la potenza di ogni mese non si può associare. Quota potenza non determinabile. Proposta definitiva non disponibile.`);
+    return;
+  }
+  if (basis.undetermined.length) {
+    const nothing = basis.printedMaximumKw === null && !basis.months.length;
+    issue(context, nothing ? "BTA6_MAX_POWER_MISSING" : "BTA6_MONTHLY_MAX_REQUIRED", "BLOCCANTE", "potenzaMassima", `${label}: ${nothing ? "potenza massima prelevata non letta e nessuna riga in kW per i mesi fatturati" : "la potenza non è documentata per ogni mese fatturato"} (${described}). Il limitatore non si presume, un solo picco non vale per più mesi. Quota potenza non determinabile. Proposta definitiva non disponibile.`);
+    return;
   }
 }
 
@@ -528,7 +493,7 @@ export function traceBillFields(input: BillFieldTraceInput): BillFieldTrace {
     // reads (unit kW, not kWh) are checked here: a quantity that is not a plain number ("1l,4", "3l5", "13,4 x 2") is not
     // interpretable, its text is kept and a definitive proposal is stopped. A plain number, zero included, is accepted.
     const kwLines = (bill!.economicChargeLines ?? []).filter((line) => /\bkw\b/i.test(line.unit ?? "") && !/kwh/i.test(line.unit ?? "") && (line.quantity ?? "").trim());
-    const ambiguousKw = kwLines.filter((line) => !PLAIN_KW_QUANTITY.test(line.quantity.trim()));
+    const ambiguousKw = kwLines.filter((line) => plainKw(line.quantity) === null);
     for (const line of ambiguousKw) issue(context, "POWER_QUANTITY_AMBIGUOUS", "BLOCCANTE", "potenzaFatturata", `Quantità in kW «${line.quantity.trim()}» della riga «${line.rawDescription ?? line.description}» non interpretabile: può alterare la potenza su cui si calcola la quota potenza. Rileggi la bolletta.`);
     if (kwLines.length) {
       const groups = ambiguousKw.length ? [] : kwGroups(kwLines);
@@ -545,7 +510,7 @@ export function traceBillFields(input: BillFieldTraceInput): BillFieldTrace {
     const voltage = rawOf(bill!.voltageLevel);
     if (!voltage.present) issue(context, "VOLTAGE_UNKNOWN", "AVVISO", "tensione", "Livello di tensione non letto.");
     out.push(traced(context, { key: "tensione", label: "Livello di tensione", names: ["tensioneStampata"], indispensable: false }, voltage.present ? { ...voltage, value: ({ LV: "BT", MV: "MT", HV: "AT", EHV: "AAT" } as Record<string, string>)[voltage.value] ?? voltage.value } : voltage));
-    bta6PowerChecks(context, bill!, { committedKw: committed.number, availableKw: available.number, voltage: voltage.present ? voltage.value : null, from: billing.from, to: billing.to, kwAmbiguous: ambiguousKw.length > 0 });
+    bta6PowerChecks(context, bill!, { committedKw: committed.number, availableKw: available.number, voltage: voltage.present ? voltage.value : null, from: billing.from, to: billing.to });
   }
 
   // Offer, prices, PCV: optional; traced when printed, never an error when absent.

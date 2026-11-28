@@ -32,7 +32,7 @@ type Step = "bill" | "review" | "offers";
 type Pending = "upload" | "open" | "confirm" | "offers" | "proposal" | "reread" | "technical" | "detail";
 type Context = {
   readonly billId: string; readonly billVersionId: string; readonly vector: "EE" | "GAS"; readonly customerType: "RESIDENTIAL" | "NON_RESIDENTIAL";
-  readonly supply: { readonly pod: string | null; readonly pdr: string | null; readonly voltageLevel: "LV" | "MV" | "HV" | "EHV" | null; readonly contractedPowerKw?: number | null; readonly availablePowerKw?: number | null; readonly maximumDrawnPowerKw?: number | null };
+  readonly supply: { readonly pod: string | null; readonly pdr: string | null; readonly voltageLevel: "LV" | "MV" | "HV" | "EHV" | null; readonly contractedPowerKw?: number | null; readonly availablePowerKw?: number | null; readonly maximumDrawnPowerKw?: number | null; readonly powerQuotaKw?: number | null };
   readonly consumption?: { readonly annual: number | null; readonly period: { readonly f1: number | null; readonly f2: number | null; readonly f3: number | null; readonly smc: number | null }; readonly monthlyProfile?: readonly { readonly month?: string; readonly f1: number; readonly f2: number; readonly f3: number }[] | null; readonly history?: readonly { readonly month: string; readonly quantity: number }[] };
   readonly currentOffer?: { readonly name: string | null; readonly code: string | null };
   readonly billingPeriod: { readonly periodStart: string; readonly periodEnd: string };
@@ -139,6 +139,8 @@ function italianDate(value: string | null | undefined): string | null {
 // Tony (1/11, "la potenza si calcola come da norma sulla potenza impegnata sino a 16,5 oltre 16,5 sul massimo picco del
 // mese"): the kW of the quota potenza line: committed power up to 16,5 kW, the month's maximum drawn power above it.
 function powerQuotaKw(context: Context): number | null {
+  // Tony (27/11/2026, attività 06): a BTA6 bill shows the kW the calculation priced every month on, or none when months differ.
+  if (context.supply.powerQuotaKw !== undefined) return context.supply.powerQuotaKw;
   const { contractedPowerKw, availablePowerKw, maximumDrawnPowerKw } = context.supply;
   const above = !context.classification.domestic && (availablePowerKw ?? contractedPowerKw ?? 0) > 16.5;
   return above && maximumDrawnPowerKw ? maximumDrawnPowerKw : contractedPowerKw ?? null;

@@ -245,6 +245,34 @@ function missingOfficial(input: QuoteReceiptInput): ReadonlyMap<string, string> 
   }
   return result;
 }
+// Tony (27/11/2026, attività 06): a BTA6 power quota the bill does not document month by month is NON DETERMINABILE. The
+// engine leaves it out (warning OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:<reason>); here it is named under the network row,
+// with no amount on either side, so the offer total is provisional and no saving or proposal is shown (missingComponents).
+const BTA6_POWER_REASON: Readonly<Record<string, string>> = {
+  KW_QUANTITY_AMBIGUOUS: "quantità in kW della bolletta non interpretabili, va riletta la bolletta",
+  MAXIMUM_AMBIGUOUS: "potenza massima prelevata non interpretabile, va riletta la bolletta",
+  PERIOD_UNKNOWN: "periodo fatturato non determinato",
+  MONTH_VALUES_DIFFER: "righe in kW con valori diversi nello stesso mese",
+  MONTH_NOT_DOCUMENTED: "la bolletta non documenta la potenza di ogni mese (righe in kW datate, potenza massima di un solo mese o limitatore dichiarato)",
+  BILLED_ABOVE_PRINTED_MAXIMUM: "kW fatturati superiori alla potenza massima prelevata dello stesso mese senza limitatore documentato: base tariffaria non affidabile",
+};
+// Tony (28/11/2026, decisione A): the informative checks of the same rule, shown under the network row; they block nothing.
+const BTA6_POWER_NOTICE: Readonly<Record<string, string>> = {
+  BILLED_BELOW_PRINTED_MAXIMUM: "kW fatturati inferiori alla potenza massima prelevata stampata",
+  PRINTED_MAXIMUM_PERIOD_UNIDENTIFIED: "potenza massima prelevata stampata riferita a un periodo non identificato, diversa dai kW fatturati: non attribuita a nessun mese",
+  PERIOD_MAXIMUM_NOT_BILLED: "nessun mese fatturato sulla potenza massima prelevata del periodo",
+  BILLED_ABOVE_AVAILABLE: "kW fatturati superiori alla potenza disponibile (prelievo non consentito, TIC art. 8.1)",
+  MAXIMUM_ABOVE_AVAILABLE: "potenza massima prelevata superiore alla potenza disponibile (TIC art. 8.1)",
+};
+function withBta6PowerMissing(input: QuoteReceiptInput, rows: readonly QuoteReceiptRow[]): readonly QuoteReceiptRow[] {
+  const warning = (input.warnings ?? []).find((item) => item.startsWith("OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:"));
+  const notices = new Map<string, string[]>();
+  (input.warnings ?? []).filter((item) => item.startsWith("BTA6_POWER_CHECK:")).forEach((item) => { const [, code = "", month = ""] = item.split(":"); notices.set(code, [...(notices.get(code) ?? []), month === "PERIODO" ? "" : `${month.slice(5, 7)}/${month.slice(0, 4)}`].filter(Boolean)); });
+  const details: QuoteReceiptDetail[] = [...notices].map(([code, months]) => ({ key: `BTA6_POWER_CHECK_${code}`, label: "Avviso quota potenza BTA6", current: null, offer: null, difference: null, currentNote: `${BTA6_POWER_NOTICE[code] ?? code}${months.length ? ` (${months.join(", ")})` : ""}`, offerNote: "calcolo sui kW fatturati, nessun importo modificato" }));
+  if (warning) details.push({ key: "BTA6_POWER_QUOTA", label: "Quota potenza BTA6 (rete, ARIM, ASOS)", current: null, offer: null, difference: null, missingReason: `NON DETERMINABILE: ${BTA6_POWER_REASON[warning.split(":")[2] ?? ""] ?? "potenza del mese non documentata in bolletta"}` });
+  if (!details.length) return rows;
+  return rows.map((row) => row.key === "NETWORK" ? { ...row, details: [...(row.details ?? []), ...details] } : row);
+}
 function undeterminedOf(input: QuoteReceiptInput): readonly string[] {
   const labels = (input.warnings ?? []).filter((warning) => warning.endsWith(":CTE_NOT_DETERMINABLE")).map((warning) => DETAIL_LABEL[MISSING_KEY[warning.split(":")[1] ?? ""] ?? ""] ?? warning.split(":")[1] ?? "");
   return [...new Set(labels.filter(Boolean))];
@@ -704,6 +732,12 @@ function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {
       : derivedNetwork.length ? notVerifiable(rawCheck.NETWORK, "trasporto non stampato separatamente: ricavato per differenza dalla spesa per la rete e gli oneri della sintetica, non è un importo addebitato", aggregateGaps(input, derivedNetwork).filter((gap) => Math.abs(gap.gap) >= 0.01)) : rawCheck.NETWORK,
     SYSTEM: assumedSystem.length ? notVerifiable(rawCheck.SYSTEM, "oneri non stampati tra le voci della bolletta: assunti pari ai valori ARERA del periodo per separarli dal trasporto") : rawCheck.SYSTEM,
   };
+  // Tony (27/11/2026, attività 06): without the BTA6 power quota the ARERA amounts are partial: no check against the bill.
+  if ((input.warnings ?? []).some((item) => item.startsWith("OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:"))) {
+    const partial = "quota potenza BTA6 non determinabile: valori ARERA parziali, confronto con la bolletta non eseguito";
+    check.NETWORK = notVerifiable(check.NETWORK, partial);
+    check.SYSTEM = notVerifiable(check.SYSTEM, partial);
+  }
   const offerNetwork = hasOfficial ? cents((check.NETWORK.official ?? 0) + (reactive ?? 0)) : network;
   const offerSystem = hasOfficial ? check.SYSTEM.official ?? 0 : system;
   const printedRate = input.analysis ? billVatRate(input.analysis) : null;
@@ -742,13 +776,13 @@ function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {
   const oneOffTaxes = taxesIncluded ? cents(oneOffNet * (chosenRate ?? vatRate)) : 0;
   const oneOff = Math.abs(oneOffNet) >= 0.005 ? { net: oneOffNet, taxes: oneOffTaxes, total: cents(oneOffNet + oneOffTaxes) } : null;
   if (currentEnergy === null) {
-    return { status: "OFFER_ONLY", rows: withDetails(input, rows, false), currentTotal: null, offerTotal: null, savings: null, savingsPercent: null, taxesIncluded: false, vatRate: null, vatRateEstimated: false, validUntil: input.validUntil, quotas: quotasOf(input, null, offerEnergy, network, system, null, null, offerNetwork, offerSystem), officialCheck: check, excluded, undetermined: undeterminedOf(input), oneOff: oneOff && { ...oneOff, taxes: 0, total: oneOff.net } };
+    return { status: "OFFER_ONLY", rows: withBta6PowerMissing(input, withDetails(input, rows, false)), currentTotal: null, offerTotal: null, savings: null, savingsPercent: null, taxesIncluded: false, vatRate: null, vatRateEstimated: false, validUntil: input.validUntil, quotas: quotasOf(input, null, offerEnergy, network, system, null, null, offerNetwork, offerSystem), officialCheck: check, excluded, undetermined: undeterminedOf(input), oneOff: oneOff && { ...oneOff, taxes: 0, total: oneOff.net } };
   }
   const currentTotal = cents(currentEnergy + (network ?? 0) + (system ?? 0) + bonusShown + (taxesIncluded ? currentTaxes : 0));
   const offerTotal = cents(offerEnergy + (offerNetwork ?? 0) + (offerSystem ?? 0) + bonusShown + (offerTaxes ?? 0));
   const savings = cents(currentTotal - offerTotal);
   const savingsPercent = currentTotal > 0 ? Math.round((savings / currentTotal) * 1000) / 10 : null;
-  return { status: "COMPLETE", rows: withDetails(input, rows, true), currentTotal, offerTotal, savings, savingsPercent, taxesIncluded, vatRate: taxesIncluded ? chosenRate ?? vatRate : null, vatRateEstimated: taxesIncluded && chosenRate === null && printedRate === null, billVatRate: taxesIncluded ? vatRate : null, validUntil: input.validUntil, quotas: quotasOf(input, currentEnergy, offerEnergy, network, system, taxesIncluded ? currentTaxes : null, offerTaxes, offerNetwork, offerSystem), officialCheck: check, excluded, undetermined: undeterminedOf(input), oneOff };
+  return { status: "COMPLETE", rows: withBta6PowerMissing(input, withDetails(input, rows, true)), currentTotal, offerTotal, savings, savingsPercent, taxesIncluded, vatRate: taxesIncluded ? chosenRate ?? vatRate : null, vatRateEstimated: taxesIncluded && chosenRate === null && printedRate === null, billVatRate: taxesIncluded ? vatRate : null, validUntil: input.validUntil, quotas: quotasOf(input, currentEnergy, offerEnergy, network, system, taxesIncluded ? currentTaxes : null, offerTaxes, offerNetwork, offerSystem), officialCheck: check, excluded, undetermined: undeterminedOf(input), oneOff };
 }
 
 /**

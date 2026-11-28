@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **6** · aggiornato il 27/11/2026 (correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; attività 01 DA COLLAUDARE; P12 MITIGATO, NON RISOLTO; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **8** · aggiornato il 28/11/2026 (correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `003c19f`; attività 06 implementata in locale con le correzioni della decisione A del 28/11 (§7.6.1), non committata, DA COLLAUDARE; attività 01 DA COLLAUDARE; P12 corretto alla radice in locale, stato ufficiale MITIGATO, NON RISOLTO finché non è committato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -170,7 +170,7 @@ Ogni attività richiede l'autorizzazione di Tony prima delle modifiche applicati
 | 03 | Restyling grafico completo | DA FARE | — |
 | 04 | Progressione delle operazioni | DA COLLAUDARE | P11 |
 | 05 | Eliminazione delle bollette | DA FARE | — |
-| 06 | Affidabilità CTE e simulazioni | DA FARE | P6, P7, P12, BTA6 limitatore (§7.3) |
+| 06 | Affidabilità CTE e simulazioni | IN CORSO (quota potenza BTA6 e radice P12 implementate in locale con le correzioni della decisione A, non committate, §7.6–7.6.1) | P6, P7, P12, BTA6 limitatore (§7.3–7.6) |
 | 07 | Coordinamento operativo | DA FARE | P10 |
 | 08 | Collaudo finale | DA FARE | P3, P4, P5, P8 |
 
@@ -535,11 +535,121 @@ Autorizzazione di Tony delle 17:03Z: analisi e piano, nessuna modifica alle form
 
 **Rischi residui**: bollette che non stampano né righe in kW né massima restano non determinabili (più bollette con totale provvisorio); differenze di centesimi per l'arrotondamento mensile del distributore; nessuna bolletta BTA6 reale disponibile per il collaudo.
 
-**Correzione del difetto E2 (27/11/2026, autorizzazione di Tony delle 17:07Z, locale, non committata)**
+**Correzione del difetto E2 (27/11/2026, autorizzazione di Tony delle 17:07Z; commit locale `003c19f` autorizzato alle 17:34Z, diff SHA-256 `d4a0ffbb…12d878`, non pubblicato)**
 - File: `app/lib/reading/bill-field-trace.ts` (una riga di codice e il commento) e `tests/bill-field-trace.smoke.mjs`. Motore invariato: `regulated-ee.ts`, `trusted-ee-supply-context.ts`, `engine.ts`, `receipt.ts`, `supply-profile-completion.ts`, formule, tariffe, ARERA/GME, CTE non toccati (`git diff 311169c -- app/lib/calculation app/lib/proposal` vuoto).
 - Regola applicata: la potenza usata dal calcolo è ricostruita come la usa davvero il codice attuale (`regulatoryPowerBasis` + `powerComponent`): massima letta (stampata o ricavata dalle righe) quando c'è, altrimenti impegnata; un solo valore per tutti i mesi. Se in qualunque mese i kW fatturati in bolletta differiscono da quel valore: `BTA6_POWER_BASIS_MISMATCH` (BLOCCANTE), proposta definitiva bloccata anche lato server (409 `SOURCE_BILL_FIELDS_UNVERIFIED`), importi eventualmente simulati mostrati come «NON VERIFICATI». Nessuno sblocco per plausibilità del numero.
 - Test: un mese con potenze coincidenti ammesso; più mesi coincidenti ammesso; più mesi con massima 18 e righe 22/22 bloccato (messaggio «il calcolo userebbe 18 kW»); più mesi con massime mensili diverse 13,4/15 bloccato; dati assenti o ambigui bloccati come prima (P12 invariato); blocco lato server invariato; oltre 30 kW invariato. Suite: 231 OK, 57 fallimenti preesistenti identici per elenco e cause; tsc pulito; lint 34/59 invariato; build riuscita; 26 file esclusi intatti.
 - Resta da fare nel motore (attività 06, da autorizzare): modifiche 1–6 sopra; finché non c'è la base per mese le bollette con massime mensili diverse restano bloccate.
+
+### 7.6 Attività 06: correzione del motore BTA6 e radice P12 (27/11/2026, autorizzazione di Tony delle 17:36Z, implementazione locale, NON committata)
+Base: `003c19f`. Nessun commit, push o deploy. Stato: DA COLLAUDARE (collaudo in app non eseguito: Preview non raggiungibile dall'ambiente).
+
+**Regola unica** (`app/lib/ingestion/bta6-power-basis.ts`, usata dal calcolo e dal controllo di lettura): per ogni mese del periodo
+a) kW su cui la bolletta fattura la quota potenza di quel mese (righe in €/kW: bolletta di un mese tutte le righe, più mesi solo le righe datate sul mese; un solo valore per mese) — «fatturata in bolletta»;
+b) potenza massima prelevata stampata, solo per una bolletta di un mese — «massima prelevata stampata»;
+c) potenza impegnata solo con limitatore documentato: base «potenza contrattualmente impegnata» dichiarata, fornitura fino a 30 kW, nessuna riga in kW né massima stampata superiore che la contraddica — «impegnata, limitatore documentato»;
+d) altrimenti mese NON DETERMINABILE. Mai un picco esteso a più mesi, mai l'impegnata per difetto, mai il rapporto impegnata/disponibile.
+Quantità in kW non interpretabili (P12, es. «1l,4», «13,4 x 2») o massima stampata non interpretabile: nessun mese determinato. Una quantità «13,4 kW per 1 mese» è un numero semplice.
+
+**Formula** (TIT 2024-2027, Allegato A 616/2023/R/eel, art. 1.1 e 25.4): per ogni segmento tariffario, quota potenza = tariffa annua × Σ kW dei mesi del segmento / 12, arrotondata al centesimo una volta per componente (rete, ARIM, ASOS). A potenza costante coincide con la formula precedente (tariffa × kW × mesi/12): nessuna variazione sugli importi di un mese. Ratei giornalieri non applicati: il periodo simulato resta a mesi interi.
+
+**Modifiche**
+- `calculation/trusted-ee-supply-context.ts`: niente più base unica (`regulatoryPowerBasisKind/Kw` eliminati, con l'impegnata presunta senza massima e gli arresti `BTA6_MAXIMUM_DRAWN_POWER_REQUIRED`/`BTA6_POWER_BILLING_BASIS_REQUIRED`); il contesto conserva le evidenze della bolletta (`bta6PowerEvidence`: righe, massima e base come stampate, impegnata).
+- `calculation/regulated-ee.ts`: quota potenza mese per mese; eliminate la variabile morta (E1) e l'arresto «oltre 30 kW su più mesi»; con un mese non determinabile tutte le altre voci sono calcolate e la quota potenza è esclusa (`bta6PowerQuotaMissing`), senza importi inventati. `formulaInputs`: `powerBasisByMonth`, `kwMonths`, `powerBasisKind` (origine o `PER_MONTH`).
+- `calculation/engine.ts`: avviso `OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:<motivo>`, stesso percorso di dispacciamento e capacità (decisione B del 24/11): totale provvisorio, costo «parziale».
+- `quote/receipt.ts`: riga «Quota potenza BTA6 (rete, ARIM, ASOS)» NON DETERMINABILE sotto la rete, senza importi; confronto rete/oneri con la bolletta non eseguito; quindi niente risparmio né proposta (`missingComponents`).
+- `proposal/service.ts`: proposta rifiutata lato server (`PROPOSAL_BTA6_POWER_QUOTA_NOT_DETERMINABLE`).
+- `calculation/source-bill-context.ts`, `calculation/bill-driven.ts`: passano le evidenze lette prima del completamento; scontrino con un solo kW solo se uguale in tutti i mesi (`powerQuotaKw`, `QuickQuoteFlow.tsx`).
+- `ingestion/supply-profile-completion.ts` (radice P12): quantità non interpretabili mai convertite in numero (prima «1l,4» diventava 1 kW); nessuna massima ricavata, base marcata `NEEDS_REVIEW` con il testo originale; valori diversi non diventano più una massima unica (non si prende il più alto); BT dedotta solo se anche l'impegnata letta è fino a 30 kW (caso 400 kW emerso nei test).
+- `reading/bill-field-trace.ts`: il controllo usa la stessa regola del calcolo; `BTA6_POWER_BASIS_MISMATCH` non serve più; `BTA6_PRINTED_MAXIMUM_DIFFERS` (introdotto il 27/11) sostituito il 28/11 dai controlli del §7.6.1. Codici bloccanti invariati: `BTA6_MAX_POWER_MISSING`, `BTA6_MONTHLY_MAX_REQUIRED`, `BTA6_MAX_POWER_UNVERIFIED`, `POWER_QUANTITY_AMBIGUOUS`.
+
+**Ricostruzione della bolletta e simulazione**: la colonna bolletta resta quella stampata (mai ricalcolata); gli importi ARERA ricalcolati servono al controllo della bolletta e all'offerta. La base di potenza è un dato della fornitura (distributore), non del venditore: la stessa per bolletta e offerta alternativa nello stesso periodo.
+
+**Esempi numerici (test, tariffe di prova)**: due mesi 13,4 e 15 kW, rete 10 €/kW/anno: 10 × 28,4 / 12 = 23,67 € (prima 25,00 € con 15 kW su entrambi i mesi); ARIM 3,4524 → 8,17 €; ASOS 14,8164 → 35,07 €. Cambio tariffa a ottobre: settembre 15 kW × 10/12 = 12,50 €, ottobre 18 kW × 12/12 = 18,00 €. Oltre 30 kW, 38 e 41,5 kW: 66,25 € (prima arresto). Limitatore documentato 20 kW su due mesi: 33,33 €. Un mese, massima 24 kW, ASOS: 29,63 € (invariato).
+
+**Test**: nuovo `tests/bta6-power-monthly.smoke.mjs` (regola, importi, non determinabile, motore, scontrino, proposta); aggiornati per le nuove regole `bill-field-trace` (gruppo 17), `bta6-power-basis`, `bta6-max-drawn-from-billed-kw`, `trusted-ee-supply-context`, `source-bill-trust`, `bta6-asos-classes-official`, `bta6-net-of-tax-complete`, `cte-pass-through-bill-quote`, `bta6-contractual-pass-through`. Suite: 232 OK, 57 fallimenti preesistenti identici per elenco e cause; tsc pulito; build riuscita; lint 33 su `app`, 58 sul progetto (−1: variabile morta eliminata); 26 file esclusi intatti.
+
+**Limiti aperti**
+- Il lettore del 5/11 non legge la base dichiarata della quota potenza né le massime mensili in tabella: il limitatore documentato (c) oggi si applica solo a letture che la riportano; modifiche al lettore da autorizzare a parte.
+- Righe di dettaglio senza periodo su bollette di più mesi: quota potenza non determinabile.
+- Tabella 3 TIT e tabelle ARIM/ASOS del periodo non riconfrontate con i file ARERA in questo intervento (accesso agli archivi non disponibile dall'ambiente); FAQ TIT 348/07 e delibera 87/2016 non lette.
+- Ratei giornalieri (attivazione, cessazione, voltura, cambio fornitore, TIT art. 25.5) non gestiti: il periodo resta a mesi interi.
+- Le simulazioni BTA6 salvate prima vanno rifatte per generare la proposta (il ricalcolo lato server cambia l'impronta: `PROPOSAL_CALCULATION_STALE`); lo storico salvato resta immutato.
+- Collaudo su bollette BTA6 reali non eseguito.
+
+#### 7.6.1 Decisione A: le due difformità corrette (28/11/2026, autorizzazione di Tony delle 08:01Z, locale, NON committata)
+Il 27/11 alle 18:09Z la richiesta di commit di `attivita06-bta6-p12.diff` (SHA-256 `e1d753b5…c1f557`) è stata fermata per due regole non rispettate. Tony ha scelto di correggere prima del commit. Il diff del 27/11 è sostituito dal nuovo diff completo.
+
+**Difformità 1**: la differenza fra la massima stampata e i kW fatturati era segnalata solo per le bollette di un mese (`months.length === 1`). Le bollette di più mesi non avevano nessuna segnalazione.
+**Difformità 2**: i kW fatturati non erano confrontati con la potenza disponibile, né con la massima quando sono superiori.
+
+**Fonti normative verificate** (PDF ARERA letti, la parte iniziale verbatim):
+- TIT 2024-2027, Allegato A 616/2023/R/eel, art. 1.1:
+  - potenza disponibile = «la massima potenza prelevabile in un punto di prelievo senza che il cliente finale sia disalimentato»;
+  - potenza impegnata = quella contrattuale dove c'è il limitatore, altrimenti il massimo prelevato nel mese;
+  - potenza prelevata = media del quarto d'ora di massimo, oppure il 70% della potenza istantanea massima.
+- TIC (Allegato C 616/2023):
+  - art. 8.1: «Non è consentito alcun prelievo di potenza oltre il limite della potenza disponibile»;
+  - art. 8.2: se il superamento è sistematico (di norma in almeno due mesi distinti dell'anno solare), il gestore può addebitare d'ufficio i contributi per l'adeguamento;
+  - artt. 8.6–8.8: il limitatore è facoltativo; fino a 30 kW la disponibile è la richiesta più il 10%.
+- Nelle parti lette non risulta nessuna tolleranza, penale o tetto della potenza impegnata fatturata alla disponibile. La regola di blocco automatico per i kW sopra la disponibile quindi **non è compatibile** con il quadro regolatorio e non è stata introdotta.
+- TIT art. 25.3, verificato da Tony sul testo ufficiale il 28/11/2026 (09:24Z): nei casi previsti dall'art. 25.2 il limitatore è tarato alla potenza contrattualmente impegnata incrementata di almeno il 10%. Regola di Tony: la presenza effettiva del limitatore non si deduce mai dal solo rapporto numerico fra impegnata e disponibile. Il codice la riconosce solo dalla base dichiarata in bolletta («potenza contrattualmente impegnata»), mai da disponibile = impegnata + 10%. La parte finale del TIC resta letta solo in sintesi.
+
+**Correzioni**: tutto nella regola unica `ingestion/bta6-power-basis.ts`, che restituisce `checks`. Lettura, motore, scontrino e proposta leggono quei controlli e non ne hanno di propri.
+- Riferimento temporale della massima stampata (`printedMaximumOf`, `printedMaximumMonths`):
+  - un valore senza periodo vale come massima del mese solo su una bolletta di un mese;
+  - un valore seguito dal periodo («18 kW dal 01/08/2026 al 31/08/2026», «18 kW agosto 2026») si riferisce a quei mesi;
+  - con «ultimi 12 mesi», «anno» o un mese diverso il periodo non è identificato;
+  - un testo diverso resta non interpretabile (P12).
+  - La massima continua a fare da potenza del mese solo per la bolletta di un mese e solo se riferita a quel mese (regola b invariata).
+  - Una massima di un altro mese o di un periodo non identificato non viene mai attribuita a nessun mese. Resta conservata come stampata.
+- Controlli rispetto alla massima, solo se riferita al mese (la massima di un periodo che comprende il mese vale come limite per ognuno dei suoi mesi):
+  - kW fatturati **superiori**, senza un limitatore documentato che fatturi l'impegnata → **BLOCCANTE** `BILLED_ABOVE_PRINTED_MAXIMUM`. Il mese diventa NON DETERMINABILE (TIT art. 1.1: senza limitatore l'impegnata è la massima prelevata, quindi la base tariffaria non è affidabile).
+  - kW fatturati **inferiori**, bolletta o massima di un solo mese → AVVISO `BILLED_BELOW_PRINTED_MAXIMUM`. Il calcolo usa i kW fatturati: la prelevata può essere misurata come 70% della istantanea.
+- Bolletta di più mesi:
+  - massima senza periodo identificato e diversa dai kW fatturati → AVVISO `PRINTED_MAXIMUM_PERIOD_UNIDENTIFIED`, con i valori di ogni mese;
+  - massima del periodo che nessun mese raggiunge → AVVISO `PERIOD_MAXIMUM_NOT_BILLED`.
+- Potenza disponibile stampata in bolletta (mai ricavata). La si considera valida per il periodo fatturato: è un'inferenza, perché è un dato della fornitura stampato sulla stessa bolletta.
+  - kW di un mese superiori → AVVISO `BILLED_ABOVE_AVAILABLE`, con il TIC art. 8.1. Se il superamento c'è in almeno due mesi dello stesso anno, l'avviso cita anche l'art. 8.2.
+  - Il valore resta la base del calcolo e non diventa NON DETERMINABILE.
+  - Massima stampata superiore → AVVISO `MAXIMUM_ABOVE_AVAILABLE`.
+- Lettura (`reading/bill-field-trace.ts`): avvisi `BTA6_<codice>` (non bloccanti) e bloccante `BTA6_BILLED_ABOVE_MAXIMUM` («Proposta definitiva non disponibile»).
+- Motore (`calculation/engine.ts`):
+  - gli avvisi viaggiano come `BTA6_POWER_CHECK:<codice>:<mese|PERIODO>` e non cambiano nessun importo;
+  - il bloccante segue il percorso già esistente `OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:BILLED_ABOVE_PRINTED_MAXIMUM`.
+- Proposta (`proposal/integrity.ts`): gli avvisi sono ammessi fra gli warning attesi con un formato chiuso; il bloccante rifiuta la proposta (`PROPOSAL_BTA6_POWER_QUOTA_NOT_DETERMINABLE`).
+- Scontrino (`quote/receipt.ts`):
+  - riga «Avviso quota potenza BTA6» sotto la rete, senza importi e non contata fra le componenti mancanti;
+  - il bloccante resta la riga NON DETERMINABILE con il motivo.
+- Contesto (`calculation/trusted-ee-supply-context.ts`): le evidenze BTA6 includono la potenza disponibile stampata (`availableKw`).
+
+**Cambiamento di comportamento da notare**: su una bolletta di un mese senza limitatore documentato, con massima stampata 18 kW e righe a 22 kW:
+- il 27/11 era consentita con un avviso;
+- ora è bloccata (quota potenza NON DETERMINABILE).
+Con un limitatore documentato che fattura l'impegnata (fino a 30 kW) resta consentita. Le altre regole di calcolo già verificate non sono cambiate: formule, origini a/b/c/d e importi dei test del 27/11 sono invariati.
+
+**Test**:
+- `tests/bta6-power-monthly.smoke.mjs`:
+  - nuovo gruppo `BTA6_POWER_CHECKS`: un mese coerente o discordante, sopra e sotto la massima, limitatore; massima del mese indicato, di un altro mese o degli ultimi 12 mesi; più mesi con massime diverse, massima del periodo superata, non raggiunta o solo di settembre; sopra la disponibile una volta o due volte nell'anno; massima sopra la disponibile; disponibile assente; dati ambigui;
+  - nuovo gruppo `BTA6_POWER_CHECKS_ENGINE_RECEIPT_PROPOSAL`: sopra la disponibile 44,17 € calcolati con avviso e proposta ammessa; sopra la massima del periodo NON DETERMINABILE e proposta rifiutata; scontrino coerente.
+- `tests/bill-field-trace.smoke.mjs`: nuovo gruppo 18 `BTA6_DECISIONE_A`; il gruppo 17 è aggiornato per il cambiamento sopra.
+- `tests/bta6-max-drawn-from-billed-kw.smoke.mjs` e `tests/trusted-ee-supply-context.smoke.mjs`: aggiornati.
+- Suite completa: 232 OK, 57 fallimenti preesistenti identici per elenco e cause (BTA1–5, domestici e MT senza regressioni); tsc pulito; build riuscita; lint invariato (33 su `app`, 58 sul progetto); 26 file esclusi intatti.
+
+**Limiti e domande aperte**
+- Il lettore del 5/11 non legge la massima mensile né il periodo a cui si riferisce. Il periodo è riconosciuto solo se compare nel testo stampato del valore.
+- Blocco «kW fatturati sopra la massima del mese», confermato da Tony il 28/11/2026 (09:24Z, decisione 1). È una **regola cautelativa del Simulatore EE, non una prescrizione esplicita ARERA**: si ricava dal TIT art. 1.1. Per una BTA6 senza limitatore documentato, quando i kW fatturati superano la massima misurata e riferita allo stesso mese:
+  - la quota potenza resta NON DETERMINABILE;
+  - la proposta definitiva è bloccata lato server;
+  - la discordanza resta visibile;
+  - entrambi i valori originali sono conservati;
+  - nessun dato sostituisce automaticamente l'altro.
+- La potenza disponibile si considera valida per tutto il periodo fatturato. Una variazione contrattuale a metà periodo non è rilevata.
+- Parte finale del TIC (artt. 27–34 e tabelle) letta solo in sintesi.
+- Tabelle TIT, ARIM e ASOS del periodo ancora da confrontare con i file ARERA.
+- Ratei dei casi contrattuali particolari (attivazione, cessazione, voltura, cambio fornitore) da completare.
+- Nessun collaudo funzionale in Preview e nessun collaudo BTA6 su bollette reali.
+- Valgono anche qui i limiti del §7.6: ricalcolo delle simulazioni BTA6 salvate, collaudo su bollette reali non eseguito, stato DA COLLAUDARE.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

@@ -14,6 +14,8 @@ import { monthsInSimulationPeriod } from "./input.ts";
 import { assertCalculatedRegulatoryDomain, CALCULATED_REGULATORY_DOMAINS } from "../regulatory-refresh/registry.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { DOMESTIC_EQUAL_RATE_APPLICATION_BASIS } from "../foundation/arera-electricity-regulatory.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { bta6PowerBasis, type Bta6MonthPower, type Bta6PowerBasis } from "../ingestion/bta6-power-basis.ts";
 
 export const REGULATED_COMPONENTS_INCLUDED = ["UC3_ENERGY", "UC6_ENERGY", "UC6_POWER", "NETWORK_FIXED", "NETWORK_POWER", "TRANSMISSION_ENERGY", "DISPATCHING_TOTAL_ENERGY"] as const;
 export const REGULATED_SUBSET_PARTIAL_WARNING = "REGULATED_SUBSET_PARTIAL_NETWORK_UC3_UC6_ONLY" as const;
@@ -42,6 +44,13 @@ export interface RegulatedEeCalculation {
   readonly partialWarning: string;
   /** Domestic only: the month's CDISPD is not in the archive, so dispatching is left out and the rest is still priced. */
   readonly dispatchingMissing?: boolean;
+  /**
+   * BTA6 only (Tony 27/11/2026, attività 06): the bill does not document the power of every month, so the power quota of
+   * network, ARIM and ASOS is NON DETERMINABILE and left out (no amount invented); the rest is still priced. The code says why.
+   */
+  readonly bta6PowerQuotaMissing?: string;
+  /** BTA6 only: the power of each month the power quota was priced on, or why it could not be. */
+  readonly bta6PowerBasis?: Bta6PowerBasis;
 }
 
 const fail = (code: string): never => { throw new Error(code); };
@@ -118,16 +127,18 @@ function energyComponent(
   };
 }
 
-function powerComponent(segment: RegulatoryTimelineSegment, context: ElectricitySupplyContext, componentId: string, monthsApplied: number, bta6: boolean, network = false, named?: { readonly label: string; readonly formulaId: string }): CalculationComponent {
+function powerComponent(segment: RegulatoryTimelineSegment, context: ElectricitySupplyContext, componentId: string, monthsApplied: number, bta6: boolean, network = false, named?: { readonly label: string; readonly formulaId: string }, monthly?: readonly Bta6MonthPower[]): CalculationComponent {
   if (!Number.isSafeInteger(monthsApplied) || monthsApplied < 1) return fail("REGULATORY_PRORATION_UNSUPPORTED");
-  const powerBasisKw = bta6 ? context.regulatoryPowerBasisKw : context.contractedPowerKw;
-  const powerBasisKind = bta6 ? context.regulatoryPowerBasisKind : undefined;
-  if (powerBasisKw === undefined || !Number.isFinite(powerBasisKw) || powerBasisKw <= 0 || (bta6 && !powerBasisKind)) return fail("REGULATORY_TRUST_CONTEXT_INVALID");
-  const effectivePowerKw = powerBasisKw;
-  const effectivePowerBasisKind = powerBasisKind as string | undefined;
+  // Tony (27/11/2026, attività 06), TIT art. 25.4: a BTA6 power quota is one twelfth of the annual rate on the power of each
+  // month (ingestion/bta6-power-basis.ts), summed over the months of the tariff segment; other supplies keep the committed power.
+  if (bta6 && (!monthly || monthly.length !== monthsApplied || monthly.some((item) => !Number.isFinite(item.kw) || item.kw <= 0))) return fail("REGULATORY_TRUST_CONTEXT_INVALID");
+  if (!bta6 && (!Number.isFinite(context.contractedPowerKw) || context.contractedPowerKw <= 0)) return fail("REGULATORY_TRUST_CONTEXT_INVALID");
+  const kwMonths = bta6 ? monthly!.reduce((total, item) => add(total, fromNumber(item.kw)), fromNumber(0)) : multiply(fromNumber(context.contractedPowerKw), fromNumber(monthsApplied));
+  const kinds = bta6 ? [...new Set(monthly!.map((item) => item.origin))] : [];
+  const kws = bta6 ? [...new Set(monthly!.map((item) => item.kw))] : [];
   const arim = bta6 && segment.componentCode === "ARIM";
   const asos = bta6 && segment.componentCode === "ASOS";
-  const value = multiply(multiply(fromNumber(segment.normalizedValue), fromNumber(effectivePowerKw)), divide(fromNumber(monthsApplied), fromNumber(12)));
+  const value = multiply(multiply(fromNumber(segment.normalizedValue), kwMonths), divide(fromNumber(1), fromNumber(12)));
   return {
     componentId,
     category: "REGULATED_POWER",
@@ -138,7 +149,7 @@ function powerComponent(segment: RegulatoryTimelineSegment, context: Electricity
     formulaInputs: {
       componentCode: segment.componentCode,
       rateEurPerKwYear: segment.normalizedValue,
-      ...(bta6 ? { powerBasisKind: effectivePowerBasisKind as string, powerBasisKw: effectivePowerKw } : { contractedPowerKw: context.contractedPowerKw }),
+      ...(bta6 ? { powerBasisKind: kinds.length === 1 ? kinds[0] : "PER_MONTH", ...(kws.length === 1 ? { powerBasisKw: kws[0] } : {}), powerBasisByMonth: monthly!.map((item) => `${item.month}=${item.kw} kW ${item.origin}`).join("; "), kwMonths: toDecimal(kwMonths, 6) } : { contractedPowerKw: context.contractedPowerKw }),
       monthsApplied,
       annualDivisor: 12,
       customerScope: segment.customerScope,
@@ -216,14 +227,17 @@ export async function calculateRegulatedEeSubset(
 
   const { trustedElectricityContext: context, regulatoryBridge: bridge } = execution;
   if (context.regulatoryCustomerScope === "NON_DOMESTIC_BT_BTA6") {
-    const printedBasisKw = context.regulatoryPowerBasisKw;
-    if (!context.regulatoryPowerBasisKind || printedBasisKw === undefined || !Number.isFinite(printedBasisKw) || printedBasisKw <= 0) return fail("REGULATORY_TRUST_CONTEXT_INVALID");
-    const months = monthsInSimulationPeriod(request.supplyPeriod).length;
-    // One printed maximum cannot stand for several months. Up to 30 kW (where a limiter can make the committed power the
-    // basis) such a bill keeps the committed power instead of blocking every CTE (Tony 1/11: checks never stop); above
-    // 30 kW the monthly maxima are required.
-    if (context.regulatoryPowerBasisKind === "MONTHLY_MAX_DRAWN" && months > 1 && context.contractedPowerKw > 30) return fail("BTA6_MONTHLY_MAX_POWER_PROFILE_REQUIRED");
-    const powerBasisKw = context.regulatoryPowerBasisKind === "MONTHLY_MAX_DRAWN" && months > 1 ? context.contractedPowerKw : printedBasisKw;
+    // Tony (27/11/2026, 17:36, attività 06): the power of each month of the period, decided by one rule shared with the reading
+    // checks (ingestion/bta6-power-basis.ts). Before, one value was applied to every month (a printed maximum, or the committed
+    // power with a limiter presumed) and a dead variable said otherwise (registro §7.5, E1). A period with a month the bill does
+    // not document keeps every other charge and leaves the power quota NON DETERMINABILE; above 30 kW too, never a stop.
+    const evidence = context.bta6PowerEvidence;
+    if (!evidence) return fail("REGULATORY_TRUST_CONTEXT_INVALID");
+    const powerBasis = bta6PowerBasis(evidence, monthsInSimulationPeriod(request.supplyPeriod));
+    const powerMissing = powerBasis.blocked?.reason ?? powerBasis.undetermined[0]?.reason ?? null;
+    const monthPower = new Map(powerBasis.months.map((item) => [item.month, item] as const));
+    const monthsOf = (segment: RegulatoryTimelineSegment) => monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) });
+    const powerOf = (segment: RegulatoryTimelineSegment) => monthsOf(segment).map((month) => monthPower.get(month) ?? fail("REGULATORY_TRUST_CONTEXT_INVALID"));
     const networkFixed = await timelineFor(request, context, bridge, "NETWORK_FIXED", "EUR/POD/YEAR");
     const networkPower = await timelineFor(request, context, bridge, "NETWORK_POWER", "EUR/KW/YEAR");
     const networkEnergy = await timelineFor(request, context, bridge, "NETWORK_ENERGY", "EUR/KWH");
@@ -245,19 +259,20 @@ export async function calculateRegulatedEeSubset(
     [networkFixed, networkPower, networkEnergy, meteringFixed, transmissionEnergy, uc3, uc6Energy, uc6Fixed, arimFixed, arimPower, arimEnergy, asosFixed, asosPower, asosEnergy].filter((timeline): timeline is RegulatoryTimeline => timeline !== null).forEach(assertMonthAligned);
     const components: CalculationComponent[] = [];
     networkFixed.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(fixedComponent(segment, `regulated:bta6-network-fixed:${segment.regulatoryRecordId}`, monthsApplied, "BTA6 quota fissa distribuzione regolata", "REGULATED_BTA6_NETWORK_FIXED_RATE_TIMES_TIME")); });
-    networkPower.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(powerComponent(segment, context, `regulated:bta6-network-power:${segment.regulatoryRecordId}`, monthsApplied, true)); });
+    networkPower.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; if (powerMissing === null) components.push(powerComponent(segment, context, `regulated:bta6-network-power:${segment.regulatoryRecordId}`, monthsApplied, true, false, undefined, powerOf(segment))); });
     for (const [timeline, componentId, label, formulaId] of [[networkEnergy, "regulated:bta6-network-energy", "BTA6 energia distribuzione regolata", "REGULATED_BTA6_NETWORK_ENERGY_RATE_TIMES_KWH"], [transmissionEnergy, "regulated:bta6-transmission-energy", "BTA6 energia trasmissione regolata", "REGULATED_TRANSMISSION_RATE_TIMES_KWH"]] as const) timeline.segments.forEach((segment) => components.push(energyComponent(segment, quantityForSegment(request, segment, timeline.segments.length), `${componentId}:${segment.regulatoryRecordId}`, label, formulaId)));
     meteringFixed.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(fixedComponent(segment, `regulated:bta6-metering-fixed:${segment.regulatoryRecordId}`, monthsApplied, "BTA6 quota misura regolata", "REGULATED_BTA6_METERING_FIXED_RATE_TIMES_TIME")); });
     for (const [timeline, componentId, label, formulaId] of [[uc3, "regulated:bta6-uc3", "BTA6 UC3 energia regolata", "REGULATED_UC3_RATE_TIMES_KWH"], [uc6Energy, "regulated:bta6-uc6-energy", "BTA6 UC6 energia regolata", "REGULATED_UC6_ENERGY_RATE_TIMES_KWH"]] as const) timeline.segments.forEach((segment) => components.push(energyComponent(segment, quantityForSegment(request, segment, timeline.segments.length), `${componentId}:${segment.regulatoryRecordId}`, label, formulaId)));
     uc6Fixed.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(fixedComponent(segment, `regulated:bta6-uc6-fixed:${segment.regulatoryRecordId}`, monthsApplied, "BTA6 UC6 quota fissa regolata", "REGULATED_BTA6_UC6_FIXED_RATE_TIMES_TIME")); });
     arimFixed.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(fixedComponent(segment, `regulated:bta6-arim-fixed:${segment.regulatoryRecordId}`, monthsApplied, "BTA6 ARIM quota fissa regolata", "REGULATED_BTA6_ARIM_FIXED_RATE_TIMES_TIME")); });
-    arimPower.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(powerComponent(segment, context, `regulated:bta6-arim-power:${segment.regulatoryRecordId}`, monthsApplied, true)); });
+    arimPower.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; if (powerMissing === null) components.push(powerComponent(segment, context, `regulated:bta6-arim-power:${segment.regulatoryRecordId}`, monthsApplied, true, false, undefined, powerOf(segment))); });
     arimEnergy.segments.forEach((segment) => components.push(energyComponent(segment, quantityForSegment(request, segment, arimEnergy.segments.length), `regulated:bta6-arim-energy:${segment.regulatoryRecordId}`, "BTA6 ARIM quota energia regolata", "REGULATED_BTA6_ARIM_ENERGY_RATE_TIMES_KWH")));
     asosFixed?.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(fixedComponent(segment, `regulated:bta6-asos-fixed:${segment.regulatoryRecordId}`, monthsApplied)); });
-    asosPower?.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; components.push(powerComponent(segment, context, `regulated:bta6-asos-power:${segment.regulatoryRecordId}`, monthsApplied, true)); });
+    asosPower?.segments.forEach((segment) => { const monthsApplied = monthsInSimulationPeriod({ periodStart: segment.segmentStart.slice(0, 10), periodEnd: segment.segmentEnd.slice(0, 10) }).length; if (powerMissing === null) components.push(powerComponent(segment, context, `regulated:bta6-asos-power:${segment.regulatoryRecordId}`, monthsApplied, true, false, undefined, powerOf(segment))); });
     asosEnergy?.segments.forEach((segment) => components.push(energyComponent(segment, quantityForSegment(request, segment, asosEnergy.segments.length), `regulated:bta6-asos-energy:${segment.regulatoryRecordId}`, "BTA6 ASOS quota energia regolata", "REGULATED_BTA6_ASOS_ENERGY_RATE_TIMES_KWH")));
     const timelines = [networkFixed, networkPower, networkEnergy, meteringFixed, transmissionEnergy, uc3, uc6Energy, uc6Fixed, arimFixed, arimPower, arimEnergy, asosFixed, asosPower, asosEnergy].filter((timeline): timeline is RegulatoryTimeline => timeline !== null);
-    return { components, references: timelines.flatMap((timeline) => timeline.segments.map(referenceOf)), includedComponents: asosVariant === undefined ? [...BTA6_REGULATED_COMPONENTS_INCLUDED].filter((component) => !component.startsWith("ASOS_")) as typeof BTA6_REGULATED_COMPONENTS_INCLUDED[number][] : [...BTA6_REGULATED_COMPONENTS_INCLUDED], partialWarning: asosVariant === undefined ? BTA6_ASOS_EXCLUDED_CLASS_UNKNOWN : BTA6_REGULATED_SUBSET_PARTIAL_WARNING };
+    const included = (asosVariant === undefined ? [...BTA6_REGULATED_COMPONENTS_INCLUDED].filter((component) => !component.startsWith("ASOS_")) as typeof BTA6_REGULATED_COMPONENTS_INCLUDED[number][] : [...BTA6_REGULATED_COMPONENTS_INCLUDED]).filter((component) => powerMissing === null || !component.endsWith("_POWER"));
+    return { components, references: timelines.flatMap((timeline) => timeline.segments.map(referenceOf)), includedComponents: included, partialWarning: asosVariant === undefined ? BTA6_ASOS_EXCLUDED_CLASS_UNKNOWN : BTA6_REGULATED_SUBSET_PARTIAL_WARNING, bta6PowerBasis: powerBasis, ...(powerMissing === null ? {} : { bta6PowerQuotaMissing: powerMissing }) };
   }
 
   // Tony (30/10, AZIENDA PROTETTA 3 kW): "credo ci siano errori ancora", rete and oneri "non verificato su ARERA". BT other

@@ -1,6 +1,8 @@
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { completeSupplyProfile } from "../ingestion/supply-profile-completion.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { bta6PowerBasis, monthsBetween, singlePowerKw } from "../ingestion/bta6-power-basis.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { resolveAnnualConsumption, type AnnualConsumption } from "./annual-consumption.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { assertSimulationWithinLimits, canAuthorizeCte, cteUsability, loadHierarchyAccess } from "../hierarchy/service.ts";
@@ -106,6 +108,11 @@ export interface BillDrivenSimulationContext {
     readonly availablePowerKw: number | null;
     /** The month's maximum drawn power, when the bill prints it: the power quota basis above 16,5 kW (Tony, 1/11). */
     readonly maximumDrawnPowerKw?: number | null;
+    /**
+     * BTA6 only (Tony 27/11/2026, attività 06): the kW the power quota is priced on, when it is the same in every month of the
+     * bill (ingestion/bta6-power-basis.ts); null when the months differ or are not documented, so no single kW is shown.
+     */
+    readonly powerQuotaKw?: number | null;
   };
   readonly billingPeriod: { readonly periodStart: string; readonly periodEnd: string };
   readonly consumption: {
@@ -294,7 +301,7 @@ function buildContext(document: BillDocument, version: BillVersion): BillDrivenS
   const residency = customerType === "RESIDENTIAL" && (profile?.domesticResidenceStatus.normalizedValue === "RESIDENT" || profile?.domesticResidenceStatus.normalizedValue === "NON_RESIDENT") ? profile!.domesticResidenceStatus.normalizedValue : null;
   let supplyContext: ElectricitySupplyContext | null = null;
   if (contract.vector === "EE" && profile) {
-    try { supplyContext = buildTrustedElectricitySupplyContext(profile, { simulationPeriod: period, sourceBillBinding: { billId: document.id, approvedVersionId: version.versionId } }); } catch { supplyContext = null; }
+    try { supplyContext = buildTrustedElectricitySupplyContext(profile, { simulationPeriod: period, sourceBillBinding: { billId: document.id, approvedVersionId: version.versionId }, ...(structured && readProfile ? { powerEvidence: { lines: structured.economicChargeLines ?? [], printedMaximum: readProfile.powerMaximumDrawn, statedBasis: readProfile.powerBillingBasis } } : {}) }); } catch { supplyContext = null; }
   }
   // Tony (29/10, fattura dettagliata BPower senza tensione): a bill that does not print the voltage is in bassa tensione
   // when it is a household (domestic supplies are BT) or at most 30 kW (TIC: BT up to 100 kW), as for the ARERA tables.
@@ -347,6 +354,7 @@ function buildContext(document: BillDocument, version: BillVersion): BillDrivenS
       contractedPowerKw,
       availablePowerKw: profile ? parsePower(profile.powerAvailable) : null,
       maximumDrawnPowerKw: profile ? parsePower(profile.powerMaximumDrawn) : null,
+      ...(supplyContext?.bta6PowerEvidence ? { powerQuotaKw: singlePowerKw(bta6PowerBasis(supplyContext.bta6PowerEvidence, monthsBetween(period.periodStart, period.periodEnd))) } : {}),
     },
     billingPeriod: period,
     consumption: {

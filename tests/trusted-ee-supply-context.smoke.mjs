@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { buildBillSupplyProfile } from "../app/lib/ingestion/bill-supply-profile.ts";
 import { parseSimulationRequest } from "../app/lib/calculation/input.ts";
 import { buildTrustedElectricitySupplyContext, parseAvailablePowerKw, parseContractedPowerKw } from "../app/lib/calculation/trusted-ee-supply-context.ts";
+import { bta6PowerBasis } from "../app/lib/ingestion/bta6-power-basis.ts";
 
 const tenant = "tenant_trusted-context";
 const fact = (code, value, status = "FOUND") => ({ code, value, status });
@@ -42,14 +43,16 @@ const bta6 = buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri us
 assert.equal(bta6.contractedPowerKw, 17);
 assert.equal(bta6.availablePowerKw, 18.7);
 assert.equal(bta6.regulatoryCustomerScope, "NON_DOMESTIC_BT_BTA6");
-assert.equal(bta6.regulatoryPowerBasisKind, "CONTRACTUAL_COMMITTED");
-assert.equal(bta6.regulatoryPowerBasisKw, 17);
+// Tony (27/11/2026, attività 06): the context keeps the BTA6 power evidence; the power of each month is decided when the
+// period is priced (ingestion/bta6-power-basis.ts). Stated committed basis up to 30 kW = documented limiter.
+assert.deepEqual(bta6.bta6PowerEvidence, { lines: [], printedMaximum: null, statedBasis: "CONTRACTUAL_COMMITTED", committedKw: 17, availableKw: 18.7 });
+assert.deepEqual(bta6PowerBasis(bta6.bta6PowerEvidence, ["2026-08"]).months, [{ month: "2026-08", kw: 17, origin: "DOCUMENTED_LIMITER" }]);
 const bta6MaxDrawn = buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri usi", committed: "20 kW", available: "30 kW", maximumDrawn: "24 kW", billingBasis: "Massimo valore della potenza prelevata nel mese" }));
-assert.equal(bta6MaxDrawn.regulatoryPowerBasisKind, "MONTHLY_MAX_DRAWN");
-assert.equal(bta6MaxDrawn.regulatoryPowerBasisKw, 24);
-// Tony (27/10): the basis comes from TIT art. 1, not the bill: up to 30 kW the limiter makes it the committed power.
-assert.equal(buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri usi", committed: "20 kW", available: "30 kW" })).regulatoryPowerBasisKind, "CONTRACTUAL_COMMITTED");
-assertCode(() => buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri usi", committed: "20 kW", available: "30 kW", billingBasis: "Massimo valore della potenza prelevata nel mese" })), "BTA6_MAXIMUM_DRAWN_POWER_REQUIRED");
+assert.deepEqual(bta6PowerBasis(bta6MaxDrawn.bta6PowerEvidence, ["2026-08"]).months, [{ month: "2026-08", kw: 24, origin: "PRINTED_MAXIMUM" }]);
+// No stated basis and no maximum: no limiter presumed, the month is not determinable (it was the committed power before).
+assert.deepEqual(bta6PowerBasis(buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri usi", committed: "20 kW", available: "30 kW" })).bta6PowerEvidence, ["2026-08"]).undetermined, [{ month: "2026-08", reason: "MONTH_NOT_DOCUMENTED" }]);
+// The context no longer stops on a missing maximum: the power quota is left NON DETERMINABILE when priced.
+assert.equal(buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri usi", committed: "20 kW", available: "30 kW", billingBasis: "Massimo valore della potenza prelevata nel mese" })).bta6PowerEvidence.statedBasis, "MONTHLY_MAX_DRAWN");
 assert.equal(buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri usi", committed: "17 kW", available: "16,5 kW" })).regulatoryCustomerScope, "NON_DOMESTIC_BT");
 // Tony (30/10, "non è possibile vedere ancora mancati controlli"): no available power on the bill no longer fails.
 assert.equal(buildTrustedElectricitySupplyContext(profile({ supplyUse: "altri usi", committed: "25 kW", available: null })).regulatoryCustomerScope, "NON_DOMESTIC_BT_BTA6");

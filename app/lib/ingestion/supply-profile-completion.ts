@@ -2,6 +2,8 @@ import type { BillSupplyProfile } from "./bill-supply-profile.ts";
 import type { StructuredBillExtraction } from "./structured-bill.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { customerTypeOf } from "./customer-type.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { isKwLine, plainKw } from "./bta6-power-basis.ts";
 
 type Evidence = Pick<StructuredBillExtraction, "customerType" | "customerTaxIdentifier" | "extendedFacts" | "economicChargeLines" | "powerKw">;
 const found = <T extends string>(rawValue: string, normalizedValue: T) => ({ rawValue, normalizedValue, status: "FOUND" as const });
@@ -35,12 +37,25 @@ export function completeSupplyProfile(profile: BillSupplyProfile, extraction: Ev
   // by TIT art. 1 its potenza impegnata is the monthly maximum drawn: the kW of the €/kW lines are that measurement, and they
   // win over a "Massima" column that only repeats the contract.
   const committedKw = Number.parseFloat((/\d+(?:[.,]\d+)?/.exec(String(next.powerCommitted.normalizedValue ?? next.powerCommitted.rawValue ?? ""))?.[0] ?? "").replace(",", "."));
-  const billedKw = lines.filter((line) => /\bkw\b/i.test(line.unit ?? "") && !/kwh/i.test(line.unit ?? "")).map((line) => Number.parseFloat((/\d+(?:[.,]\d+)?/.exec(line.quantity ?? "")?.[0] ?? "").replace(",", "."))).filter((value) => Number.isFinite(value) && value > 0);
-  const drawnKw = billedKw.length > 0 ? Math.max(...billedKw) : null;
+  // Tony (26-27/11/2026, P12, attività 06): a kW quantity that is not a plain number («1l,4», «3l5», «13,4 x 2») is never turned
+  // into a number (before, the first digits were taken: «1l,4» became 1 kW). Nothing is derived from such lines: the printed
+  // maximum stays as read and the basis is marked to review with the original text, so the anomaly is kept. Different kW
+  // values (several months) are not one maximum either: the highest is no longer spread over the bill; the power of each
+  // month is decided by ingestion/bta6-power-basis.ts from the lines themselves.
+  const kwLines = lines.filter((line) => isKwLine(line) && (line.quantity ?? "").trim());
+  const ambiguous = kwLines.filter((line) => plainKw(line.quantity) === null).map((line) => line.quantity.trim());
+  if (ambiguous.length) {
+    next = { ...next, powerBillingBasis: { rawValue: `Quantità in kW non interpretabili: ${ambiguous.map((text) => `«${text}»`).join(", ")}`, normalizedValue: "UNKNOWN", status: "NEEDS_REVIEW" } };
+  }
+  const billedKw = ambiguous.length ? [] : [...new Set(kwLines.map((line) => plainKw(line.quantity) as number).filter((value) => value > 0))];
+  const drawnKw = billedKw.length === 1 ? billedKw[0] : null;
   if (drawnKw !== null && Number.isFinite(committedKw) && drawnKw < committedKw) {
     const text = `${String(drawnKw).replace(".", ",")} kW`;
     next = { ...next, powerMaximumDrawn: found(text, `${drawnKw} kW`), powerBillingBasis: found(`Potenza massima prelevata nel mese (${text} fatturati)`, "MONTHLY_MAX_DRAWN") };
   }
-  if (missing(next.voltageClass) && missing(next.nominalVoltage) && (domestic || (billedPower !== null && billedPower <= 30))) next = { ...next, voltageClass: found("BT (dedotta dalla bolletta)", "LV") };
+  // Attività 06 (27/11/2026): BT is deduced only when every power read is up to 30 kW; a committed power read above 30 kW
+  // (e.g. 400 kW) keeps the voltage to read, whatever the billed power says. Before, the BTA6 power basis stopped such a
+  // supply later on; that stop is gone (power quota NON DETERMINABILE instead), so the guard is here.
+  if (missing(next.voltageClass) && missing(next.nominalVoltage) && (domestic || (billedPower !== null && billedPower <= 30 && (!Number.isFinite(committedKw) || committedKw <= 30)))) next = { ...next, voltageClass: found("BT (dedotta dalla bolletta)", "LV") };
   return next;
 }

@@ -92,12 +92,15 @@ async function resolveApprovedSourceBillContext(
   const approved = publicApproved(document, approvedVersionId);
   const structuredBill = approved.structuredBill;
   if (!structuredBill) return fail("SOURCE_BILL_TRUST_CONTEXT_UNAVAILABLE");
-  const profile = completeSupplyProfile(profileFromApprovedStructuredBill(approved), structuredBill);
+  const readProfile = profileFromApprovedStructuredBill(approved);
+  const profile = completeSupplyProfile(readProfile, structuredBill);
   let supplyContext: ElectricitySupplyContext;
   try {
     supplyContext = buildTrustedElectricitySupplyContext(profile, {
       simulationPeriod: request.supplyPeriod,
       sourceBillBinding: { billId: document.id, approvedVersionId },
+      // Tony (27/11/2026, attività 06): the BTA6 power of each month comes from the bill's own lines and printed values.
+      powerEvidence: { lines: structuredBill.economicChargeLines ?? [], printedMaximum: readProfile.powerMaximumDrawn, statedBasis: readProfile.powerBillingBasis },
     });
   } catch (error) { return trustedContextError(error); }
   reconcileClientRequest(request, supplyContext);

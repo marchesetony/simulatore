@@ -138,6 +138,9 @@ export function assertExclusion(value: unknown, vector?: "EE" | "GAS"): asserts 
   text(item.message, "COMPARISON_EXCLUSION_INVALID", 512);
 }
 
+// Tony (28/11/2026, decisione A): the informative checks of the BTA6 power (ingestion/bta6-power-basis.ts) are the only other
+// warnings a calculation may carry; they never change an amount and never block the proposal.
+const BTA6_POWER_CHECK_WARNING = /^BTA6_POWER_CHECK:(?:BILLED_BELOW_PRINTED_MAXIMUM|PRINTED_MAXIMUM_PERIOD_UNIDENTIFIED|PERIOD_MAXIMUM_NOT_BILLED|BILLED_ABOVE_AVAILABLE|MAXIMUM_ABOVE_AVAILABLE):(?:\d{4}-\d{2}|PERIODO)$/;
 function assertCalculationShape(result: CalculationResult, tenantId: string): SimulationRequest {
   if (result.schemaVersion !== 1 || result.engineVersion !== "1" || result.tenantId !== tenantId || (result.vector !== "EE" && result.vector !== "GAS") || result.currency !== "EUR") proposalFail("CALCULATION_RESULT_INVALID");
   const normalized = parseSimulationRequest(result.normalizedInput, tenantId);
@@ -183,7 +186,7 @@ function assertCalculationShape(result: CalculationResult, tenantId: string): Si
     if (sameScope && (result.savingsVsBaseline === null || result.savingsVsBaseline.minorUnits !== baselineComparableMinor(result) - comparableMinor(result))) proposalFail("CALCULATION_SAVINGS_INVALID");
     if (!sameScope && result.savingsVsBaseline !== null) proposalFail("CALCULATION_SAVINGS_INVALID");
   }
-  const expectedWarnings = [...(normalized.sourceBill ? ["SOURCE_BILL_REFERENCE_RECORDED"] : []), ...(result.costScope === "COMMERCIAL_PLUS_REGULATED_PARTIAL" ? result.warnings.filter((warning) => warning.startsWith("REGULATED_SUBSET_PARTIAL_") || warning === "BTA6_ASOS_EXCLUDED_CLASS_UNKNOWN") : []), ...(normalized.baseline !== undefined && baselineScope(result) !== result.costScope ? ["BASELINE_COST_SCOPE_MISMATCH"] : []), ...(normalized.sourceBill ? result.warnings.filter((warning) => warning.startsWith("OFFICIAL_VALUE_MISSING:")) : [])];
+  const expectedWarnings = [...(normalized.sourceBill ? ["SOURCE_BILL_REFERENCE_RECORDED"] : []), ...(result.costScope === "COMMERCIAL_PLUS_REGULATED_PARTIAL" ? result.warnings.filter((warning) => warning.startsWith("REGULATED_SUBSET_PARTIAL_") || warning === "BTA6_ASOS_EXCLUDED_CLASS_UNKNOWN") : []), ...(normalized.baseline !== undefined && baselineScope(result) !== result.costScope ? ["BASELINE_COST_SCOPE_MISMATCH"] : []), ...(normalized.sourceBill ? result.warnings.filter((warning) => warning.startsWith("OFFICIAL_VALUE_MISSING:")) : []), ...(Array.isArray(result.warnings) ? result.warnings.filter((warning) => BTA6_POWER_CHECK_WARNING.test(warning)) : [])];
   if (!Array.isArray(result.warnings) || canonical(result.warnings) !== canonical(expectedWarnings)) proposalFail("CALCULATION_WARNINGS_MISMATCH");
   return normalized;
 }

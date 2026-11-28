@@ -155,8 +155,10 @@ try {
   assert.equal(bta6Trusted?.regulatoryCustomerScope, "NON_DOMESTIC_BT_BTA6");
   assert.equal(bta6Trusted?.availablePowerKw, 18.7);
   assert.equal(bta6Trusted?.contractedPowerKw, 17);
-  assert.equal(bta6Trusted?.regulatoryPowerBasisKind, "CONTRACTUAL_COMMITTED");
-  assert.equal(bta6Trusted?.regulatoryPowerBasisKw, 17);
+  // Tony (27/11/2026, attività 06): the evidence of the bill (stated committed basis, no maximum), decided per month later.
+  assert.equal(bta6Trusted?.bta6PowerEvidence?.statedBasis, "CONTRACTUAL_COMMITTED");
+  assert.equal(bta6Trusted?.bta6PowerEvidence?.printedMaximum, null);
+  assert.equal(bta6Trusted?.bta6PowerEvidence?.committedKw, 17);
   assert.equal(bta6Trusted?.asosClass, "ASOS_CLASS_2");
   assert.equal(bta6Trusted?.energyIntensiveStatus, "ENERGY_INTENSIVE");
   assert.equal(bta6Trusted?.asosClassEvidence?.billId, bta6Approved.id);

@@ -251,9 +251,13 @@ console.log("STORED=PASS");
     assert.ok(field(ambiguous.result, "potenzaFatturata").note.includes(`«${text}»`), "original text kept");
     assert.equal(ambiguous.structured.economicChargeLines.find((line) => /\bkw\b/i.test(line.unit) && !/kwh/i.test(line.unit))?.quantity, text, "the stored line keeps the text as printed");
   }
-  // The path found on 26/11: the completion still reads «1l,4» as 1 kW (engine untouched), but no definitive proposal follows.
+  // The path found on 26/11, closed at the root on 27/11 (attività 06): the completion no longer reads «1l,4» as 1 kW. No maximum
+  // is derived, the basis is marked to review with the original text, and still no definitive proposal follows.
   const path = withRows([kwRow("1l,4")]);
-  assert.equal(completeSupplyProfile(path.structured.supplyProfile, path.structured).powerMaximumDrawn.rawValue, "1 kW");
+  const completedPath = completeSupplyProfile(path.structured.supplyProfile, path.structured);
+  assert.notEqual(completedPath.powerMaximumDrawn.rawValue, "1 kW");
+  assert.equal(completedPath.powerMaximumDrawn.status, "NOT_FOUND");
+  assert.deepEqual([completedPath.powerBillingBasis.status, completedPath.powerBillingBasis.rawValue], ["NEEDS_REVIEW", "Quantità in kW non interpretabili: «1l,4»"]);
   assert.throws(() => assertDefinitiveBillFields(path.result), /SOURCE_BILL_FIELDS_UNVERIFIED/);
   // The simulated amounts on that bill are said NOT VERIFIED on screen, and the proposal button gives the reason.
   // (The component is .tsx, which the test runner does not load: its wiring is checked on the source.)
@@ -403,7 +407,7 @@ console.log("BTA6_POWER=PASS");
 //     proof of the limiter; one peak is never spread over several months; above 30 kW nothing changes.
 {
   const biz = (impegnata, disponibile, extra = {}) => ({ tipoCliente: "ALTRI_USI", tipoClienteStampato: "Altri usi", intestatario: "AZIENDA PROVA SRL", codiceFiscalePartitaIva: "01234567890", potenzaImpegnataKw: impegnata, potenzaDisponibileKw: disponibile, ...extra });
-  const SMALL = (extra) => biz("22", "24,2", extra), LARGE = (extra) => biz("45", "49,5", extra);
+  const SMALL = (extra) => biz("22", "24,2", extra);
   const TWO_MONTHS = { periodoStampato: "01/08/2026 - 30/09/2026", periodoDal: "2026-08-01", periodoAl: "2026-09-30" };
   const kw = (quantita, periodo = "") => ({ voce: "TRASPORTO_POTENZA", descrizione: "Quota potenza", fascia: "NESSUNA", quantita, unita: "kW", prezzo: "1,80", unitaPrezzo: "€/kW/mese", importo: "39,60", periodo, pagina: 3 });
   const run = (overrides) => { const { structured } = read(overrides); return traceBillFields({ structuredBill: structured, fields: fieldsOf(structured, ALL) }); };
@@ -419,25 +423,97 @@ console.log("BTA6_POWER=PASS");
   // Still blocked: available = committed + 10% alone, an undated line on a two-month bill, a month not covered.
   blockedBy(run(SMALL()), "BTA6_MAX_POWER_MISSING");
   blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("22")] })), "BTA6_MAX_POWER_MISSING");
-  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("22", "01/08/2026-31/08/2026")] })), "BTA6_MAX_POWER_MISSING");
-  // Blocked as a mismatch: the bill bills a power the calculation would not use.
-  blockedBy(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22")] })), "BTA6_POWER_BASIS_MISMATCH");
-  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("13,4", "01/08/2026-31/08/2026"), kw("15", "01/09/2026-30/09/2026")] })), "BTA6_POWER_BASIS_MISMATCH");
-  // Tony 27/11, 17:07 (defect 2 of 311169c): over several months the calculation applies the maximum read to every month (the
-  // committed power at regulated-ee.ts:226 is never used). Coincident: allowed; billed committed but maximum printed: blocked.
-  assert.deepEqual(bta6(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18", "01/08/2026-31/08/2026"), kw("18", "01/09/2026-30/09/2026")] }))), [], "two months, maximum = billed kW in both");
-  const defect = run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22", "01/08/2026-31/08/2026"), kw("22", "01/09/2026-30/09/2026")] }));
-  blockedBy(defect, "BTA6_POWER_BASIS_MISMATCH");
-  assert.ok(defect.openIssues.find((item) => item.code === "BTA6_POWER_BASIS_MISMATCH").message.includes("il calcolo userebbe 18 kW"));
-  // Different monthly maxima billed month by month: the calculation uses one value (the highest), so blocked.
-  blockedBy(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "15", dettaglio: [kw("13,4", "01/08/2026-31/08/2026"), kw("15", "01/09/2026-30/09/2026")] })), "BTA6_POWER_BASIS_MISMATCH");
-  // One month: coincident maximum and billed kW, allowed.
-  assert.deepEqual(bta6(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18")] }))), [], "one month, maximum = billed kW");
-  assert.equal(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18")] })).definitiveAllowed, true);
+  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("22", "01/08/2026-31/08/2026")] })), "BTA6_MONTHLY_MAX_REQUIRED");
   // Ambiguous stays ambiguous (P12 kept), also with a documented month next to it.
   blockedBy(run(SMALL({ dettaglio: [kw("22"), kw("2l2")] })), "POWER_QUANTITY_AMBIGUOUS");
-  // Above 30 kW: unchanged, lines on the committed power do not unblock.
-  blockedBy(run(LARGE({ dettaglio: [kw("45")] })), "BTA6_MAX_POWER_MISSING");
+  assert.ok(open(run(SMALL({ dettaglio: [kw("22"), kw("2l2")] }))).includes("BTA6_MAX_POWER_UNVERIFIED"));
 }
 console.log("BTA6_DOCUMENTED_BASIS=PASS");
+
+// 17. Attività 06 (Tony 27/11/2026, 17:36): the check uses the very rule of the calculation (ingestion/bta6-power-basis.ts), so
+//     the base documented and the base priced cannot differ any more (BTA6_POWER_BASIS_MISMATCH is gone). Each month on its own
+//     power; different monthly maxima are priced month by month; one peak never stands for several months; no limiter presumed.
+{
+  const biz = (impegnata, disponibile, extra = {}) => ({ tipoCliente: "ALTRI_USI", tipoClienteStampato: "Altri usi", intestatario: "AZIENDA PROVA SRL", codiceFiscalePartitaIva: "01234567890", potenzaImpegnataKw: impegnata, potenzaDisponibileKw: disponibile, ...extra });
+  const SMALL = (extra) => biz("22", "24,2", extra), LARGE = (extra) => biz("45", "49,5", extra);
+  const TWO_MONTHS = { periodoStampato: "01/08/2026 - 30/09/2026", periodoDal: "2026-08-01", periodoAl: "2026-09-30" };
+  const AUG = "01/08/2026-31/08/2026", SEP = "01/09/2026-30/09/2026";
+  const kw = (quantita, periodo = "") => ({ voce: "TRASPORTO_POTENZA", descrizione: "Quota potenza", fascia: "NESSUNA", quantita, unita: "kW", prezzo: "1,80", unitaPrezzo: "€/kW/mese", importo: "39,60", periodo, pagina: 3 });
+  // The reader of 5/11 does not read the stated power basis: a bill that states it (older reading) is simulated on the profile.
+  const run = ({ baseFatturazionePotenza, ...overrides }) => {
+    const { structured } = read(overrides);
+    const bill = baseFatturazionePotenza ? { ...structured, supplyProfile: { ...structured.supplyProfile, powerBillingBasis: { rawValue: baseFatturazionePotenza, normalizedValue: "CONTRACTUAL_COMMITTED", status: "FOUND" } } } : structured;
+    return traceBillFields({ structuredBill: bill, fields: fieldsOf(structured, ALL) });
+  };
+  const bta6 = (result) => open(result).filter((code) => code.startsWith("BTA6_"));
+  const allowed = (result, label) => { assert.deepEqual(bta6(result), [], label); assert.equal(result.definitiveAllowed, true, `${label}: ${open(result).join()}`); };
+  const blockedBy = (result, code) => { assert.ok(open(result).includes(code), `${code}: ${open(result).join()}`); assert.equal(result.definitiveAllowed, false); assert.throws(() => assertDefinitiveBillFields(result), /SOURCE_BILL_FIELDS_UNVERIFIED/); };
+
+  // One month, coincident powers (printed maximum = billed kW): allowed.
+  allowed(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18")] })), "one month, 18 = 18");
+  // Several months, coincident: allowed.
+  allowed(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("18", AUG), kw("18", SEP)] })), "two months, 18 and 18");
+  // Several months, printed maximum different from the billed power: the maximum names no month, so it is given to none (Tony
+  // 28/11, decisione A); the calculation prices the billed kW of each month and the difference is an AVVISO. Allowed.
+  const unidentified = run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22", AUG), kw("22", SEP)] }));
+  assert.deepEqual(bta6(unidentified), [], "two months, max 18, billed 22");
+  assert.equal(unidentified.definitiveAllowed, true);
+  assert.ok(unidentified.issues.some((item) => item.code === "BTA6_PRINTED_MAXIMUM_PERIOD_UNIDENTIFIED" && item.severity === "AVVISO"));
+  // Several months with different monthly maxima billed month by month: each month on its own power. Allowed (was blocked).
+  allowed(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "15", dettaglio: [kw("13,4", AUG), kw("15", SEP)] })), "13,4 and 15");
+  allowed(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("13,4", AUG), kw("15", SEP)] })), "13,4 and 15, no printed maximum");
+  // Above 30 kW too, when every month is billed on its own kW.
+  allowed(run(LARGE({ ...TWO_MONTHS, dettaglio: [kw("38", AUG), kw("41,5", SEP)] })), "45 kW, 38 and 41,5");
+  allowed(run(LARGE({ dettaglio: [kw("45")] })), "45 kW, one month billed on 45 kW");
+  // One month (Tony 28/11, decisione A): kW billed below the maximum of the month → AVVISO, allowed; billed above it without a
+  // documented limiter → the basis is not reliable (TIT art. 1.1), blocked.
+  const below = run(SMALL({ potenzaMassimaPrelevataKw: "22", dettaglio: [kw("18")] }));
+  assert.equal(below.definitiveAllowed, true);
+  assert.ok(below.issues.some((item) => item.code === "BTA6_BILLED_BELOW_PRINTED_MAXIMUM" && item.severity === "AVVISO"));
+  blockedBy(run(SMALL({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22")] })), "BTA6_BILLED_ABOVE_MAXIMUM");
+  // Documented limiter (stated committed basis, up to 30 kW), no lines, no maximum: allowed on the committed power.
+  allowed(run(SMALL({ ...TWO_MONTHS, baseFatturazionePotenza: "Potenza contrattualmente impegnata" })), "limiter documented");
+  // Absent data: nothing printed, a month without its line, one maximum for two months, above 30 kW without data.
+  blockedBy(run(SMALL()), "BTA6_MAX_POWER_MISSING");
+  blockedBy(run(LARGE()), "BTA6_MAX_POWER_MISSING");
+  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("13,4", AUG)] })), "BTA6_MONTHLY_MAX_REQUIRED");
+  blockedBy(run(SMALL({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "18,4" })), "BTA6_MONTHLY_MAX_REQUIRED");
+  // A limiter is never documented above 30 kW, nor against lines on another power.
+  blockedBy(run(LARGE({ ...TWO_MONTHS, baseFatturazionePotenza: "Potenza contrattualmente impegnata" })), "BTA6_MAX_POWER_MISSING");
+  // Ambiguous data: different values in one month, OCR-garbled quantity or maximum (P12).
+  blockedBy(run(SMALL({ dettaglio: [kw("13,4"), kw("15")] })), "BTA6_MAX_POWER_UNVERIFIED");
+  blockedBy(run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("13,4", AUG), kw("1l,4", SEP)] })), "POWER_QUANTITY_AMBIGUOUS");
+  blockedBy(run(SMALL({ potenzaMassimaPrelevataKw: "1l8" })), "BTA6_MAX_POWER_UNVERIFIED");
+  // The message names each month with its power and origin, or why it is missing.
+  const partial = run(SMALL({ ...TWO_MONTHS, dettaglio: [kw("13,4", AUG)] }));
+  assert.ok(partial.openIssues.find((item) => item.code === "BTA6_MONTHLY_MAX_REQUIRED").message.includes("08/2026: 13,4 kW (fatturata in bolletta); 09/2026: potenza del mese non documentata"));
+  // No new block on supplies outside BTA6.
+  allowed(run(biz("6", "6,6")), "business 6 kW");
+  allowed(run({}), "household");
+}
+console.log("BTA6_ATTIVITA_06=PASS");
+
+// 18. Decisione A (Tony 28/11/2026, 08:01): the reading shows the checks of the same rule. The maximum is compared only with
+//     the months it refers to; kW above the available power are an AVVISO (TIC art. 8.1-8.2), never a block by themselves.
+{
+  const biz = (extra) => ({ tipoCliente: "ALTRI_USI", tipoClienteStampato: "Altri usi", intestatario: "AZIENDA PROVA SRL", codiceFiscalePartitaIva: "01234567890", potenzaImpegnataKw: "22", potenzaDisponibileKw: "24,2", ...extra });
+  const TWO_MONTHS = { periodoStampato: "01/08/2026 - 30/09/2026", periodoDal: "2026-08-01", periodoAl: "2026-09-30" };
+  const AUG = "01/08/2026-31/08/2026", SEP = "01/09/2026-30/09/2026";
+  const kw = (quantita, periodo = "") => ({ voce: "TRASPORTO_POTENZA", descrizione: "Quota potenza", fascia: "NESSUNA", quantita, unita: "kW", prezzo: "1,80", unitaPrezzo: "€/kW/mese", importo: "39,60", periodo, pagina: 3 });
+  const run = (overrides) => { const { structured } = read(overrides); return traceBillFields({ structuredBill: structured, fields: fieldsOf(structured, ALL) }); };
+  const warned = (result, code) => { assert.ok(result.issues.some((item) => item.code === code && item.severity === "AVVISO"), `${code}: ${result.issues.map((item) => item.code).join()}`); assert.equal(result.definitiveAllowed, true, open(result).join()); };
+  // Multi-month bill, different monthly maxima, a maximum with no month: given to none, AVVISO.
+  warned(run(biz({ ...TWO_MONTHS, potenzaMassimaPrelevataKw: "15", dettaglio: [kw("13,4", AUG), kw("15", SEP)] })), "BTA6_PRINTED_MAXIMUM_PERIOD_UNIDENTIFIED");
+  // Billed above the available power in two months of the year: AVVISO with TIC art. 8.2, still allowed.
+  const over = run(biz({ ...TWO_MONTHS, dettaglio: [kw("26", AUG), kw("27", SEP)] }));
+  warned(over, "BTA6_BILLED_ABOVE_AVAILABLE");
+  assert.match(over.issues.find((item) => item.code === "BTA6_BILLED_ABOVE_AVAILABLE").message, /08\/2026: 26 kW.*09\/2026: 27 kW.*TIC art\. 8\.2/);
+  // One month billed above its own maximum: blocked.
+  const above = run(biz({ potenzaMassimaPrelevataKw: "18", dettaglio: [kw("22")] }));
+  assert.ok(open(above).includes("BTA6_BILLED_ABOVE_MAXIMUM"));
+  assert.equal(above.definitiveAllowed, false);
+  // One month billed below its maximum: AVVISO only.
+  warned(run(biz({ potenzaMassimaPrelevataKw: "22", dettaglio: [kw("18")] })), "BTA6_BILLED_BELOW_PRINTED_MAXIMUM");
+}
+console.log("BTA6_DECISIONE_A=PASS");
 console.log("bill-field-trace: ok");
