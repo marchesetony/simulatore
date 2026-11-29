@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **8** · aggiornato il 28/11/2026 (correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `003c19f`; attività 06 implementata in locale con le correzioni della decisione A del 28/11 (§7.6.1), non committata, DA COLLAUDARE; attività 01 DA COLLAUDARE; P12 corretto alla radice in locale, stato ufficiale MITIGATO, NON RISOLTO finché non è committato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **13** · aggiornato il 29/11/2026 (Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -170,7 +170,7 @@ Ogni attività richiede l'autorizzazione di Tony prima delle modifiche applicati
 | 03 | Restyling grafico completo | DA FARE | — |
 | 04 | Progressione delle operazioni | DA COLLAUDARE | P11 |
 | 05 | Eliminazione delle bollette | DA FARE | — |
-| 06 | Affidabilità CTE e simulazioni | IN CORSO (quota potenza BTA6 e radice P12 implementate in locale con le correzioni della decisione A, non committate, §7.6–7.6.1) | P6, P7, P12, BTA6 limitatore (§7.3–7.6) |
+| 06 | Affidabilità CTE e simulazioni | IN CORSO (quota potenza BTA6 e radice P12 nel commit locale `17fd1a9`, non pubblicato; parametri tariffari verificati in parte, §7.6–7.8) | P6, P7, P12, BTA6 limitatore (§7.3–7.6) |
 | 07 | Coordinamento operativo | DA FARE | P10 |
 | 08 | Collaudo finale | DA FARE | P3, P4, P5, P8 |
 
@@ -541,7 +541,7 @@ Autorizzazione di Tony delle 17:03Z: analisi e piano, nessuna modifica alle form
 - Test: un mese con potenze coincidenti ammesso; più mesi coincidenti ammesso; più mesi con massima 18 e righe 22/22 bloccato (messaggio «il calcolo userebbe 18 kW»); più mesi con massime mensili diverse 13,4/15 bloccato; dati assenti o ambigui bloccati come prima (P12 invariato); blocco lato server invariato; oltre 30 kW invariato. Suite: 231 OK, 57 fallimenti preesistenti identici per elenco e cause; tsc pulito; lint 34/59 invariato; build riuscita; 26 file esclusi intatti.
 - Resta da fare nel motore (attività 06, da autorizzare): modifiche 1–6 sopra; finché non c'è la base per mese le bollette con massime mensili diverse restano bloccate.
 
-### 7.6 Attività 06: correzione del motore BTA6 e radice P12 (27/11/2026, autorizzazione di Tony delle 17:36Z, implementazione locale, NON committata)
+### 7.6 Attività 06: correzione del motore BTA6 e radice P12 (27/11/2026, autorizzazione di Tony delle 17:36Z; commit locale `17fd1a9` del 28/11/2026, non pubblicato)
 Base: `003c19f`. Nessun commit, push o deploy. Stato: DA COLLAUDARE (collaudo in app non eseguito: Preview non raggiungibile dall'ambiente).
 
 **Regola unica** (`app/lib/ingestion/bta6-power-basis.ts`, usata dal calcolo e dal controllo di lettura): per ogni mese del periodo
@@ -577,7 +577,7 @@ Quantità in kW non interpretabili (P12, es. «1l,4», «13,4 x 2») o massima s
 - Le simulazioni BTA6 salvate prima vanno rifatte per generare la proposta (il ricalcolo lato server cambia l'impronta: `PROPOSAL_CALCULATION_STALE`); lo storico salvato resta immutato.
 - Collaudo su bollette BTA6 reali non eseguito.
 
-#### 7.6.1 Decisione A: le due difformità corrette (28/11/2026, autorizzazione di Tony delle 08:01Z, locale, NON committata)
+#### 7.6.1 Decisione A: le due difformità corrette (28/11/2026, autorizzazione di Tony delle 08:01Z; commit locale `17fd1a9`)
 Il 27/11 alle 18:09Z la richiesta di commit di `attivita06-bta6-p12.diff` (SHA-256 `e1d753b5…c1f557`) è stata fermata per due regole non rispettate. Tony ha scelto di correggere prima del commit. Il diff del 27/11 è sostituito dal nuovo diff completo.
 
 **Difformità 1**: la differenza fra la massima stampata e i kW fatturati era segnalata solo per le bollette di un mese (`months.length === 1`). Le bollette di più mesi non avevano nessuna segnalazione.
@@ -650,6 +650,215 @@ Con un limitatore documentato che fattura l'impegnata (fino a 30 kW) resta conse
 - Ratei dei casi contrattuali particolari (attivazione, cessazione, voltura, cambio fornitore) da completare.
 - Nessun collaudo funzionale in Preview e nessun collaudo BTA6 su bollette reali.
 - Valgono anche qui i limiti del §7.6: ricalcolo delle simulazioni BTA6 salvate, collaudo su bollette reali non eseguito, stato DA COLLAUDARE.
+
+**Commit** (aggiunto il 28/11/2026, 18:04Z, su indicazione di Tony): l'attività 06 è nel commit locale `17fd1a913ddaa2632d1285efc96d16bce2683b93` (`17fd1a9`) su `controlroom/dati-ufficiali`, sopra `003c19f`. Il commit contiene il diff `attivita06-bta6-p12-decisioneA-v2.diff`, SHA-256 `d91799c9eb9dba2aa5337390c7e9e1fed8afd7d2a16cfe7b89becbddc55f145e`, autorizzato da Tony alle 17:46Z. Non è stato pubblicato: nessun push, merge o deploy.
+
+### 7.7 Attività 06: verifica dei parametri tariffari BTA6 (28/11/2026, richiesta di Tony delle 18:04Z, solo verifica)
+Base: commit `17fd1a9`. Archivi e motore non modificati. Tabella completa: `/mnt/project-files/audit/lettura/verifica-parametri-bta6.md`.
+
+**Come è stata fatta**
+- Valori archiviati: lettura in sola lettura dell'archivio regolatorio di Supabase (raccolta `regulatory-values`, ambito `NON_DOMESTIC_BT_BTA6`). Lettura eseguita il 28/11; i valori sono uguali per `tenant_piattaforma` e `tenant_energia-priva`.
+- Fonti ufficiali: le tabelle numeriche ARERA (TIT 575/2025, 588/2025, 98/2026, 227/2026) esistono solo in xlsx, che da questo ambiente non si scaricano: il proxy rifiuta arera.it e il lettore web restituisce il file vuoto. Il PDF 98/2026 risponde «File non disponibile». Sono stati letti i testi PDF di 575/2025, 588/2025, 227/2026 e la relazione tecnica 227/2026: articoli e decorrenze sono verificati, i numeri no.
+- Riscontro secondario: bolletta Repower reale di settembre 2026 (BT altri usi 85 kW, inviata da Tony il 27/10, `tests/repower-bill-summary-dedupe.smoke.mjs`). Stampa 2,744142 €/kW/mese per la quota potenza di rete, 1,234700 per ASOS e 0,287700 per ARIM: coincidono al sesto decimale con archivio/12 (32,9297, 14,8164 e 3,4524 €/kW/anno). È un'applicazione del distributore, non una fonte ARERA.
+
+**Esito**
+- Quota potenza di rete BTA6 2026 (TIT Tabella 3, 575/2025): 3.292,97 c€/kW/anno, convertiti in 32,9297 €/kW/anno, validi dall'1/1/2026 all'1/1/2027. Unità e decorrenza sono coerenti e il valore coincide con la bolletta di settembre. **Non verificato sulla tabella ufficiale.** Nel 2027 il calcolo si ferma (fail-closed) finché non arriva la tabella nuova.
+- ARIM BTA6 (588/2025, «Tabella B»): 302,76 c€/POD/anno, 345,24 c€/kW/anno e 0,1614 c€/kWh, dall'1/1/2026 senza scadenza («OPEN_UNTIL_SUPERSEDED»).
+  - Terzo trimestre: la delibera 227/2026 art. 1.3 conferma l'ARIM in vigore dall'1/1/2026. **Verificato** che il valore resta lo stesso (testo verbatim), ma non il numero.
+  - Secondo trimestre (98/2026): testo non leggibile da qui. **Non verificabile.**
+  - Quarto trimestre (343/2026): non letta in questo intervento. **Non verificabile.**
+  - Il numero coincide con la bolletta di settembre.
+- ASOS BTA6, classi 0–3 (227/2026), dall'1/7/2026 senza scadenza. Classe 0: 1.299,24 c€/POD/anno, 1.481,64 c€/kW/anno e 3,1875 c€/kWh.
+  - Terzo trimestre: decorrenza **verificata** sul testo (art. 1.1 e relazione §4.1, «primo aumento» dall'1/7/2026); numeri non verificati sulla tabella. La quota potenza coincide con la bolletta di settembre.
+  - Primo e secondo trimestre (588/2025 e 98/2026): **assenti in archivio** (P6, già registrato). Il motore non inventa nulla: la mancanza della serie (`REGULATORY_TIMELINE_GAP`) lascia gli oneri del periodo non determinabili.
+  - Quarto trimestre: non verificato.
+- Differenziazioni: per BTA6 la quota potenza di rete è unica, senza fasce né sottoclassi. ASOS dipende dalla classe di agevolazione; senza classe in bolletta si usa la classe 0 (regola di Tony del 30/10). La regola della quota potenza mese per mese (§7.6) applica a ogni mese la tariffa del segmento in cui cade, con un segmento per ogni cambio di decorrenza (test sul cambio tariffa di ottobre).
+
+**Anomalie documentate, nessuna correzione automatica**
+- A1. ARIM e ASOS sono archiviati senza scadenza. Se una delibera successiva cambiasse i valori e il refresh non la leggesse, il motore continuerebbe a usare i valori vecchi senza avviso. La rete invece scade l'1/1/2027.
+- A2. Il nome nell'archivio per l'ARIM è «588/2025/R/com:Tabella B», mentre la delibera 588/2025 art. 1.3 la chiama «Tabella 6»; «Tabella B» è il nome nelle relazioni tecniche. Riguarda solo il riferimento documentale, non il valore.
+- A3. Alcuni valori normalizzati portano un residuo di virgola mobile (es. 14.816399999999998 per 14,8164). Negli importi dei test non ha effetti, ma il dato conservato non è esatto.
+- A4. L'ultimo refresh ARERA è del 6/11/2026: le conferme del quarto trimestre non sono state lette in questo intervento.
+
+**Per chiudere la verifica**: confrontare cella per cella le tabelle xlsx ufficiali (TIT 2026 Tabella 3 riga BTA6; 588/2025 Tabella 6 riga BTA6; 98/2026 e 227/2026 Tabella A riga BT altri usi >16,5 kW per le classi 0–3) e il testo di 98/2026 e di 343/2026. Il refresh le legge automaticamente con i parser esistenti, oppure il produttore le carica senza modifiche da Control Room.
+
+### 7.8 Attività 06: verifica dei parametri BTA6 con il servizio ARERA esistente (28/11/2026, soluzione 1 autorizzata da Tony alle 18:33Z)
+Base: commit `17fd1a9`. Il §7.7 resta valido. Servizio, archivi e motore non sono stati modificati. Tabella finale: `/mnt/project-files/audit/lettura/verifica-parametri-bta6.md` (sezione «Verifica con il servizio ARERA»).
+
+**Stato del servizio** (letture in sola lettura su Supabase, raccolte `official-service-runs` e `regulatory-refresh-runs`)
+- Servizio dati ufficiali (branch `servizio/dati-ufficiali`, job `regulatory`), in modalità DRY_RUN. Esecuzione notturna riuscita oggi alle 03:40Z (esito OK, nessun errore, nessun download fallito); esito uguale dal 24/11.
+- File ARERA scaricati oggi da arera.it, con SHA-256 uguali a quelli dei valori archiviati:
+  - `575-2025-R-eel-TABELLE_TIT.xlsx`, 36.932 byte, SHA `22cd84f9163bd0a788921f8a26c9fd5ddedd7a0ea77edbbf06d714d57413de5d`;
+  - `588-2025-R-com-TABELLE.xlsx`, 69.494 byte, SHA `13e3663b901afc081ee9bef61d7c4cdc653e4a9264e818e522b88364a2172b2a`;
+  - `227-2026-R-com-TABELLE.xlsx`, 50.308 byte, SHA `53f937cd18b74fdda0d666537db13bb5b15b37dfcbdc157b28d243e0418eec2f`;
+  - `343-26-rcom-tab1.xlsx`, 52.066 byte, SHA `d4619ea1…`;
+  - `343-2026-R-com.pdf`, SHA `685691…`.
+- Ultima esecuzione reale (non di prova) dell'aggiornamento ARERA: 23/11/2026, 13:27Z, comando manuale.
+  - Tutti i 16 domini BTA6 di rete (quota potenza), ARIM e ASOS classi 0–3 risultano PASS sugli stessi SHA.
+  - I record BTA6 sono rimasti alla versione 1 del 6/11: riletti dagli stessi file, i valori non sono cambiati.
+- Parser: gli stessi dell'app (`foundation/arera-electricity-regulatory.ts`, versione del branch del servizio `84081d5`).
+- Limiti del servizio che impediscono il confronto chiesto:
+  - in DRY_RUN la parte ARERA legge e valida i domini, ma non riporta i valori letti né il confronto con l'archivio; il campo `acquired` contiene solo capacità e Terna;
+  - in nessuna modalità registra foglio e celle (l'archivio conserva solo tabella e riga, ad es. «Tabella ASOS ufficiale 1, ASOS_CLASS_0; riga Altre utenze in bassa tensione con potenza disponibile superiore a 16,5 kW»);
+  - in DRY_RUN non conserva i file originali.
+- Non è possibile avviare da qui un'esecuzione di prova: il comando parte solo dalla Control Room. Anche avviata, non darebbe i valori.
+
+**Fonti normative lette in questo intervento**: delibera 343/2026/R/com del 29/09/2026, in vigore dall'1/10/2026.
+- Art. 1.1: i valori ASOS «in vigore a decorrere dal 1° luglio 2026», Tabella 1 della 227/2026, «sono confermati».
+- Art. 1.3: i valori ARIM «in vigore a decorrere dal 1° gennaio 2026», Tabella 6 della 588/2025, «sono confermati».
+- Nessuna nuova tabella elettrica.
+
+**Esito, in tre gruppi separati**
+1. Verificato ufficialmente (testo ARERA letto):
+   - decorrenze e conferme trimestrali dell'ARIM BTA6: invariata nel 3° trimestre (227/2026 art. 1.3) e nel 4° (343/2026 art. 1.3);
+   - ASOS BTA6, classi 0–3: nuovi valori dall'1/7/2026 (227/2026 art. 1.1), confermati nel 4° trimestre (343/2026 art. 1.1);
+   - rete 2026: tabelle TIT sostituite per il 2026 (575/2025);
+   - integrità della provenienza: i valori archiviati vengono da file con lo stesso SHA-256 di quelli scaricati oggi da arera.it.
+2. Riscontrato soltanto in bolletta: la quota potenza di rete 32,9297, ASOS classe 0 14,8164 e ARIM 3,4524 €/kW/anno coincidono con la bolletta Repower di settembre 2026 (§7.7). Per la regola di Tony non valgono come verifica.
+3. Non verificato:
+   - tutti i **numeri** di rete, ARIM e ASOS BTA6 non sono stati controllati cella per cella sul file ufficiale. Sono stati letti dal file ufficiale dal lettore automatico e riletti identici il 23/11, ma è lo stesso lettore che li ha archiviati: non è un controllo indipendente, e foglio e celle non sono registrati;
+   - l'ARIM del 2° trimestre: la conferma della 98/2026 è citata nell'archivio, ma il testo da qui non si legge («File non disponibile»);
+   - l'ASOS di gennaio–giugno 2026: assente in archivio (P6). Il servizio non scarica le tabelle 588/2025 (ASOS) del 1° trimestre né la 98/2026, perché il lettore archivia solo la delibera in vigore.
+
+**Caricamento manuale da Control Room**: oggi **non è possibile** per queste tabelle. Il caricamento accetta solo la TIT Tabella 5 (energia reattiva) e i PDF GME delle fasce (`official-monitor/documents.ts`, `UPLOADABLE_DOCUMENTS`); «Dati di mercato > Carica tabella» accetta solo ARERA_TIME (`regulatory-refresh/required-tables.ts`).
+Per chiudere il controllo cella per cella ci sono due strade:
+- a) Tony scarica i quattro xlsx da arera.it (URL sopra e `98-2026-R-com-TABELLE.xlsx`) e li allega nel thread. Li leggo qui in sola lettura, verifico che lo SHA coincida con quello scaricato dal servizio e riporto foglio e celle;
+- b) con autorizzazione, il servizio in DRY_RUN registra per ogni valore ARERA letto delibera, file, SHA, foglio, cella, valore e differenza dall'archivio.
+
+**Rischio valori obsoleti (ARIM e ASOS senza scadenza): controllo proposto, non introdotto**
+- Il refresh registra, per ogni dominio, la «copertura confermata fino a»: la fine dell'ultimo trimestre per cui ha letto una delibera che fissa o conferma il valore. Ogni conferma viene conservata con delibera, articolo e SHA del PDF (oggi: 343/2026, quindi 31/12/2026). Le date di validità dei record non cambiano.
+- Nel calcolo, un mese oltre la copertura confermata non usa il valore in silenzio:
+  - la voce diventa «NON VERIFICATO PER IL PERIODO» (`OFFICIAL_VALUE_MISSING:<componente>:COVERAGE_NOT_CONFIRMED`);
+  - il totale resta provvisorio e la proposta definitiva è bloccata, come per la quota potenza BTA6.
+- In Control Room compare un avviso quando inizia un trimestre e nessuna delibera per quel trimestre è stata letta.
+- Va autorizzato a parte. Riguarda motore, refresh e Control Room.
+
+### 7.9 Attività 06: tracciabilità di foglio e cella nel servizio ARERA (29/11/2026, soluzione 2 autorizzata da Tony alle 10:34Z, solo in locale)
+Base: §7.7 e §7.8, che restano validi. Qui sono registrati solo i nuovi controlli. Modifica locale sul branch `servizio/dati-ufficiali` (base `84081d5`), non committata, non pubblicata. Rapporto completo: `/mnt/project-files/audit/lettura/tracciabilita-celle-arera.md`.
+
+**Cosa cambia nel servizio (solo modalità DRY_RUN)**
+- I parser esistenti (TIT Tabella 3, ASOS BTA6 per classe, ARIM 588 BTA6) annotano foglio, cella e testo della cella da cui prendono ogni valore. L'annotazione è un canale laterale (`withAreraCellTrace`): non cambia i valori restituiti e fuori dal DRY_RUN non registra nulla.
+- Il controllo di conferma delle delibere successive (343/2026 per la 227/2026) annota PDF, SHA, esito e citazioni di 227/2026 e 588/2025.
+- Il job `regulatory` in DRY_RUN aggiunge al riepilogo `areraTrace`: per ognuno dei 16 valori BTA6 (quota potenza di rete, ARIM ×3, ASOS classi 0–3 ×3) delibera, URL, file, SHA, foglio, cella, valore originale e normalizzato, unità, periodo, valore archiviato, differenza, esito. Esiti possibili: CONFORME, DIFFERENZA, NON_IN_ARCHIVIO, NON_VERIFICATO. L'archivio è solo letto.
+- Nessuna modifica ad archivi tariffari, parametri, motore, CTE, formule BTA6 o versioni ufficiali archiviate.
+
+**Controlli eseguiti in locale**
+- TIT 2026 (file reale, SHA `22cd84f9…3de5d`, uguale all'archivio e al download del servizio): foglio «Tab 3», riga 15 (B15 «Altre utenze in bassa tensione con potenza disponibile superiore a 16,5 kW», O15 «BTA6»), colonna dell'anno da I6 «Anno 2026».
+  - Quota potenza: **I15 = 3292.97** c€/kW/anno (32,9297 €/kW/anno), archivio 3292,97, differenza 0, **CONFORME**.
+  - Quota fissa E15 = 534.71 e quota energia M15 = 0.066 (testo cella «6.6000000000000003E-2»): uguali all'archivio.
+  - L'unità non è letta dal parser: è assegnata dal codice. Nel file l'intestazione G5 riporta «centesimi di euro/kW per anno» (osservazione manuale, fuori dal parser).
+- ARIM 588/2025, ASOS 227/2026, 98/2026 e la conferma 343/2026: **NON VERIFICATI cella per cella**. I file non sono disponibili qui: arera.it è bloccato dal proxy di questo ambiente e non sono allegati al progetto. Il servizio li legge solo online.
+
+**Proposta di validità temporale (non introdotta)**: il rapporto riporta per ogni valore decorrenza normativa, scadenza effettiva se scritta nella fonte, ultima conferma letta, «copertura confermata fino a» (fine del trimestre dell'ultima conferma) e «periodo successivo non verificato dal». È solo un'informazione del DRY_RUN. Il motore non la legge.
+
+**Test e controlli**: nuovo `tests/official-data-service-arera-trace.smoke.mjs` (3 gruppi PASS); suite con gli stessi 57 fallimenti della base `84081d5`; tsc 0 errori; ESLint invariato; build del servizio e build Next.js OK.
+- La build Next.js ha fatto emergere un errore nella prima versione: il modulo dei parser è usato anche nelle schermate del browser e non può importare il contesto asincrono di Node. Ora lo prende solo a runtime su Node; nel browser l'annotazione è spenta. Se manca, il rapporto segna `ARERA_TRACE_UNAVAILABLE` e i valori risultano NON VERIFICATO.
+
+#### 7.9.1 Esito della verifica prima del rilascio e decisione A (29/11/2026, 16:07Z e 16:19Z)
+- Nessun Preview isolato del servizio:
+  - ogni push su `servizio/dati-ufficiali` è un deployment in Production del progetto Vercel del servizio;
+  - il database Supabase è condiviso;
+  - anche in DRY_RUN l'handler scrive in `runtime_records` il blocco (`withJobLease`) e il rapporto di esecuzione (`recordRun`).
+- Diff conservati e non applicati:
+  - `soluzione2-tracciabilita-celle.diff`, SHA `0bb758a6a5195ef725bc0640fca555dcef98026dfe6f35b33164e7ddc40365aa`;
+  - `registro-7.7-7.9.diff`, SHA `8fdd9f21db41ce345c744fa67c7aecb695a631ecced716b3ad8a4394e2711d20`.
+- Decisione A di Tony: verifica cella per cella sui file ufficiali allegati, letti in sola lettura con i parser esistenti. Il servizio resta invariato. La TIT 2026 non si ripete (CONFORME).
+- In attesa dei file: 588/2025 TABELLE, tabelle e PDF della 98/2026, 227/2026 TABELLE e PDF, 343/2026 PDF.
+- Fino al loro esito restano NON VERIFICATI: ARIM, ASOS classi 0–3 e i periodi Q1–Q2. L'Attività 06 resta DA COLLAUDARE.
+
+### 7.10 Requisito: lettura automatica di XLSX e PDF ufficiali (29/11/2026, Tony 16:28Z, solo proposta)
+Documento: `/mnt/project-files/audit/lettura/proposta-lettura-xlsx-pdf-ufficiali.md`. Integra il §8 (agenti), il §7.8 (valori obsoleti) e il §7.9 (celle). Nessuna modifica al codice.
+
+**Requisito**
+- XLSX: foglio, celle, valori, unità, classificazioni, periodi, formule.
+- PDF: numero e data della delibera, articoli e commi, tabelle, valori, decorrenze, modifiche, condizioni e rinvii, con pagina e testo originale.
+- Verifica incrociata: un valore XLSX senza la disposizione che lo rende applicabile non è verificato; se PDF e XLSX discordano si segnala, senza scegliere una fonte.
+- L'AI solo per la lettura quando serve (OCR). Aritmetica, periodi, conversioni e confronti sono deterministici. Nessun dato inventato.
+
+**Riuso**: `official-fetch.ts` (fonti e SHA), `documents.ts` (versioni), helper XLSX e annotazione §7.9, `officialPdfPages`/`pdfTextLayer`, `decisionConfirms`, lettori AI dell'app, coordinatore §8.
+
+**Modifiche minime proposte**, nell'ordine di autorizzazione:
+1. DRY RUN senza scritture sul database, handler compreso.
+2. Formule e intestazioni di unità nelle celle XLSX.
+3. Lettore deterministico dei PDF regolatori (`decision-text.ts`) e verifica incrociata (`cross-check.ts`).
+4. Uscita unica `OfficialDocumentReading` e pratica `DOCUMENTO_UFFICIALE` nel coordinatore, con avviso in Control Room.
+5. OCR tramite AI (sempre `INCERTO`), solo con la chiave AI nel servizio, da decidere.
+
+**Test previsti**: PDF testuali, con tabelle, digitalizzati; XLSX a più fogli e con formule; PDF+XLSX collegati; rettifiche e sostituzioni; documenti illeggibili, incompleti e discordanti; zero scritture in DRY RUN.
+
+**Stato**: proposta da approvare. Fatti confermati e controlli aperti restano quelli dei §7.7–7.9.1.
+
+### 7.11 Fase 1: DRY RUN senza scritture (29/11/2026, autorizzazione di Tony delle 16:34Z, solo in locale)
+Modifica locale sul branch `servizio/dati-ufficiali` (base `84081d5`, sopra la soluzione 2 del §7.9), non committata, non pubblicata. Diff: `/mnt/project-files/audit/lettura/fase1-dryrun-senza-scritture.diff` (solo fase 1, SHA `99254834a4cfd503ee6a8cbdff095e87bf9a710996caffee1c705ea6911d48c4`) e `fase1-cumulativo-da-84081d5.diff` (soluzione 2 + fase 1, SHA `2731bc2a0866374fb4061eb95013cfec001b0950cc5c2c4f9898e13c72b48a8b`).
+
+**Percorso del DRY RUN**
+- `store.ts`, nuovo `dryRunBackend`: riceve dal database solo le funzioni di lettura (`get`, `list`). La funzione di scrittura non gli arriva, quindi non è raggiungibile.
+- Ogni scrittura dell'esecuzione va in una copia in memoria, con le stesse regole di versione e sola aggiunta: blocco (`withJobLease`), rapporto (`recordRun`), versioni d'archivio, documenti, controlli, avvisi. Le letture vedono l'archivio reale più ciò che l'esecuzione ha scritto in memoria.
+- `handler.ts`: il DRY RUN si attiva quando `OFFICIAL_DATA_SERVICE_MODE` non è esattamente `publish`, come prima, e non dipende da parametri della richiesta. Autenticazione e controlli della richiesta restano prima di qualunque accesso.
+- Concorrenza: il blocco reale è letto. Se un'esecuzione reale è in corso, il DRY RUN risponde ALREADY_RUNNING senza scaricare nulla. Il blocco del DRY RUN esiste solo in memoria.
+- Risposta: rapporto completo (`runId`, inizio, fine, esiti, download, errori) e `dryRun: { persisted: false, divertedWrites }`, anche in caso di errore.
+- PUBLISH invariato. Invariata anche la sostituzione dei mensili autorizzata a parte (24/11, `OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY`, oggi non attiva): è un'esecuzione autorizzata che scrive, e resta com'è.
+
+**Test**
+- Nuovo `tests/official-data-service-dry-run.smoke.mjs`, 8 gruppi PASS. Usa un database simulato la cui scrittura fallisce e viene contata. Zero scritture per tutti i job, anche con download 404, fonte 503, rete interrotta, esecuzione interrotta, errore del database a metà job ed errore sul blocco. Copre anche il blocco reale rispettato, l'autenticazione invariata, il fatto che solo `publish` scrive, PUBLISH invariato, le regole della copia in memoria e gli stessi risultati dei lettori. Il test fallisce se si toglie la deviazione (prova eseguita).
+- `official-data-service.postgres.mjs` su PostgreSQL 16 locale usa e getta, con la migrazione `servizio_dati` e il ruolo `svc_dati_ufficiali` (percorso reale di `database.ts`): 14 PASS. Il DRY RUN di gme, regulatory e audit-pun lascia il registro vuoto e l'archivio identico; PUBLISH pubblica come prima.
+- `official-data-service.smoke.mjs`: le tre verifiche «solo blocco e rapporto» diventano «nessuna scrittura».
+- Suite di 285 file: gli stessi 57 fallimenti della base. tsc 0 errori, ESLint invariato (5 errori e 47 avvisi preesistenti), build del servizio e build Next.js OK, 26 file esclusi intatti. Nessun parser XLSX/PDF modificato.
+
+**Limiti di isolamento (restano)**
+- Il DRY RUN online legge comunque il database condiviso di produzione (sola lettura) ed è eseguito dal deployment Production del servizio: un push su `servizio/dati-ufficiali` resta un rilascio in Production.
+- Non esiste un Preview del servizio né un database separato. Un DRY RUN senza scritture non è isolamento.
+- I DRY RUN non compaiono più nella Control Room (`service-overview.ts` legge `official-service-runs`). Il rapporto è solo nella risposta.
+- Due DRY RUN contemporanei non si bloccano a vicenda (non scrivono nulla). Un'esecuzione reale avviata durante un DRY RUN non lo vede.
+- Log della piattaforma Vercel: fuori dal database, invariati.
+
+**Decisione di Tony (29/11/2026, 17:19Z)**
+- La sostituzione dei mensili PUN (`OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY`) resta **spenta**: non va riattivata e non si scrive negli archivi ufficiali.
+- Le due funzioni restano distinte: il DRY RUN diagnostico non scrive mai; l'aggiornamento operativo mantiene le sue regole di autorizzazione e versionamento e ora non si modifica.
+- I limiti sopra impediscono di considerare completamente isolato un DRY RUN online.
+
+**Stato**: pronto in locale, risultati delle prove invariati. Fase 2 non avviata.
+
+### 7.12 Preview isolato del servizio dati ufficiali (29/11/2026, Tony 17:41Z, analisi e preparazione locale)
+Modifica locale sopra la fase 1 (§7.11), non committata, non pubblicata. Nessuna risorsa cloud creata. Diff: `/mnt/project-files/audit/lettura/preview-isolato.diff` (solo questa parte, SHA `94629190c08def496fbe342b955cf05d450d373252fa19cbfcc9d00299454bea`) e `preview-cumulativo-da-84081d5.diff` (soluzione 2 + fase 1 + Preview, SHA `06bd96dfe8fa013757faee2afac550814c35ff4bf25264ea60fcd43dd15b628e`). SHA della fase 1 verificati e invariati.
+
+**Architettura proposta: Preview senza database, nello stesso progetto Vercel**
+- Stesso progetto `servizio-dati-ufficiali`, nuovo branch `servizio/dati-ufficiali-preview`. Vercel costruisce i branch diversi da quello di produzione come Preview: il commit `d0c0f18` è nato proprio perché il progetto costruiva Preview dal branch commerciale. Il README («solo il branch di produzione») va quindi verificato nelle impostazioni.
+- Nessun database: con `VERCEL_ENV=preview` l'handler usa un archivio vuoto in memoria e non apre alcuna connessione. Il confronto con l'archivio lo faccio a parte, in sola lettura.
+- Solo DRY RUN: in Preview `publish` e gli interruttori di sostituzione PUN sono rifiutati.
+- Rifiuto prima di ogni download se la Preview ha variabili di database (`SERVIZIO_DATI_DB_*`, `SUPABASE_*`, `POSTGRES_*`, `PG*`, `DATABASE_URL`), `publish` o un interruttore di sostituzione. Così un errore di configurazione si vede.
+- Cron: Vercel li esegue solo in Production. In più la build Preview non dichiara cron (`build.mjs`).
+- Accesso: `CRON_SECRET` propria della Preview, più la protezione dei deployment Preview di Vercel (Vercel Authentication), con il token di bypass per la chiamata da terminale.
+- Documenti: la Preview gira sulla stessa infrastruttura e regione (`fra1`) della produzione, che già scarica da ARERA, GME e Terna.
+
+**Alternativa valutata e scartata ora**: un database di prova separato (nuovo progetto o branch Supabase). Richiede una nuova risorsa, migrazioni e dati copiati, e può avere costi. Non serve per le verifiche documentali.
+
+**Configurazioni da modificare (Tony, dopo autorizzazione)**
+1. Vercel, progetto `servizio-dati-ufficiali`: controllare che il branch di produzione sia `servizio/dati-ufficiali` e che non ci sia un «Ignored Build Step» che blocchi il nuovo branch.
+2. Variabili `SERVIZIO_DATI_DB_URL`, `SERVIZIO_DATI_DB_PASSWORD`, `SERVIZIO_DATI_DB_CA`, `OFFICIAL_DATA_SERVICE_MODE` e quelle di sostituzione PUN solo in **Production**, togliendo Preview se presente.
+3. Solo in Preview: `CRON_SECRET` nuovo e diverso, `OFFICIAL_DATA_TENANT_IDS` (facoltativo).
+4. Deployment Protection attiva per le Preview; token «Protection Bypass for Automation».
+5. Push del branch `servizio/dati-ufficiali-preview` (da autorizzare). Il branch di produzione non si tocca.
+
+**Test di isolamento**
+- Locali (fatti): `tests/official-data-service-dry-run.smoke.mjs`, ora 10 gruppi PASS. Si aggiungono la Preview senza database per tutti i job, il rifiuto di 13 configurazioni errate senza download né accessi, l'autenticazione prima di tutto, la Production invariata e la build Preview senza cron. Passano anche `official-data-service.smoke.mjs`, tsc 0 e la build del servizio. I 26 esclusi sono intatti.
+- Online (dopo il push):
+  - il deployment risulta «Preview» e quello di Production è invariato;
+  - senza segreto la risposta è 401, senza bypass c'è la pagina di accesso Vercel;
+  - la risposta riporta `environment: PREVIEW`, `database: NONE`, `dryRun.persisted: false`;
+  - download da arera.it con SHA;
+  - nessun cron nella scheda Cron della Preview;
+  - con una lettura in sola lettura di `servizio_dati.registro` e delle raccolte `official-service-*`, nessuna riga nuova durante la prova.
+
+**Costi**: nessuna risorsa nuova. Deployment Preview e poche esecuzioni manuali rientrano nel piano Vercel attuale. Nessuna API AI.
+
+**Rischi residui**
+- Configurazione Vercel fatta a mano. Se le variabili di database restano anche in Preview, la Preview si rifiuta di partire: è un blocco, non una scrittura.
+- La Preview non confronta con l'archivio da sola: il confronto è un passo separato in sola lettura.
+- Un futuro merge del branch Preview su quello di produzione è un rilascio in Production e va autorizzato a parte.
+- La protezione Vercel e il token di bypass dipendono dalle impostazioni del piano: da verificare nel progetto.
+
+**Stato**: preparato in locale, in attesa di autorizzazione. Fase 2 non avviata. Sostituzione PUN spenta.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 
