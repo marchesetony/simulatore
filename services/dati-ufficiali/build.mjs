@@ -85,8 +85,9 @@ export function build({ outDir = path.join(here, ".vercel", "output") } = {}) {
   fs.writeFileSync(path.join(func, "package.json"), JSON.stringify({ type: "module" }, null, 2));
   fs.writeFileSync(path.join(func, "index.mjs"), `export { default } from "./services/dati-ufficiali/src/vercel-entry.js";\n`);
   fs.writeFileSync(path.join(func, ".vc-config.json"), JSON.stringify({ runtime: "nodejs22.x", handler: "index.mjs", launcherType: "Nodejs", shouldAddHelpers: false, maxDuration: 300, memory: 1024, regions: ["fra1"] }, null, 2));
+  // Tony 29/11/2026: a Preview build never declares scheduled jobs (Vercel runs crons only in Production; this is a second barrier).
   const { SCHEDULE } = { SCHEDULE: JSON.parse(fs.readFileSync(path.join(here, "schedule.json"), "utf8")) };
-  fs.writeFileSync(path.join(outDir, "config.json"), JSON.stringify({ version: 3, crons: Object.values(SCHEDULE).map((job) => ({ path: job.path, schedule: job.cron })), routes: [{ src: "^/api/run$", dest: "/api/run" }, { src: "/(.*)", status: 404 }] }, null, 2));
+  fs.writeFileSync(path.join(outDir, "config.json"), JSON.stringify({ version: 3, crons: process.env.VERCEL_ENV === "preview" ? [] : Object.values(SCHEDULE).map((job) => ({ path: job.path, schedule: job.cron })), routes: [{ src: "^/api/run$", dest: "/api/run" }, { src: "/(.*)", status: 404 }] }, null, 2));
   fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify({ files }, null, 2));
   return { files, outDir };
 }

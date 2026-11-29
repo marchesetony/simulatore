@@ -120,3 +120,40 @@ export function memoryBackend(seed: readonly { readonly collection: string; read
     },
   };
 }
+
+/** One write of a dry run, kept only in memory and returned to the caller. */
+export interface DivertedWrite { readonly collection: string; readonly tenantId: string; readonly recordId: string; readonly mode: "put" | "append"; readonly version: number }
+
+/**
+ * Tony (29/11/2026, Fase 1 «DRY RUN senza scritture»): the backend of every dry run. It is built from the read functions of the
+ * real backend only (get and list), so the real write function is not reachable by construction. Reads see the real archive
+ * plus what the run itself wrote in memory; every write (lease, run report, archive versions, documents, checks, alerts) goes
+ * to an in-memory overlay with the same version and append-only rules, and is listed in `diverted`. Nothing is persisted.
+ */
+export function dryRunBackend(base: Pick<RecordBackend, "get" | "list">): RecordBackend & { readonly diverted: readonly DivertedWrite[] } {
+  const overlay = memoryBackend();
+  const diverted: DivertedWrite[] = [];
+  const key = (collection: string, tenantId: string, recordId: string) => `${collection}|${tenantId}|${recordId}`;
+  return {
+    diverted,
+    async get(collection, tenantId, recordId) {
+      return (await overlay.get(collection, tenantId, recordId)) ?? base.get(collection, tenantId, recordId);
+    },
+    async list(collection, tenantId) {
+      const local = await overlay.list(collection, tenantId);
+      const shadowed = new Set(local.map((row) => row.recordId));
+      return [...(await base.list(collection, tenantId)).filter((row) => !shadowed.has(row.recordId)), ...local].sort((a, b) => a.recordId.localeCompare(b.recordId));
+    },
+    async write(collection, input, appendOnly) {
+      const id = key(collection, input.tenantId, input.recordId);
+      // First write of this record in the run: copy the real row into memory, so the same version and append-only checks apply.
+      if (!overlay.rows.has(id)) {
+        const real = await base.get(collection, input.tenantId, input.recordId);
+        if (real) overlay.rows.set(id, { ...structuredClone(real), collection });
+      }
+      const row = await overlay.write(collection, input, appendOnly);
+      diverted.push({ collection, tenantId: input.tenantId, recordId: input.recordId, mode: appendOnly ? "append" : "put", version: row.version });
+      return row;
+    },
+  };
+}

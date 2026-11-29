@@ -291,10 +291,11 @@ function btaDistributionValues(body: Uint8Array, code: "BTA1" | "BTA2" | "BTA3" 
   const label = code === "BTA6" ? "BTA6" : "BTA1_5";
   const shared = xlsxSharedStrings(body);
   let cells: readonly XlsxCell[] = [];
+  let sheetPath = "";
   for (let sheetNumber = 1; sheetNumber <= 12; sheetNumber += 1) {
     try {
       const candidate = xlsxSheet(body, `xl/worksheets/sheet${sheetNumber}.xml`, shared);
-      if (candidate.some((cell) => cell.value.trim().toUpperCase() === "BTA6") && candidate.some((cell) => /potenza disponibile superiore a 16,5/i.test(cell.value))) { cells = candidate; break; }
+      if (candidate.some((cell) => cell.value.trim().toUpperCase() === "BTA6") && candidate.some((cell) => /potenza disponibile superiore a 16,5/i.test(cell.value))) { cells = candidate; sheetPath = `xl/worksheets/sheet${sheetNumber}.xml`; break; }
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("ARERA_XLSX_ENTRY_MISSING")) break;
       throw error;
@@ -314,7 +315,19 @@ function btaDistributionValues(body: Uint8Array, code: "BTA1" | "BTA2" | "BTA3" 
     const fixed = xlsxNumeric(cells, row, columnName(fixedColumn));
     const power = xlsxNumeric(cells, row, columnName(fixedColumn + 4));
     const energy = xlsxNumeric(cells, row, columnName(fixedColumn + 8));
-    if (fixed !== null && power !== null && energy !== null) return { fixed, power, energy, year };
+    if (fixed !== null && power !== null && energy !== null) {
+      if (traceActive()) {
+        const header = cells.find((cell) => columnNumber(cell.column) === fixedColumn && /^Anno\s+(20\d{2})$/i.test(clean(cell.value)));
+        const scope = code === "BTA6" ? "NON_DOMESTIC_BT_BTA6" as const : "NON_DOMESTIC_BT_BTA1_5" as const;
+        const variant = code === "BTA6" ? {} : { regulatoryVariant: code };
+        traceCells({ body, parser: "TIT_TABELLA_3", sheetPath, cells, context: [...(header ? [{ row: header.row, column: header.column }] : []), ...cells.filter((cell) => cell.row === row && !/^[-+\d.,\sEe]*$/.test(cell.value)).map((cell) => ({ row, column: cell.column }))], values: [
+          { row, column: columnName(fixedColumn), componentCode: "NETWORK_FIXED", customerScope: scope, originalUnit: "CENT_EUR/POD/YEAR", ...variant },
+          { row, column: columnName(fixedColumn + 4), componentCode: "NETWORK_POWER", customerScope: scope, originalUnit: "CENT_EUR/KW/YEAR", ...variant },
+          { row, column: columnName(fixedColumn + 8), componentCode: "NETWORK_ENERGY", customerScope: scope, originalUnit: "CENT_EUR/KWH", ...variant },
+        ] });
+      }
+      return { fixed, power, energy, year };
+    }
   }
   throw new Error(code === "BTA6" ? "ARERA_BTA6_DISTRIBUTION_VALUE_MISSING" : `ARERA_BTA1_5_DISTRIBUTION_VALUE_MISSING:${code}`);
 }
@@ -516,6 +529,77 @@ export function discoverAreraAttachments(html: string, baseUrl: string = ARERA_2
 
 type XlsxCell = { readonly value: string; readonly row: number; readonly column: string };
 
+/**
+ * Tony 29/11/2026 (Soluzione 2): in test mode the service reports, for each ARERA value, the sheet and the cells the parser
+ * actually read. The trace is a side channel: it is collected only inside `withAreraCellTrace`, it never changes what a parser
+ * returns, and outside a traced run every trace call returns at once.
+ */
+export interface AreraTraceCell { readonly cell: string; readonly value: string }
+export interface AreraCellTraceEntry {
+  readonly parser: string;
+  readonly sourceSha256: string;
+  readonly sheetPath: string;
+  readonly sheetName: string | null;
+  readonly cell: string;
+  readonly rawValue: string;
+  readonly componentCode: RegulatoryValueComponentCode;
+  readonly customerScope: RegulatoryCustomerScope;
+  readonly originalUnit: string;
+  readonly regulatoryVariant?: string;
+  /** The cells that chose the row, the column and the unit (row label, year or unit header, sheet title), as read. */
+  readonly context: readonly AreraTraceCell[];
+}
+/** A newer decision read only to check that it confirms the one whose tables are in force (343/2026 for 227/2026). */
+export interface AreraConfirmationTraceEntry {
+  readonly decision: string;
+  readonly effectiveFrom: string | null;
+  readonly confirms: string;
+  readonly pdfUrl: string | null;
+  readonly pdfSha256: string | null;
+  readonly outcome: "CONFIRMED" | "NOT_CONFIRMED" | "PDF_NOT_FOUND" | "PDF_UNREADABLE";
+  /** Whether the decision text names these decisions (read from the same text the check used, spaces removed). */
+  readonly mentions: Readonly<Record<string, boolean>>;
+  readonly excerpt: string;
+}
+interface AreraTraceStore { readonly cells: AreraCellTraceEntry[]; readonly confirmations: AreraConfirmationTraceEntry[] }
+interface TraceStorage { run<R>(store: AreraTraceStore, callback: () => R): R; getStore(): AreraTraceStore | undefined }
+// This module is also bundled for the browser (bill screens): the Node async context is taken at run time, never imported, and
+// where it does not exist (browser) nothing is traced.
+let traceStorageInstance: TraceStorage | null | undefined;
+function traceStorage(): TraceStorage | null {
+  if (traceStorageInstance === undefined) {
+    const builtin = (globalThis as { readonly process?: { readonly getBuiltinModule?: (id: string) => unknown } }).process?.getBuiltinModule?.("node:async_hooks") as { readonly AsyncLocalStorage?: new () => TraceStorage } | undefined;
+    traceStorageInstance = builtin?.AsyncLocalStorage ? new builtin.AsyncLocalStorage() : null;
+  }
+  return traceStorageInstance;
+}
+const traceStore = (): AreraTraceStore | undefined => traceStorage()?.getStore();
+
+/** Runs `run` with the cell trace on; `traced` is false where the runtime has no async context (then nothing is collected). */
+export async function withAreraCellTrace<T>(run: () => Promise<T>): Promise<{ readonly result: T; readonly cells: readonly AreraCellTraceEntry[]; readonly confirmations: readonly AreraConfirmationTraceEntry[]; readonly traced: boolean }> {
+  const store: AreraTraceStore = { cells: [], confirmations: [] };
+  const storage = traceStorage();
+  const result = storage ? await storage.run(store, run) : await run();
+  return { result, cells: store.cells, confirmations: store.confirmations, traced: storage !== null };
+}
+
+const traceActive = (): boolean => traceStore() !== undefined;
+
+function traceSheetName(body: Uint8Array, sheetPath: string): string | null {
+  try { return xlsxSheetNames(body).find((item) => item.path === sheetPath)?.name ?? null; } catch { return null; }
+}
+
+function traceCells(input: { readonly body: Uint8Array; readonly sourceSha256?: string; readonly parser: string; readonly sheetPath: string; readonly cells: readonly XlsxCell[]; readonly context: readonly { readonly row: number; readonly column: string }[]; readonly values: readonly { readonly row: number; readonly column: string; readonly componentCode: RegulatoryValueComponentCode; readonly customerScope: RegulatoryCustomerScope; readonly originalUnit: string; readonly regulatoryVariant?: string }[] }): void {
+  const store = traceStore();
+  if (!store) return;
+  const sourceSha256 = input.sourceSha256 ?? sourceHash(input.body);
+  const sheetName = traceSheetName(input.body, input.sheetPath);
+  const context = input.context.map((ref) => ({ cell: `${ref.column}${ref.row}`, value: xlsxCell(input.cells, ref.row, ref.column) }));
+  for (const value of input.values) {
+    store.cells.push({ parser: input.parser, sourceSha256, sheetPath: input.sheetPath, sheetName, cell: `${value.column}${value.row}`, rawValue: xlsxCell(input.cells, value.row, value.column), componentCode: value.componentCode, customerScope: value.customerScope, originalUnit: value.originalUnit, ...(value.regulatoryVariant === undefined ? {} : { regulatoryVariant: value.regulatoryVariant }), context });
+  }
+}
+
 const littleEndian16 = (bytes: Uint8Array, offset: number): number => bytes[offset] | (bytes[offset + 1] << 8);
 const littleEndian32 = (bytes: Uint8Array, offset: number): number => (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
 
@@ -653,6 +737,11 @@ export function parseAreraAsosBta6ClassesXlsx(input: {
     const power = xlsxNumeric(cells, 20, "D");
     const energy = xlsxNumeric(cells, 20, "E");
     if (fixed === null || power === null || energy === null) throw new Error(`ARERA_ASOS_BTA6_CLASS_ROW_MISSING:${regulatoryVariant}`);
+    traceCells({ body: input.body, sourceSha256, parser: "ASOS_BTA6_CLASSI", sheetPath: `xl/worksheets/sheet${sheetNumber}.xml`, cells, context: [{ row: 2, column: "A" }, { row: 3, column: "A" }, { row: 6, column: "C" }, ...cells.filter((cell) => cell.row === 20 && !/^[-+\d.,\sEe]*$/.test(cell.value)).map((cell) => ({ row: 20, column: cell.column }))], values: [
+      { row: 20, column: "C", componentCode: "ASOS", customerScope: "NON_DOMESTIC_BT_BTA6", originalUnit: "CENT_EUR/POD/YEAR", regulatoryVariant },
+      { row: 20, column: "D", componentCode: "ASOS", customerScope: "NON_DOMESTIC_BT_BTA6", originalUnit: "CENT_EUR/KW/YEAR", regulatoryVariant },
+      { row: 20, column: "E", componentCode: "ASOS", customerScope: "NON_DOMESTIC_BT_BTA6", originalUnit: "CENT_EUR/KWH", regulatoryVariant },
+    ] });
     const basis = `Tabella ASOS ufficiale ${sheetNumber}, ${regulatoryVariant}; riga Altre utenze in bassa tensione con potenza disponibile superiore a 16,5 kW`;
     const base = { tenantId, sourceType: "OFFICIAL_ATTACHMENT" as const, sourceReference: input.sourceReference, officialIdentifier: input.officialIdentifier, publicationDate: input.publicationDate, retrievedAt: input.retrievedAt, effectiveFrom: input.effectiveFrom, effectiveTo: input.effectiveTo === undefined ? null : input.effectiveTo, componentCode: "ASOS" as const, customerScope: "NON_DOMESTIC_BT_BTA6" as const, regulatoryVariant, applicationBasis: basis, sourceSha256 };
     records.push(createValue({ ...base, originalValue: fixed, originalUnit: "CENT_EUR/POD/YEAR" }));
@@ -828,16 +917,23 @@ export function parseArera588DomesticNonResidentArimXlsx(input: { readonly body:
 /** Whether a decision's text says the values of `previous` are confirmed ("... della deliberazione 227/2026/R/com, sono confermati"). */
 // Why a newer decision was not taken as confirming the one in force, for the refresh errors (Tony 30/10, 343/2026).
 let lastConfirmationCheck = "";
-async function decisionConfirms(html: string, previous: string, fetcher: AreraFetcher): Promise<boolean> {
+async function decisionConfirms(html: string, previous: string, fetcher: AreraFetcher, traced?: { readonly decision: string; readonly effectiveFrom: string | null }): Promise<boolean> {
   const text = discoverAreraAttachments(html).find((item) => item.extension === "PDF" && /-R-com\.pdf$/i.test(item.url)) ?? discoverAreraAttachments(html).find((item) => item.extension === "PDF");
-  if (!text) { lastConfirmationCheck = "PDF_NOT_FOUND"; return false; }
+  const trace = traced ? traceStore() : undefined;
+  const note = (entry: Omit<AreraConfirmationTraceEntry, "decision" | "effectiveFrom" | "confirms">) => { if (trace && traced) trace.confirmations.push({ decision: traced.decision, effectiveFrom: traced.effectiveFrom, confirms: previous, ...entry }); };
+  if (!text) { lastConfirmationCheck = "PDF_NOT_FOUND"; note({ pdfUrl: null, pdfSha256: null, outcome: "PDF_NOT_FOUND", mentions: {}, excerpt: "" }); return false; }
   try {
-    const { text: compact, status, reason } = pdfCompactText((await fetchOfficialAreraSource(text.url, fetcher)).bytes);
+    const pdf = await fetchOfficialAreraSource(text.url, fetcher);
+    const { text: compact, status, reason } = pdfCompactText(pdf.bytes);
     // 343/2026 art. 1.1: "... di cui alla Tabella 1 allegata alla deliberazione 227/2026/R/com, sono confermati."
     const confirms = /sonoconfermat/i.test(compact) && compact.includes(previous.replace(/\s+/g, ""));
     if (!confirms) { const at = Math.max(0, compact.search(/confermat/i)); lastConfirmationCheck = `TEXT_UNREAD:len=${compact.length}:${compact ? compact.slice(at, at + 120) : `${status}:${reason ?? ""}`}`; }
+    if (trace) {
+      const at = Math.max(0, compact.search(/sonoconfermat/i));
+      note({ pdfUrl: pdf.url, pdfSha256: sourceHash(pdf.bytes), outcome: confirms ? "CONFIRMED" : "NOT_CONFIRMED", mentions: Object.fromEntries([previous, ARERA_588_IDENTIFIER].map((identifier) => [identifier, compact.includes(identifier.replace(/\s+/g, ""))])), excerpt: compact.slice(Math.max(0, at - 160), at + 40) });
+    }
     return confirms;
-  } catch (error) { lastConfirmationCheck = `PDF_UNREADABLE:${error instanceof Error ? error.message : "ERROR"}`; return false; }
+  } catch (error) { lastConfirmationCheck = `PDF_UNREADABLE:${error instanceof Error ? error.message : "ERROR"}`; note({ pdfUrl: text.url, pdfSha256: null, outcome: "PDF_UNREADABLE", mentions: {}, excerpt: "" }); return false; }
 }
 
 /** The decisions an ARERA tariff page lists with their start ("dal 01.10.26: delibera 343/2026/R/com"), newest first, up to `retrievedAt`. */
@@ -1263,13 +1359,15 @@ export function parseArera588Bta6Uc3Uc6Xlsx(input: { readonly body: Uint8Array; 
   return parseArera588Bta6Uc3Uc6TableRows({ ...input, rows: candidateRows, sourceSha256: input.sourceSha256 ?? sourceHash(input.body) });
 }
 
+const isArim588Bta6Row = (candidate: readonly string[]): boolean => /altre utenze in bassa tensione con potenza disponibile superiore a 16,5 kw/i.test(clean(candidate[1] ?? ""));
+
 export function parseArera588Bta6ArimTableRows(input: { readonly rows: readonly (readonly string[])[]; readonly sourceReference?: string; readonly publicationDate?: string; readonly retrievedAt: string; readonly sourceSha256: string; readonly tenantId?: string; readonly effectiveFrom?: string; readonly effectiveTo?: string | null }): readonly RegulatoryValueRecord[] {
   const sourceReference = input.sourceReference ?? ARERA_588_TABLES_URL;
   const publicationDate = input.publicationDate ?? "2025-12-30";
   const tenantId = input.tenantId ?? "tenant_local-demo";
   const effectiveFrom = input.effectiveFrom ?? "2026-01-01";
   const effectiveTo = input.effectiveTo === undefined ? null : input.effectiveTo;
-  const row = input.rows.find((candidate) => /altre utenze in bassa tensione con potenza disponibile superiore a 16,5 kw/i.test(clean(candidate[1] ?? "")));
+  const row = input.rows.find(isArim588Bta6Row);
   if (!row) throw new Error("ARERA_588_BTA6_ARIM_ROW_MISSING");
   const parseTableNumber = (value: string): number => {
     const parsed = Number(clean(value).replace(/,/g, "."));
@@ -1302,7 +1400,14 @@ export function parseArera588Bta6ArimXlsx(input: { readonly body: Uint8Array; re
   const headerPower = clean(xlsxCell(cells, 7, "D")).toLowerCase();
   const headerEnergy = clean(xlsxCell(cells, 7, "E")).toLowerCase();
   if (!headerFixed.includes("centesimi di euro/punto di prelievo/anno") || !headerPower.includes("centesimi di euro/kw per anno") || !headerEnergy.includes("centesimi di euro/kwh")) throw new Error("ARERA_588_BTA6_ARIM_UNIT_HEADERS_INVALID");
-  return parseArera588Bta6ArimTableRows({ ...input, rows: candidateRows, sourceSha256: input.sourceSha256 ?? sourceHash(input.body) });
+  const records = parseArera588Bta6ArimTableRows({ ...input, rows: candidateRows, sourceSha256: input.sourceSha256 ?? sourceHash(input.body) });
+  const row = rowNumbers[candidateRows.findIndex(isArim588Bta6Row)];
+  traceCells({ body: input.body, sourceSha256: input.sourceSha256, parser: "ARIM_588_TABELLA_B_BTA6", sheetPath: "xl/worksheets/sheet6.xml", cells, context: [{ row, column: "B" }, { row: 7, column: "C" }, { row: 7, column: "D" }, { row: 7, column: "E" }], values: [
+    { row, column: "C", componentCode: "ARIM", customerScope: "NON_DOMESTIC_BT_BTA6", originalUnit: "CENT_EUR/POD/YEAR" },
+    { row, column: "D", componentCode: "ARIM", customerScope: "NON_DOMESTIC_BT_BTA6", originalUnit: "CENT_EUR/KW/YEAR" },
+    { row, column: "E", componentCode: "ARIM", customerScope: "NON_DOMESTIC_BT_BTA6", originalUnit: "CENT_EUR/KWH" },
+  ] });
+  return records;
 }
 
 // Tony (30/10, AZIENDA PROTETTA 3 kW): oneri "non verificato su ARERA". The 588/2025 tables carry, beside the BTA6 row, the row
@@ -1484,7 +1589,7 @@ export class AreraElectricityRegulatorySourceAdapter {
     };
     const skippedDecisions: string[] = [];
     const confirmingDecisions: string[] = [];
-    const unread: { readonly identifier: string; readonly html: string | null; readonly error: string }[] = [];
+    const unread: { readonly identifier: string; readonly effectiveFrom: string | null; readonly html: string | null; readonly error: string }[] = [];
     let decision: Awaited<ReturnType<typeof readDecision>> | null = null;
     // The newest decision first; one whose tables cannot be read is reported and the previous one, still official, is used.
     for (const candidate of decisions) {
@@ -1498,12 +1603,12 @@ export class AreraElectricityRegulatorySourceAdapter {
         // A newer decision that only confirms this one's values is not an error: 343/2026 (dal 1° ottobre 2026) states that
         // the values of 227/2026 and 588/2025 "sono confermati" and has no electricity tables of its own (Tony, 28/10).
         for (const newer of unread) {
-          const confirms = newer.html !== null && await decisionConfirms(newer.html, candidate.identifier, fetcher);
+          const confirms = newer.html !== null && await decisionConfirms(newer.html, candidate.identifier, fetcher, { decision: newer.identifier, effectiveFrom: newer.effectiveFrom });
           if (confirms) confirmingDecisions.push(newer.identifier); else skippedDecisions.push(`${newer.identifier}:${newer.error}${newer.html === null ? "" : `:${lastConfirmationCheck}`}`);
         }
         break;
       } catch (error) {
-        unread.push({ identifier: candidate.identifier, html, error: error instanceof Error ? error.message : "ARERA_DECISION_UNREADABLE" });
+        unread.push({ identifier: candidate.identifier, effectiveFrom: candidate.effectiveFrom, html, error: error instanceof Error ? error.message : "ARERA_DECISION_UNREADABLE" });
       }
     }
     if (decision === null) unread.forEach((item) => skippedDecisions.push(`${item.identifier}:${item.error}`));

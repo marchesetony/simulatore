@@ -85,7 +85,7 @@ function seed({ augustMonthly = 180.0012 } = {}) {
 }
 const request = (job, secret = SECRET, method = "GET") => new Request(`https://servizio.example/api/run?job=${job}`, { method, headers: secret ? { authorization: `Bearer ${secret}` } : {} });
 const run = async (job, backend, site, env = ENV, now = NOW) => {
-  const response = await handle(request(job), env, { store: createServiceStore(backend), fetchImpl: site.fetchImpl, now: () => now, sleep: async () => undefined });
+  const response = await handle(request(job), env, { backend, fetchImpl: site.fetchImpl, now: () => now, sleep: async () => undefined });
   return { status: response.status, body: await response.json() };
 };
 const pun = (backend, tenantId, month) => [...backend.rows.values()].filter((row) => row.collection === "market-archives" && row.tenantId === tenantId && row.payload.month === month).map((row) => row.payload).sort((a, b) => Number(a.record.version) - Number(b.record.version));
@@ -105,12 +105,13 @@ const rows = (backend, collection) => [...backend.rows.values()].filter((row) =>
 
 // 2. Only its own scheduled calls: secret, method, job.
 {
-  const store = createServiceStore(memoryBackend());
-  assert.equal((await handle(request("gme", null), ENV, { store })).status, 401);
-  assert.equal((await handle(request("gme", "wrong-secret-0123456789"), ENV, { store })).status, 401);
-  assert.equal((await handle(request("gme"), { ...ENV, CRON_SECRET: "short" }, { store })).status, 401, "a weak secret is refused");
-  assert.equal((await handle(request("gme", SECRET, "POST"), ENV, { store })).status, 405);
-  assert.equal((await handle(request("delete-bills"), ENV, { store })).status, 400);
+  const backend = memoryBackend();
+  assert.equal((await handle(request("gme", null), ENV, { backend })).status, 401);
+  assert.equal((await handle(request("gme", "wrong-secret-0123456789"), ENV, { backend })).status, 401);
+  assert.equal((await handle(request("gme"), { ...ENV, CRON_SECRET: "short" }, { backend })).status, 401, "a weak secret is refused");
+  assert.equal((await handle(request("gme", SECRET, "POST"), ENV, { backend })).status, 405);
+  assert.equal((await handle(request("delete-bills"), ENV, { backend })).status, 400);
+  assert.equal(backend.writes.length, 0);
 }
 
 // 3. Only official hosts; redirects to another host refused.
@@ -152,8 +153,11 @@ const rows = (backend, collection) => [...backend.rows.values()].filter((row) =>
   // June–October hold a monthly value computed from the bands: read and checked every day, replacement reported, never written.
   for (const month of ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"]) assert.equal(body.months.find((item) => item.month === month).state, "REPLACEMENT_READY", month);
   assert.equal(body.replacement, "NOT_ENABLED");
-  assert.deepEqual(new Set(backend.writes.map((write) => write.collection)), new Set(["official-service-locks", "official-service-runs"]), "dry run: only the lease and the run report");
-  for (const [key, row] of before) if (!key.startsWith("official-service-")) assert.deepEqual(backend.rows.get(key), row);
+  // Fase 1 (Tony 29/11/2026): not even the lease and the run report are written; they are diverted to memory and reported.
+  assert.deepEqual(backend.writes, [], "dry run: no write at all");
+  assert.deepEqual([...backend.rows.entries()], before);
+  assert.equal(body.dryRun.persisted, false);
+  assert.deepEqual(new Set(body.dryRun.divertedWrites.map((write) => write.collection)), new Set(["official-service-locks", "official-service-runs"]));
 }
 
 // 6. Publication: May 2026 = new version with F1/F2/F3 from the bands PDF and the monthly value from the newsletter.
@@ -287,7 +291,7 @@ const legacyBefore = Object.fromEntries(["2026-06", "2026-07", "2026-08", "2026-
   const { status, body } = await run("regulatory", regulatory, gmeSite(), { ...ENV, OFFICIAL_DATA_SERVICE_MODE: undefined });
   assert.equal(status, 200); assert.equal(body.mode, "DRY_RUN");
   assert.ok(body.errors.length > 0, "unreachable sources are reported");
-  assert.deepEqual(new Set(regulatory.writes.map((write) => write.collection)), new Set(["official-service-locks", "official-service-runs"]));
+  assert.deepEqual(regulatory.writes, [], "dry run: no write at all");
 }
 
 // 13b. Manual commands of the Control Room (Tony 23/11/2026): only Terna or only ARERA, still a dry run; scope only for regulatory.
@@ -298,7 +302,7 @@ const legacyBefore = Object.fromEntries(["2026-06", "2026-07", "2026-08", "2026-
   assert.ok(body.tenants.length > 0 && body.tenants.every((tenant) => tenant.arera === "SKIPPED" && tenant.capacity === "SKIPPED" && tenant.terna !== "SKIPPED"));
   assert.ok(body.errors.every((error) => /TERNA_/.test(error)), "only Terna errors");
   assert.ok(Array.isArray(body.acquired));
-  assert.deepEqual(new Set(terna.writes.map((write) => write.collection)), new Set(["official-service-locks", "official-service-runs"]));
+  assert.deepEqual(terna.writes, [], "dry run: no write at all");
   const arera = await run("regulatory&scope=arera", memoryBackend(seed()), gmeSite(), { ...ENV, OFFICIAL_DATA_SERVICE_MODE: undefined });
   assert.ok(arera.body.tenants.every((tenant) => tenant.terna === "SKIPPED" && tenant.tide === "SKIPPED" && tenant.arera !== "SKIPPED"));
   assert.equal((await run("gme&scope=terna", memoryBackend(seed()), gmeSite())).status, 400);

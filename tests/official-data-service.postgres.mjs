@@ -93,10 +93,14 @@ const legacyBefore = await legacyHash();
 const results = [];
 const check = (name, condition, detail = "") => { results.push(`${condition ? "PASS" : "FAIL"} ${name}${condition ? "" : `: ${detail}`}`); };
 
-// 1. Dry run: downloads and checks, writes only the lease and the run report.
-{ const { status, body } = await run("gme", { OFFICIAL_DATA_SERVICE_MODE: "dry-run" });
-  const written = await admin`select distinct collezione from servizio_dati.registro order by 1`;
-  check("prova senza pubblicazione: solo lease e rapporto", status === 200 && written.every((r) => ["official-service-locks", "official-service-runs"].includes(r.collezione)), JSON.stringify({ status, body: body.error ?? body.outcome, written })); }
+// 1. Dry run (Fase 1, Tony 29/11/2026): downloads and checks, writes nothing at all, not even the lease or the run report.
+for (const job of ["gme", "regulatory", "audit-pun"]) {
+  const rowsBefore = (await admin`select md5(coalesce(string_agg(t::text, E'\n' order by collection, tenant_id, record_id), '')) h from public.runtime_records t`)[0].h;
+  const { status, body } = await run(job, { OFFICIAL_DATA_SERVICE_MODE: "dry-run" });
+  const written = await admin`select count(*)::int n from servizio_dati.registro`;
+  const rowsAfter = (await admin`select md5(coalesce(string_agg(t::text, E'\n' order by collection, tenant_id, record_id), '')) h from public.runtime_records t`)[0].h;
+  check(`prova senza pubblicazione ${job}: nessuna scrittura (registro vuoto, archivio identico)`, status === 200 && body.dryRun?.persisted === false && written[0].n === 0 && rowsBefore === rowsAfter, JSON.stringify({ status, body: body.error ?? body.outcome, written, same: rowsBefore === rowsAfter }));
+}
 // 2. Publish: May 2026 published automatically, as a new version of the service, for platform and client company.
 { const { status, body } = await run("gme");
   const may = await admin`select tenant_id, record_id, payload->>'status' s, payload->'record'->>'version' v, payload->'history'->0->>'actor' a from public.runtime_records where collection = 'market-archives' and payload->>'month' = '2026-05' order by 1, 2`;

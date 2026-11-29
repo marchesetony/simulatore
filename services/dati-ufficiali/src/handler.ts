@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { officialDataTenants } from "../../../app/lib/automation/official-data-tenants";
 import type { Company } from "../../../app/lib/access/types";
-import { createServiceStore, type ServiceStore } from "./store";
+import { createServiceStore, dryRunBackend, memoryBackend, type DivertedWrite, type RecordBackend, type ServiceStore } from "./store";
 import { postgresBackend, serviceDatabaseConfig, type ServiceDatabaseBackend, type ServiceDatabaseEnvironment } from "./database";
 import { createOfficialFetch } from "./official-fetch";
 import { gmeSourcePages, runGmeJob } from "./gme/job";
@@ -18,6 +18,8 @@ import { PLATFORM_TENANT } from "./documents";
  * - job=regulatory: ARERA and Terna (daily);
  * - job=audit-pun: read-only audit of the approved PUN months (weekly, and on demand).
  * OFFICIAL_DATA_SERVICE_MODE=publish is required to write; anything else is a dry run that downloads, checks and reports only.
+ * Fase 1 (Tony 29/11/2026): a dry run writes nothing to the database, not even the lease or the run report: every write goes to
+ * memory (store.ts, dryRunBackend) and the complete report is returned in the response only.
  */
 export const SCHEDULE = {
   gme: { path: "/api/run?job=gme", cron: "20 5 * * *", hour: 5, minute: 20 },
@@ -38,8 +40,11 @@ export interface ServiceEnvironment extends ServiceDatabaseEnvironment {
    * comma-separated list of months (2026-05,2026-06). Anything else is refused and nothing is replaced.
    */
   readonly OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY?: string;
+  /** Set by Vercel on every deployment: production, preview or development. */
+  readonly VERCEL_ENV?: string;
 }
-export interface HandlerDependencies { readonly store?: ServiceStore; readonly fetchImpl?: typeof fetch; readonly now?: () => string; readonly sleep?: (ms: number) => Promise<void> }
+/** `backend` replaces the database in the tests; in a dry run it is wrapped like the database, so its write is never called. */
+export interface HandlerDependencies { readonly backend?: RecordBackend; readonly fetchImpl?: typeof fetch; readonly now?: () => string; readonly sleep?: (ms: number) => Promise<void> }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const safeEqual = (left: string, right: string) => { const a = createHash("sha256").update(left).digest(); const b = createHash("sha256").update(right).digest(); return timingSafeEqual(a, b); };
@@ -65,6 +70,22 @@ export function configuredTenants(env: ServiceEnvironment): readonly string[] {
   return values;
 }
 
+/** Names of variables that would give a deployment access to a database. */
+const DATABASE_VARIABLE = /^(?:SERVIZIO_DATI_DB_|SUPABASE_|NEXT_PUBLIC_SUPABASE_|POSTGRES_|PG[A-Z]|DATABASE_URL)/;
+
+/**
+ * Preview of the service (Tony 29/11/2026, proposal): a Vercel Preview deployment has no database at all, runs only dry runs and
+ * never replaces anything. A Preview that holds database credentials, publish mode or a replacement switch is refused before any
+ * download, so a wrong configuration is visible instead of silently ignored.
+ */
+export function previewConfigurationError(env: ServiceEnvironment): string | null {
+  if (env.VERCEL_ENV !== "preview") return null;
+  if (Object.entries(env as Record<string, unknown>).some(([name, value]) => DATABASE_VARIABLE.test(name) && typeof value === "string" && value.trim() !== "")) return "PREVIEW_DATABASE_CREDENTIALS_PRESENT";
+  if ((env.OFFICIAL_DATA_SERVICE_MODE ?? "").trim().toLowerCase() === "publish") return "PREVIEW_PUBLISH_FORBIDDEN";
+  if ((env.OFFICIAL_DATA_REPLACE_DERIVED_PUN ?? "").trim() || (env.OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY ?? "").trim()) return "PREVIEW_REPLACEMENT_FORBIDDEN";
+  return null;
+}
+
 export async function handle(request: Request, env: ServiceEnvironment, dependencies: HandlerDependencies = {}): Promise<Response> {
   if (request.method !== "GET") return json(405, { error: "METHOD_NOT_ALLOWED" });
   if (!authorized(request, env.CRON_SECRET)) return json(401, { error: "CRON_UNAUTHORIZED" });
@@ -74,20 +95,43 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
   const scopeParam = new URL(request.url).searchParams.get("scope");
   if (scopeParam !== null && !(job === "regulatory" && (scopeParam === "arera" || scopeParam === "terna"))) return json(400, { error: "SCOPE_UNKNOWN" });
   const scope = scopeParam as RegulatoryScope;
-  const mode: ServiceMode = env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
+  const previewError = previewConfigurationError(env);
+  if (previewError) return json(500, { error: previewError });
+  const preview = env.VERCEL_ENV === "preview";
+  const mode: ServiceMode = !preview && env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
   const now = (dependencies.now ?? (() => new Date().toISOString()))();
   // Fase B (Tony 21/11/2026): only the database role svc_dati_ufficiali, never a Supabase key.
   let store: ServiceStore;
   let database: ServiceDatabaseBackend | null = null;
+  let dryRun: { readonly diverted: readonly DivertedWrite[] } | null = null;
   try {
-    if (dependencies.store) store = dependencies.store;
-    else { database = postgresBackend(serviceDatabaseConfig(env)); store = createServiceStore(database); }
+    let real: RecordBackend;
+    // Preview: an empty archive in memory, never a database connection (the archive comparison is made elsewhere, read only).
+    if (preview) real = dependencies.backend ?? memoryBackend();
+    else if (dependencies.backend) real = dependencies.backend;
+    else { database = postgresBackend(serviceDatabaseConfig(env)); real = database; }
+    // The replacement of computed monthly values authorised on its own (Tony 24/11/2026, OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY,
+    // job gme only) is an authorised run that writes, and stays as it is; every other run that is not publish writes nothing.
+    const replacementOnly = !preview && job === "gme" && replaceMonthsOf(env).months !== null;
+    if (mode === "DRY_RUN" && !replacementOnly) {
+      // Only the read functions of the real backend reach the dry run; its write function is not passed on.
+      const overlay = dryRunBackend({ get: (collection, tenantId, recordId) => real.get(collection, tenantId, recordId), list: (collection, tenantId) => real.list(collection, tenantId) });
+      dryRun = overlay; store = createServiceStore(overlay);
+    } else store = createServiceStore(real);
   } catch (error) { return json(500, { error: error instanceof Error ? error.message : "SERVICE_CONFIGURATION_INVALID" }); }
-  try { return await runJob(job, mode, env, store, dependencies, now, scope); }
+  try {
+    const response = await runJob(job, mode, env, store, dependencies, now, scope, dryRun);
+    if (!preview) return response;
+    const body = await response.json() as Record<string, unknown>;
+    return json(response.status, { ...body, environment: "PREVIEW", database: "NONE" });
+  }
   finally { await database?.close().catch(() => undefined); }
 }
 
-async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null): Promise<Response> {
+/** What a dry run reports about persistence: nothing persisted, and the writes it would have made, kept in memory. */
+const dryRunBlock = (dryRun: { readonly diverted: readonly DivertedWrite[] } | null) => dryRun ? { dryRun: { persisted: false, divertedWrites: dryRun.diverted.map((write) => ({ ...write })) } } : {};
+
+async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null, dryRun: { readonly diverted: readonly DivertedWrite[] } | null = null): Promise<Response> {
   const runId = `svc_${job}_${randomUUID()}`;
   const nextCheckAt = nextDailyRun(now, SCHEDULE[job].hour, SCHEDULE[job].minute);
   const official = createOfficialFetch({ fetchImpl: dependencies.fetchImpl, now: () => (dependencies.now ?? (() => new Date().toISOString()))(), sleep: dependencies.sleep });
@@ -107,15 +151,17 @@ async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, 
       const audits = await runPunAudit({ store, fetcher: official.fetch, recorded: official.recorded, tenants: [PLATFORM_TENANT, ...clientTenants], months: AUDIT_MONTHS, now, mode });
       return { audits, errors: audits.flatMap((audit) => audit.errors.map((error) => `${audit.month}:${error}`)) };
     });
-    if (!lease.acquired) return json(200, { job, mode, outcome: "ALREADY_RUNNING" });
+    if (!lease.acquired) return json(200, { job, mode, outcome: "ALREADY_RUNNING", ...dryRunBlock(dryRun) });
     const value = lease.value!;
     const outcome = value.errors.length === 0 ? "OK" : "PARTIAL";
     const summary = { ...value, downloads: official.recorded.map((doc) => ({ url: doc.url, sha256: doc.sha256, size: doc.size })), downloadFailures: official.failures };
-    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt: new Date().toISOString(), identity: SERVICE_IDENTITY.principalId, outcome, nextCheckAt, summary: JSON.parse(JSON.stringify({ ...summary, downloads: summary.downloads.slice(0, 200) })), errors: value.errors.slice(0, 100) }).catch(() => undefined);
-    return json(200, { job, mode, identity: SERVICE_IDENTITY.principalId, outcome, nextCheckAt, ...summary });
+    const finishedAt = new Date().toISOString();
+    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt, identity: SERVICE_IDENTITY.principalId, outcome, nextCheckAt, summary: JSON.parse(JSON.stringify({ ...summary, downloads: summary.downloads.slice(0, 200) })), errors: value.errors.slice(0, 100) }).catch(() => undefined);
+    return json(200, { job, mode, identity: SERVICE_IDENTITY.principalId, outcome, nextCheckAt, ...summary, ...(dryRun ? { runId, startedAt: now, finishedAt } : {}), ...dryRunBlock(dryRun) });
   } catch (error) {
     const message = error instanceof Error ? error.message : "SERVICE_JOB_FAILED";
-    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt: new Date().toISOString(), identity: SERVICE_IDENTITY.principalId, outcome: "FAILED", nextCheckAt, summary: {}, errors: [message] }).catch(() => undefined);
-    return json(500, { job, mode, outcome: "FAILED", error: message });
+    const finishedAt = new Date().toISOString();
+    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt, identity: SERVICE_IDENTITY.principalId, outcome: "FAILED", nextCheckAt, summary: {}, errors: [message] }).catch(() => undefined);
+    return json(500, { job, mode, outcome: "FAILED", error: message, ...(dryRun ? { runId, startedAt: now, finishedAt, downloads: official.recorded.map((doc) => ({ url: doc.url, sha256: doc.sha256, size: doc.size })), downloadFailures: official.failures } : {}), ...dryRunBlock(dryRun) });
   }
 }

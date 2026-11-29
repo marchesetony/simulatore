@@ -2,7 +2,9 @@ import { runRegulatoryRefresh } from "../../../../app/lib/regulatory-refresh/ser
 import { createAreraRegulatorySourceReader } from "../../../../app/lib/regulatory-refresh/arera";
 import { createAreraCapacitySourceReader, runAreraCapacityRefresh } from "../../../../app/lib/regulatory-refresh/arera-capacity";
 import { createTernaCapacitySourceReader, createTernaTideSourceReader, runTernaCapacityRefresh, runTernaDispatchingRefresh } from "../../../../app/lib/regulatory-refresh/terna";
-import type { AreraFetcher } from "../../../../app/lib/foundation/arera-electricity-regulatory";
+import { withAreraCellTrace, type AreraCellTraceEntry, type AreraConfirmationTraceEntry, type AreraFetcher } from "../../../../app/lib/foundation/arera-electricity-regulatory";
+import type { RegulatoryValueRecord } from "../../../../app/lib/foundation/regulatory-types";
+import { buildAreraTraceReport, type AreraTraceReport } from "./arera-trace";
 import type { TernaFetcher } from "../../../../app/lib/foundation/terna-electricity-regulatory";
 import { createServiceStore, memoryBackend, type ServiceStore } from "../store";
 import type { FetchedDocument, OfficialFetch } from "../official-fetch";
@@ -34,7 +36,7 @@ export interface AcquiredRegulatoryValue {
 }
 const text = (value: unknown) => typeof value === "string" ? value : "";
 
-export async function runRegulatoryJob(input: { readonly store: ServiceStore; readonly fetcher: OfficialFetch; readonly recorded: readonly FetchedDocument[]; readonly tenants: readonly string[]; readonly now: string; readonly mode: ServiceMode; readonly nextCheckAt: string; readonly runId: string; readonly only?: RegulatoryScope }): Promise<{ readonly tenants: readonly RegulatoryTenantResult[]; readonly conserved: number; readonly errors: readonly string[]; readonly scope: RegulatoryScope; readonly acquired: readonly AcquiredRegulatoryValue[] }> {
+export async function runRegulatoryJob(input: { readonly store: ServiceStore; readonly fetcher: OfficialFetch; readonly recorded: readonly FetchedDocument[]; readonly tenants: readonly string[]; readonly now: string; readonly mode: ServiceMode; readonly nextCheckAt: string; readonly runId: string; readonly only?: RegulatoryScope }): Promise<{ readonly tenants: readonly RegulatoryTenantResult[]; readonly conserved: number; readonly errors: readonly string[]; readonly scope: RegulatoryScope; readonly acquired: readonly AcquiredRegulatoryValue[]; readonly areraTrace?: readonly AreraTraceReport[] }> {
   const only = input.only ?? null;
   const skipped = async () => "SKIPPED";
   const fetcher = input.fetcher as unknown as AreraFetcher & TernaFetcher;
@@ -42,6 +44,7 @@ export async function runRegulatoryJob(input: { readonly store: ServiceStore; re
   const repositories = shadowRepositories(target);
   const principal = { principalId: SERVICE_IDENTITY.principalId, role: SERVICE_IDENTITY.role };
   const results: RegulatoryTenantResult[] = [];
+  const areraTrace: AreraTraceReport[] = [];
   const areraErrors: string[] = []; const ternaErrors: string[] = [];
   for (const tenantId of input.tenants) {
     const errors: string[] = [];
@@ -51,7 +54,18 @@ export async function runRegulatoryJob(input: { readonly store: ServiceStore; re
       catch (error) { const message = `${name}:${error instanceof Error ? error.message : "FAILED"}`; errors.push(message); bucket.push(`${tenantId} ${message}`); return "FAILED"; }
     };
     const doArera = only !== "terna"; const doTerna = only !== "arera";
-    const arera = doArera ? await step("ARERA", () => runRegulatoryRefresh({ ...deps, runId: `${deps.runId}-arera`, dryRun: input.mode === "DRY_RUN", sourceReader: createAreraRegulatorySourceReader({ fetcher }) }), areraErrors) : await skipped();
+    // Tony 29/11/2026 (Soluzione 2): in test mode the same reader runs inside a cell trace, so the run reports the sheet and the
+    // cells each ARERA value came from, compared with the archive. The trace changes neither the values read nor the refresh.
+    const reader = createAreraRegulatorySourceReader({ fetcher });
+    let traced: { readonly candidates: readonly RegulatoryValueRecord[]; readonly cells: readonly AreraCellTraceEntry[]; readonly confirmations: readonly AreraConfirmationTraceEntry[]; readonly traced: boolean } | null = null;
+    const sourceReader = input.mode === "DRY_RUN" ? { ...reader, async load(args: Parameters<typeof reader.load>[0]) { traced = null; const run = await withAreraCellTrace(() => reader.load(args)); traced = { candidates: run.result, cells: run.cells, confirmations: run.confirmations, traced: run.traced }; return run.result; } } : reader;
+    const arera = doArera ? await step("ARERA", () => runRegulatoryRefresh({ ...deps, runId: `${deps.runId}-arera`, dryRun: input.mode === "DRY_RUN", sourceReader }), areraErrors) : await skipped();
+    if (doArera && input.mode === "DRY_RUN") {
+      // The real archive, read only (in test mode `repositories` is the throw-away copy).
+      const archive = await input.store.writable("regulatory-values").list(tenantId).then((rows) => rows.map((row) => ({ recordId: row.recordId, payload: row.payload as Record<string, unknown> })), () => null);
+      const run = traced as { readonly candidates: readonly RegulatoryValueRecord[]; readonly cells: readonly AreraCellTraceEntry[]; readonly confirmations: readonly AreraConfirmationTraceEntry[]; readonly traced: boolean } | null;
+      areraTrace.push(buildAreraTraceReport({ tenantId, year: new Date(input.now).getUTCFullYear(), candidates: run?.candidates ?? null, cells: run?.cells ?? [], confirmations: run?.confirmations ?? [], readerErrors: [...(run && !run.traced ? ["ARERA_TRACE_UNAVAILABLE"] : []), ...(reader.lastErrors?.() ?? [])], archive }));
+    }
     const capacity = doArera ? await step("ARERA_CAPACITY", () => runAreraCapacityRefresh({ ...deps, runId: `${deps.runId}-cmc`, capacitySourceReader: createAreraCapacitySourceReader({ fetcher }) }), areraErrors) : await skipped();
     const terna = doTerna ? await step("TERNA_CAPACITY", () => runTernaCapacityRefresh({ ...deps, runId: `${deps.runId}-terna`, sourceReader: createTernaCapacitySourceReader({ fetcher }) as never }), ternaErrors) : await skipped();
     const tide = doTerna ? await step("TERNA_TIDE", () => runTernaDispatchingRefresh({ ...deps, runId: `${deps.runId}-tide`, tideSourceReader: createTernaTideSourceReader({ fetcher }) }), ternaErrors) : await skipped();
@@ -87,5 +101,5 @@ export async function runRegulatoryJob(input: { readonly store: ServiceStore; re
       await recordCheck(input.store, { code, period, at: input.now, outcome: list.length ? "FAILED" : "ACQUIRED", detail: list.length ? `${list.length} errori: ${list.slice(0, 2).join("; ")}` : `aggiornamento completato per ${input.tenants.length} aziende`, nextCheckAt: input.nextCheckAt, alertId });
     }
   }
-  return { tenants: results, conserved, errors: [...areraErrors, ...ternaErrors], scope: only, acquired: acquired.slice(0, 300) };
+  return { tenants: results, conserved, errors: [...areraErrors, ...ternaErrors], scope: only, acquired: acquired.slice(0, 300), ...(areraTrace.length ? { areraTrace } : {}) };
 }
