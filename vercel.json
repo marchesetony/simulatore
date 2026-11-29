@@ -23,7 +23,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "servizio/dati-ufficiali": false
+      "servizio/dati-ufficiali": false,
+      "servizio/dati-ufficiali-preview": false
     }
   }
 }

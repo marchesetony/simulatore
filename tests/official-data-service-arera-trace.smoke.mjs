@@ -182,5 +182,24 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
     assert.equal(published.areraTrace, undefined);
   }
   console.log("ARERA_TRACE_SERVICE_DRY_RUN_READ_ONLY=PASS");
+
+  // 4. Preview without database (Tony 29/11/2026): the official XLSX and PDF are still read cell by cell through the handler; the
+  // empty archive only means NON_IN_ARCHIVIO (the comparison with the archive is a separate read-only step); no secret in the report.
+  {
+    const { handle } = await import("../services/dati-ufficiali/src/handler.ts");
+    const SECRET = "preview-cron-secret-0123456789abcdef";
+    const response = await handle(new Request("https://anteprima.example/api/run?job=regulatory&scope=arera", { headers: { authorization: `Bearer ${SECRET}` } }), { CRON_SECRET: SECRET, VERCEL_ENV: "preview", OFFICIAL_DATA_TENANT_IDS: "tenant_energia-priva" }, { fetchImpl: fetchFor(site()), now: () => NOW, sleep: async () => undefined });
+    const text = await response.text(); const body = JSON.parse(text);
+    assert.equal(response.status, 200, text.slice(0, 300));
+    assert.deepEqual([body.environment, body.database, body.mode, body.dryRun.persisted], ["PREVIEW", "NONE", "DRY_RUN", false]);
+    const preview = body.areraTrace.find((item) => item.tenantId === "tenant_energia-priva") ?? body.areraTrace[0];
+    const power = preview.values.find((item) => item.componentCode === "NETWORK_POWER");
+    assert.deepEqual([power.sheetName, power.cell, power.originalText, power.sha256, power.outcome], ["Tab 3", "I15", "3292.97", TIT_SHA, "NON_IN_ARCHIVIO"]);
+    assert.ok(preview.values.filter((item) => item.componentCode !== "NETWORK_POWER").every((item) => item.outcome === "NON_VERIFICATO"), "588 missing in this site: same outcome as without Preview");
+    assert.equal(preview.confirmations.find((item) => item.decision === "343/2026/R/com").outcome, "CONFIRMED", "the 343 PDF is read in Preview too");
+    assert.ok(body.downloads.some((doc) => doc.sha256 === TIT_SHA));
+    assert.ok(!text.includes(SECRET), "no secret in the report");
+    console.log("ARERA_TRACE_PREVIEW_WITHOUT_DATABASE=PASS");
+  }
 }
 console.log("official-data-service-arera-trace: OK");
