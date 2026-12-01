@@ -936,6 +936,28 @@ async function decisionConfirms(html: string, previous: string, fetcher: AreraFe
   } catch (error) { lastConfirmationCheck = `PDF_UNREADABLE:${error instanceof Error ? error.message : "ERROR"}`; note({ pdfUrl: text.url, pdfSha256: null, outcome: "PDF_UNREADABLE", mentions: {}, excerpt: "" }); return false; }
 }
 
+/** Record the Q2 and Q3 ARIM carry-forward only when the corresponding official PDF explicitly confirms table 6 of 588/2025. */
+async function traceHistoricalArimConfirmations(decisions: readonly { readonly identifier: string; readonly effectiveFrom: string }[], fetcher: AreraFetcher): Promise<void> {
+  const trace = traceStore();
+  if (!trace) return;
+  const sources = [
+    { decision: ARERA_98_IDENTIFIER, effectiveFrom: "2026-04-01", pdfUrl: "https://www.arera.it/fileadmin/allegati/docs/26/98-2026-R-com_corretta.pdf" },
+    { decision: ARERA_227_IDENTIFIER, effectiveFrom: "2026-07-01", pdfUrl: ARERA_227_PDF_URL },
+  ] as const;
+  for (const source of sources) {
+    if (!decisions.some((item) => item.identifier === source.decision && item.effectiveFrom === source.effectiveFrom)) continue;
+    try {
+      const pdf = await fetchOfficialAreraSource(source.pdfUrl, fetcher);
+      const parsed = pdfCompactText(pdf.bytes);
+      const section = /1\.3IvaloridellacomponentetariffariaARIM.{0,400}?sonoconfermati/i.exec(parsed.text)?.[0] ?? "";
+      const confirms = parsed.status === "AVAILABLE" && parsed.text.toLowerCase().includes(source.decision.toLowerCase()) && section.includes(ARERA_588_IDENTIFIER);
+      trace.confirmations.push({ decision: source.decision, effectiveFrom: source.effectiveFrom, confirms: ARERA_588_IDENTIFIER, pdfUrl: pdf.url, pdfSha256: sourceHash(pdf.bytes), outcome: confirms ? "CONFIRMED" : "NOT_CONFIRMED", mentions: { [ARERA_588_IDENTIFIER]: section.includes(ARERA_588_IDENTIFIER) }, excerpt: section.slice(0, 400) });
+    } catch {
+      trace.confirmations.push({ decision: source.decision, effectiveFrom: source.effectiveFrom, confirms: ARERA_588_IDENTIFIER, pdfUrl: source.pdfUrl, pdfSha256: null, outcome: "PDF_UNREADABLE", mentions: {}, excerpt: "" });
+    }
+  }
+}
+
 /** The decisions an ARERA tariff page lists with their start ("dal 01.10.26: delibera 343/2026/R/com"), newest first, up to `retrievedAt`. */
 export function discoverAreraSystemChargeDecisions(html: string, retrievedAt: string, baseUrl: string = ARERA_SYSTEM_CHARGES_PAGE): readonly { readonly url: string; readonly identifier: string; readonly effectiveFrom: string }[] {
   const at = Date.parse(retrievedAt);
@@ -1558,6 +1580,7 @@ export class AreraElectricityRegulatorySourceAdapter {
     const indexPayload = await fetchOfficialAreraSource(this.options.systemChargesPage ?? ARERA_227_PAGE, fetcher);
     const indexHtml = new TextDecoder().decode(indexPayload.bytes);
     const decisions = discoverAreraSystemChargeDecisions(indexHtml, input.retrievedAt, indexPayload.url);
+    await traceHistoricalArimConfirmations(decisions, fetcher);
     const readDecision = async (html: string, effectiveFrom: string | undefined, officialIdentifier: string | undefined) => {
       const attachments = discoverAreraAttachments(html);
       const structured = attachments.filter((item) => ["XLSX", "CSV", "HTML"].includes(item.extension));

@@ -18,6 +18,19 @@ const NOW = "2026-11-29T03:40:00.000Z";
 const TIT = new Uint8Array(readFileSync(new URL("./fixtures/official-monitor/575-2025-R-eel-TABELLE_TIT.xlsx", import.meta.url)));
 const TIT_SHA = "22cd84f9163bd0a788921f8a26c9fd5ddedd7a0ea77edbbf06d714d57413de5d";
 const PDF_343 = new Uint8Array(readFileSync(new URL("./fixtures/pdf/arera-343-2026-libreoffice-incremental.pdf", import.meta.url)));
+function confirmationPdf(decision) {
+  const line = `DELIBERAZIONE ${decision} 1.3 I valori della componente tariffaria ARIM in vigore a decorrere dal 1 gennaio 2026, di cui alla Tabella 6 allegata alla deliberazione 588/2025/R/com, sono confermati.`;
+  const stream = `BT /F1 10 Tf 50 750 Td (${line}) Tj ET`;
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [];
+  for (const [index, object] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; }
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return strToU8(pdf);
+}
+const PDF_98 = confirmationPdf("98/2026/R/COM");
+const PDF_227 = confirmationPdf("227/2026/R/COM");
 const esc = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** A minimal SYNTHETIC workbook: sheets by name, cells by reference; strings are shared, numbers raw. */
@@ -86,7 +99,11 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
   const archived = (record, value = record.originalValue) => ({ recordId: `rv_${record.id}`, payload: { ...record, originalValue: value } });
   const asosClass0Power = asos.result.find((record) => record.regulatoryVariant === "ASOS_CLASS_0" && record.originalUnit === "CENT_EUR/KW/YEAR");
   const archive = [archived(tit[1]), ...arim.result.map((record) => archived(record)), ...asos.result.filter((record) => record !== asosClass0Power && record.regulatoryVariant !== "ASOS_CLASS_3").map((record) => archived(record)), archived(asosClass0Power, 222.21)];
-  const confirmations = [{ decision: "343/2026/R/com", effectiveFrom: "2026-10-01", confirms: "227/2026/R/com", pdfUrl: "https://www.arera.it/fileadmin/allegati/docs/26/343-2026-R-com.pdf", pdfSha256: "a".repeat(64), outcome: "CONFIRMED", mentions: { "227/2026/R/com": true, "588/2025/R/com": true }, excerpt: "sonoconfermati" }];
+  const confirmations = [
+    { decision: "98/2026/R/com", effectiveFrom: "2026-04-01", confirms: "588/2025/R/com", pdfUrl: "https://www.arera.it/fileadmin/allegati/docs/26/98-2026-R-com_corretta.pdf", pdfSha256: "b".repeat(64), outcome: "CONFIRMED", mentions: { "588/2025/R/com": true }, excerpt: "sonoconfermati" },
+    { decision: "227/2026/R/com", effectiveFrom: "2026-07-01", confirms: "588/2025/R/com", pdfUrl: "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com.pdf", pdfSha256: "c".repeat(64), outcome: "CONFIRMED", mentions: { "588/2025/R/com": true }, excerpt: "sonoconfermati" },
+    { decision: "343/2026/R/com", effectiveFrom: "2026-10-01", confirms: "227/2026/R/com", pdfUrl: "https://www.arera.it/fileadmin/allegati/docs/26/343-2026-R-com.pdf", pdfSha256: "a".repeat(64), outcome: "CONFIRMED", mentions: { "227/2026/R/com": true, "588/2025/R/com": true }, excerpt: "sonoconfermati" },
+  ];
   const report = buildAreraTraceReport({ tenantId: "tenant_test", year: 2026, candidates: [...tit, ...asos.result, ...arim.result], cells: [...titTrace.cells, ...asos.cells, ...arim.cells], confirmations, readerErrors: [], archive });
   const value = (domain) => report.values.find((item) => item.domain === domain);
   const power = value("NETWORK_POWER|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR");
@@ -101,7 +118,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
   const quarters = (domain) => report.quarters.find((item) => item.domain === domain).coverage.map((item) => `${item.status}${item.confirmedBy ? `:${item.confirmedBy}` : ""}`);
   assert.deepEqual(quarters("NETWORK_POWER|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR"), ["PERIODO_DELIBERA", "PERIODO_DELIBERA", "PERIODO_DELIBERA", "PERIODO_DELIBERA"]);
   assert.deepEqual(quarters("ASOS|NON_DOMESTIC_BT_BTA6|EUR/KWH|ASOS_CLASS_1"), ["NON_VERIFICATO", "NON_VERIFICATO", "DECORRENZA_DELIBERA", "CONFERMATO:343/2026/R/com"], "ASOS Q1-Q2 not deduced from the 227 values");
-  assert.deepEqual(quarters("ARIM|NON_DOMESTIC_BT_BTA6|EUR/KWH"), ["DECORRENZA_DELIBERA", "VALIDITA_APERTA_NON_CONFERMATA", "VALIDITA_APERTA_NON_CONFERMATA", "CONFERMATO:343/2026/R/com"]);
+  assert.deepEqual(quarters("ARIM|NON_DOMESTIC_BT_BTA6|EUR/KWH"), ["DECORRENZA_DELIBERA", "CONFERMATO:98/2026/R/com", "CONFERMATO:227/2026/R/com", "CONFERMATO:343/2026/R/com"]);
   const proposal = (domain) => report.temporalValidityProposal.find((item) => item.domain === domain);
   assert.deepEqual(proposal("ASOS|NON_DOMESTIC_BT_BTA6|EUR/KWH|ASOS_CLASS_1"), { domain: "ASOS|NON_DOMESTIC_BT_BTA6|EUR/KWH|ASOS_CLASS_1", decorrenzaNormativa: "2026-07-01", scadenzaEffettiva: null, ultimaConfermaUfficiale: "343/2026/R/com (dal 2026-10-01)", coperturaConfermataFinoA: "2026-12-31", periodoSuccessivoNonVerificatoDal: "2027-01-01", basis: proposal("ASOS|NON_DOMESTIC_BT_BTA6|EUR/KWH|ASOS_CLASS_1").basis });
   assert.deepEqual([proposal("NETWORK_POWER|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR").scadenzaEffettiva, proposal("NETWORK_POWER|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR").coperturaConfermataFinoA], ["2027-01-01", "2026-12-31"]);
@@ -127,9 +144,11 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
     [ARERA_575_TIT_TABLES_URL]: { body: TIT, type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
     [ARERA_TRANSMISSION_PAGE]: html(`<table><tr><th>Categoria</th><th>Anno 2024</th><th>Anno 2025</th><th>Anno 2026</th></tr><tr><td>d) Altre utenze in bassa tensione</td><td>1,057</td><td>1,189</td><td>1,190</td></tr></table>`),
     [ARERA_575_PAGE]: html("<table><tr><th>Anno</th><th>s1</th><th>mis</th><th>s2</th><th>s3</th></tr><tr><td>2026</td><td>2.304,00</td><td>1.954,48</td><td>2.352,00</td><td>1,190</td></tr></table>"),
-    [ARERA_SYSTEM_CHARGES_PAGE]: html(`<ul><li>dal 01.10.26: delibera <a href="https://www.arera.it/atti-e-provvedimenti/dettaglio/26/343-26">343/2026/R/com</a></li><li>dal 01.07.26: delibera <a href="https://www.arera.it/atti-e-provvedimenti/dettaglio/26/227-26">227/2026/R/com</a></li></ul>`),
+    [ARERA_SYSTEM_CHARGES_PAGE]: html(`<ul><li>dal 01.10.26: delibera <a href="https://www.arera.it/atti-e-provvedimenti/dettaglio/26/343-26">343/2026/R/com</a></li><li>dal 01.07.26: delibera <a href="https://www.arera.it/atti-e-provvedimenti/dettaglio/26/227-26">227/2026/R/com</a></li><li>dal 01.04.26: delibera <a href="https://www.arera.it/atti-e-provvedimenti/dettaglio/26/98-26">98/2026/R/com</a></li></ul>`),
     "https://www.arera.it/atti-e-provvedimenti/dettaglio/26/343-26": html(`<a href="https://www.arera.it/fileadmin/allegati/docs/26/343-2026-R-com.pdf">Deliberazione</a>`),
     "https://www.arera.it/fileadmin/allegati/docs/26/343-2026-R-com.pdf": { body: PDF_343, type: "application/pdf" },
+    "https://www.arera.it/fileadmin/allegati/docs/26/98-2026-R-com_corretta.pdf": { body: PDF_98, type: "application/pdf" },
+    "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com.pdf": { body: PDF_227, type: "application/pdf" },
     "https://www.arera.it/atti-e-provvedimenti/dettaglio/26/227-26": html(`<a href="https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com-TABELLE.xlsx">Tabelle</a>`),
     "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com-TABELLE.xlsx": { body: ASOS, type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
     ...overrides,
@@ -152,6 +171,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
   const q4 = report.confirmations.find((item) => item.decision === "343/2026/R/com");
   assert.deepEqual([q4.effectiveFrom, q4.confirms, q4.outcome, q4.pdfUrl.endsWith("343-2026-R-com.pdf"), q4.mentions["227/2026/R/com"]], ["2026-10-01", "227/2026/R/com", "CONFIRMED", true, true]);
   assert.match(q4.pdfSha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(report.quarters.find((item) => item.domain === "NETWORK_POWER|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR").coverage.map((item) => item.status), ["PERIODO_DELIBERA", "PERIODO_DELIBERA", "PERIODO_DELIBERA", "PERIODO_DELIBERA"]);
 
   const different = (await run(site(), [{ ...powerRow, payload: { ...powerRow.payload, originalValue: 3292.96 } }])).areraTrace[0].values.find((item) => item.componentCode === "NETWORK_POWER");
   assert.equal(different.outcome, "DIFFERENZA");
@@ -197,6 +217,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
     assert.deepEqual([power.sheetName, power.cell, power.originalText, power.sha256, power.outcome], ["Tab 3", "I15", "3292.97", TIT_SHA, "NON_IN_ARCHIVIO"]);
     assert.ok(preview.values.filter((item) => item.componentCode !== "NETWORK_POWER").every((item) => item.outcome === "NON_VERIFICATO"), "588 missing in this site: same outcome as without Preview");
     assert.equal(preview.confirmations.find((item) => item.decision === "343/2026/R/com").outcome, "CONFIRMED", "the 343 PDF is read in Preview too");
+    assert.deepEqual(preview.confirmations.filter((item) => item.confirms === "588/2025/R/com").map((item) => [item.decision, item.outcome]), [["98/2026/R/com", "CONFIRMED"], ["227/2026/R/com", "CONFIRMED"]]);
     assert.ok(body.downloads.some((doc) => doc.sha256 === TIT_SHA));
     assert.ok(!text.includes(SECRET), "no secret in the report");
     console.log("ARERA_TRACE_PREVIEW_WITHOUT_DATABASE=PASS");
