@@ -13,6 +13,10 @@ import type { OfficialCheck } from "../../../lib/official-monitor/monitor";
 import { allPublications, type OfficialPublicationRecord } from "../../../lib/official-monitor/documents";
 import { officialDataTenants } from "../../../lib/automation/official-data-tenants";
 import { configuredMarketRefreshTenants } from "../../../lib/market-refresh/config";
+import { createAreraRegulatorySourceReader } from "../../../lib/regulatory-refresh/arera";
+import { runRegulatoryRefresh } from "../../../lib/regulatory-refresh/service";
+import { createTernaCapacitySourceReader, createTernaTideSourceReader, runTernaCapacityRefresh, runTernaDispatchingRefresh } from "../../../lib/regulatory-refresh/terna";
+import { CALCULATED_REGULATORY_DOMAINS, regulatoryDomainKey } from "../../../lib/regulatory-refresh/registry";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -80,8 +84,8 @@ export async function GET(request: Request): Promise<Response> {
 async function fetchOfficial(url: string): Promise<Uint8Array | null> {
   const host = new URL(url).host;
   // ARERA files, and the GME "Prezzo medio per fasce" page and PDFs (Tony 20/11/2026), only from the official hosts.
-  if (host !== "www.arera.it" && host !== "arera.it" && !(host === "gme.mercatoelettrico.org" && new URL(url).protocol === "https:")) return null;
-  const response = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: { "User-Agent": "BillRegulatoryAuditEngine/1.0 (official-source-import)" } }).catch(() => null);
+  if (new URL(url).protocol !== "https:" || !["www.arera.it", "arera.it", "gme.mercatoelettrico.org", "dati.terna.it", "www.terna.it", "terna.it"].includes(host)) return null;
+  const response = await fetch(url, { signal: AbortSignal.timeout(20_000), redirect: "error", headers: { "User-Agent": "BillRegulatoryAuditEngine/1.0 (official-source-import)" } }).catch(() => null);
   if (!response?.ok) return null;
   return new Uint8Array(await response.arrayBuffer());
 }
@@ -129,7 +133,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     const code = (detected?.code ?? requested) as OfficialDocumentCode; const period = detected?.period ?? String(form.get("period") ?? "");
     try {
-      const { record, duplicate } = await validateOfficialDocument(monitor, { code, period, originalName: file.name, bytes, uploadedBy: principal.userId, now, fetchOfficial });
+      const { record, duplicate } = await validateOfficialDocument(monitor, { code, period, originalName: file.name, bytes, uploadedBy: principal.userId, now, fetchOfficial, sourceUrl: String(form.get("sourceUrl") ?? ""), publicationDate: String(form.get("publicationDate") ?? "") });
       if (!duplicate) await audit.record({ principal, action: "official-document.validate", resourceType: "official-document", resourceId: record.documentId, outcome: record.status === "VALIDATED" ? "ALLOWED" : "FAILED", correlationId, timestamp: now, metadata: { code, period, version: record.version, sha256: record.sha256, status: record.status, provenance: record.provenance.level, provenanceComparison: record.provenance.comparison ?? "NONE", officialSha256: record.provenance.officialSha256 ?? "NONE", detected: detected ? "CONTENT" : "CHOSEN" } });
       // A rejected file is a processed validation: the answer carries every failed check, and the alert says "rifiutato".
       return Response.json({ document: documentPreview(record), duplicate, detected }, { headers });
@@ -143,7 +147,45 @@ export async function POST(request: Request): Promise<Response> {
     try {
       // GME bands: the new PUN version is written in the producer archive and for every company served by the official data.
       const market = { repository: repositories.marketArchiveRepository, tenants: ["tenant_piattaforma", ...(await officialDataTenants(() => configuredMarketRefreshTenants(), repositories.companies))] };
-      const publication = await publishOfficialDocument(monitor, { documentId: body.documentId, confirmSha256: body.confirmSha256, acknowledgeDeclaredProvenance: body.acknowledgeDeclaredProvenance === true, publishedBy: principal.userId, now, market });
+      const regulatory = async (document: OfficialDocumentRecord, original: Uint8Array) => {
+        const url = document.manualSourceUrl!;
+        const [yearText, quarterText] = document.period.split("-Q");
+        const expectedFrom = `${yearText}-${String((Number(quarterText) - 1) * 3 + 1).padStart(2, "0")}-01`;
+        let hits = 0;
+        const uploadedFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+          if (String(input) === url) { hits += 1; return new Response(Buffer.from(original), { status: 200, headers: { "content-type": document.code === "ARERA_QUARTERLY_TABLES" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/pdf" } }); }
+          return fetch(input, init);
+        };
+        const tenants = await officialDataTenants(() => configuredMarketRefreshTenants(), repositories.companies);
+        if (!tenants.length) throw new Error("OFFICIAL_PUBLISH_REGULATORY_UNAVAILABLE");
+        const results = [];
+        for (const tenantId of tenants) {
+          if (document.code === "ARERA_QUARTERLY_TABLES") {
+            const reader = createAreraRegulatorySourceReader({ fetcher: uploadedFetch });
+            const selected = (await reader.load({ tenantId, retrievedAt: now })).filter((record) => record.sourceReference === url && record.effectiveFrom === expectedFrom);
+            if (!selected.length) throw new Error("OFFICIAL_PUBLISH_UPLOADED_SOURCE_NOT_USED");
+            const preview = document.regulatoryValues ?? [];
+            const sameValues = (records: typeof selected) => records.length === preview.length && records.every((record) => preview.some((value) => value.componentCode === record.componentCode && value.customerScope === record.customerScope && value.regulatoryVariant === (record.regulatoryVariant ?? null) && value.unit === record.originalUnit && value.value === record.originalValue));
+            if (!sameValues(selected)) throw new Error("OFFICIAL_PUBLISH_CONTENT_CHANGED");
+            const domains = CALCULATED_REGULATORY_DOMAINS.filter((domain) => selected.some((record) => domain.componentCode === record.componentCode && domain.customerScope === record.customerScope && domain.normalizedUnit === record.normalizedUnit && (domain.regulatoryVariant ?? null) === (record.regulatoryVariant ?? null)));
+            if (!domains.length) throw new Error("OFFICIAL_PUBLISH_REGULATORY_UNAVAILABLE");
+            const result = await runRegulatoryRefresh({ tenantId, repositories, trigger: "MANUAL", now, sourceReader: { ...reader, load: async () => selected, lastErrors: () => [] }, domainKeys: domains.map(regulatoryDomainKey) });
+            if (!result.sourceChecks.some((check) => check.status === "PASS" && check.sourceReference === url)) throw new Error("OFFICIAL_PUBLISH_UPLOADED_SOURCE_NOT_USED");
+            results.push({ tenantId, status: result.status, created: result.createdCount, replaced: result.replacedCount });
+          } else {
+            const result = document.code === "TERNA_CAPACITY_PDF"
+              ? await runTernaCapacityRefresh({ tenantId, repositories, trigger: "MANUAL", now, sourceReader: { load: async (input) => (await createTernaCapacitySourceReader({ fetcher: uploadedFetch }).load(input)).filter((entry) => "import" in entry && entry.import.document.url === url && entry.quarter.effectiveFrom === expectedFrom) } })
+              : await runTernaDispatchingRefresh({ tenantId, repositories, trigger: "MANUAL", now, tideSourceReader: { load: async (input) => (await createTernaTideSourceReader({ fetcher: uploadedFetch }).load(input)).filter((entry) => "url" in entry && entry.url === url && entry.quarter.effectiveFrom === expectedFrom) } });
+            const imported = result.quarters.find((quarter) => quarter.status === "IMPORTED" && quarter.sourceReference === url);
+            if (!imported) throw new Error("OFFICIAL_PUBLISH_UPLOADED_SOURCE_NOT_USED");
+            if (!(document.regulatoryValues ?? []).every((value) => imported.values?.[value.componentCode] === value.value)) throw new Error("OFFICIAL_PUBLISH_CONTENT_CHANGED");
+            results.push({ tenantId, status: result.status, created: result.createdCount, replaced: result.replacedCount });
+          }
+        }
+        if (hits === 0) throw new Error("OFFICIAL_PUBLISH_UPLOADED_SOURCE_NOT_USED");
+        return results;
+      };
+      const publication = await publishOfficialDocument(monitor, { documentId: body.documentId, confirmSha256: body.confirmSha256, acknowledgeDeclaredProvenance: body.acknowledgeDeclaredProvenance === true, publishedBy: principal.userId, now, market, regulatory });
       await audit.record({ principal, action: "official-document.publish", resourceType: "official-document", resourceId: publication.documentId, outcome: "ALLOWED", correlationId, timestamp: now, metadata: { code: publication.code, period: publication.period, version: publication.version, sha256: publication.sha256, provenance: publication.provenanceLevel } });
       return Response.json({ publication }, { headers });
     } catch (error) {

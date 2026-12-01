@@ -234,7 +234,10 @@ export async function runRegulatoryRefresh(input: { readonly tenantId: string } 
     const previous = (stored?.payload as RegulatoryRefreshState | undefined) ?? initialState(input.tenantId);
     const lastSuccessfulAt = status === "SUCCESS" ? now : previous.lastSuccessfulAt;
     const isStale = stale(lastSuccessfulAt, now);
-    const state: RegulatoryRefreshState = { tenantId: input.tenantId, status: status === "SUCCESS" ? "FRESH" : isStale ? "STALE" : "FAILED_REVIEW_REQUIRED", lastAttemptAt: now, lastSuccessfulAt, nextExpectedCheckAt: addDays(now, 1), consecutiveFailures: status === "SUCCESS" ? 0 : previous.consecutiveFailures + 1, sourceStatus: Object.fromEntries(checks.map((check) => [check.domain, check.status])), errors: isStale ? ["REGULATORY_REFRESH_STALE", ...errors] : errors, lease: null };
+    const date = new Date(now);
+    const next = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 8, 3, 15));
+    if (next.getTime() <= date.getTime()) next.setUTCMonth(next.getUTCMonth() + 1);
+    const state: RegulatoryRefreshState = { tenantId: input.tenantId, status: status === "SUCCESS" ? "FRESH" : isStale ? "STALE" : "FAILED_REVIEW_REQUIRED", lastAttemptAt: now, lastSuccessfulAt, nextExpectedCheckAt: next.toISOString(), consecutiveFailures: status === "SUCCESS" ? 0 : previous.consecutiveFailures + 1, sourceStatus: Object.fromEntries(checks.map((check) => [check.domain, check.status])), errors: isStale ? ["REGULATORY_REFRESH_STALE", ...errors] : errors, lease: null };
     await stateRepository.put({ tenantId: input.tenantId, recordId: stateId(input.tenantId), payload: state, expectedVersion: stored?.version, idempotencyKey: `state:${runId}`, now });
     const run: RegulatoryRefreshRun = { runId, tenantId: input.tenantId, startedAt: now, finishedAt: new Date().toISOString(), status, trigger, sourceChecks: checks, domainsChecked: domains.map(regulatoryDomainKey), unchangedCount, createdCount, approvedCount, replacedCount, failedCount, lastSuccessfulAt, errors };
     await persistRun(input, run);

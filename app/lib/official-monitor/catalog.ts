@@ -5,14 +5,14 @@
  * ufficiale con formato verificato (refresh notturni GME, ARERA, Terna); altrove l'alert chiede il caricamento o la verifica.
  */
 export type OfficialSource = "GME" | "ARERA" | "TERNA" | "ADM";
-export type OfficialDocumentCode = "GME_PUN_MONTH" | "GME_PUN_BANDS_DOCUMENT" | "ARERA_REGULATED_REFRESH" | "ARERA_TIME_TABLES" | "ARERA_TIT_TABLE5_REACTIVE" | "TERNA_DISPATCHING_CAPACITY" | "ADM_EXCISE_RATES";
+export type OfficialDocumentCode = "GME_PUN_MONTH" | "GME_PUN_BANDS_DOCUMENT" | "ARERA_REGULATED_REFRESH" | "ARERA_QUARTERLY_TABLES" | "ARERA_TIME_TABLES" | "ARERA_TIT_TABLE5_REACTIVE" | "TERNA_DISPATCHING_CAPACITY" | "TERNA_CAPACITY_PDF" | "TERNA_TIDE_PDF" | "ADM_EXCISE_RATES";
 export type Acquisition = "AUTOMATIC" | "MANUAL_UPLOAD" | "MANUAL_VERIFICATION";
 
 export interface CatalogEntry {
   readonly code: OfficialDocumentCode;
   readonly source: OfficialSource;
   readonly document: string;
-  readonly periodKind: "MONTH" | "YEAR" | "CHECK_DATE";
+  readonly periodKind: "MONTH" | "YEAR" | "QUARTER" | "CHECK_DATE";
   /** Official page or file; `linkByPeriod` holds the exact file where it is known for that period. */
   readonly officialLink: string;
   readonly linkByPeriod?: Readonly<Record<string, string>>;
@@ -64,6 +64,13 @@ export const OFFICIAL_CATALOG: readonly CatalogEntry[] = [
     uploadPath: "Menu Stato sistema → Aggiorna dati ufficiali → fonte ARERA",
   },
   {
+    code: "ARERA_QUARTERLY_TABLES", source: "ARERA", periodKind: "QUARTER", acquisition: "MANUAL_UPLOAD",
+    document: "Tabelle degli oneri ARERA del trimestre (Excel originale)",
+    officialLink: "https://www.arera.it/area-operatori/prezzi-e-tariffe/oneri-generali-di-sistema-e-ulteriori-componenti",
+    instructions: ["Scarica le tabelle Excel della delibera trimestrale ARERA e copia il collegamento esatto al file ufficiale.", "Carica il file in Control Room, controlla i valori estratti e approva l'aggiornamento."],
+    uploadPath: `${CONTROL_ROOM_PATH} → Carica un nuovo documento → Tabelle ARERA del trimestre`,
+  },
+  {
     code: "ARERA_TIME_TABLES", source: "ARERA", periodKind: "YEAR", acquisition: "MANUAL_UPLOAD",
     document: "Tabelle TIME (misura MIS1 INS-RAV + MIS1 RES, BT altri usi)",
     officialLink: "https://www.arera.it/area-operatori/prezzi-e-tariffe/tariffa-per-il-servizio-di-misura",
@@ -95,6 +102,20 @@ export const OFFICIAL_CATALOG: readonly CatalogEntry[] = [
       "Rilancia l'aggiornamento da Stato sistema → Aggiorna dati ufficiali → fonti Terna e dispacciamento.",
     ],
     uploadPath: "Menu Stato sistema → Aggiorna dati ufficiali → fonti terna, capacity, dispatching",
+  },
+  {
+    code: "TERNA_CAPACITY_PDF", source: "TERNA", periodKind: "QUARTER", acquisition: "MANUAL_UPLOAD",
+    document: "Mercato della capacità Terna del trimestre (PDF originale)",
+    officialLink: "https://dati.terna.it/corrispettivi",
+    instructions: ["Scarica il PDF del trimestre dalla pagina Corrispettivi Terna e copia il collegamento esatto al file.", "Carica il file in Control Room, controlla i valori estratti e approva l'aggiornamento."],
+    uploadPath: `${CONTROL_ROOM_PATH} → Carica un nuovo documento → Capacità Terna del trimestre`,
+  },
+  {
+    code: "TERNA_TIDE_PDF", source: "TERNA", periodKind: "QUARTER", acquisition: "MANUAL_UPLOAD",
+    document: "Dispacciamento TIDE Terna del trimestre (PDF originale)",
+    officialLink: "https://dati.terna.it/corrispettivi",
+    instructions: ["Scarica il PDF del trimestre dalla pagina Corrispettivi Terna e copia il collegamento esatto al file.", "Carica il file in Control Room, controlla il valore estratto e approva l'aggiornamento."],
+    uploadPath: `${CONTROL_ROOM_PATH} → Carica un nuovo documento → TIDE Terna del trimestre`,
   },
   {
     code: "ADM_EXCISE_RATES", source: "ADM", periodKind: "YEAR", acquisition: "MANUAL_VERIFICATION",

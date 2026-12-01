@@ -21,6 +21,10 @@ Servizio tecnico indipendente dal Simulatore EE commerciale (decisione di Tony d
 - **Versioni.** Ogni pubblicazione è una nuova versione del mese per ogni azienda, collegata alla precedente, approvata o rifiutata, che resta invariata. Gli stessi documenti non producono una nuova versione.
 - **Mesi già approvati dalla vecchia automazione** (giugno–ottobre 2026): non vengono toccati e passano all'audit.
 
+## Caricamento manuale ARERA e Terna
+
+La Control Room del produttore può ricevere le tabelle Excel trimestrali ARERA e i PDF trimestrali Terna (capacità e TIDE). Il produttore indica il trimestre, il collegamento diretto al file ufficiale e la data di pubblicazione. Il file originale viene conservato con la sua impronta; i valori estratti sono mostrati prima della conferma. La sola validazione non rende i valori disponibili ai calcoli. La conferma esplicita pubblica la versione approvata nelle aziende servite; se il confronto del file con la fonte ufficiale non riesce, serve anche una dichiarazione esplicita sulla provenienza. Un file diverso dal download ufficiale viene bloccato. Il percorso manuale accetta soltanto documenti che contengono valori leggibili: una delibera ARERA che conferma valori precedenti senza nuove tabelle resta nel percorso di verifica automatica delle delibere.
+
 ## Sicurezza
 
 - **Identità tecnica**: `user_svc-dati-ufficiali` con ruolo `OFFICIAL_DATA_SERVICE`, accettato solo per questa identità. Nessun ADMIN fittizio e nessun login.
