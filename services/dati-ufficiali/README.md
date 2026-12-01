@@ -7,7 +7,7 @@ Servizio tecnico indipendente dal Simulatore EE commerciale (decisione di Tony d
 | Job | Orario (UTC) | Cosa fa |
 |---|---|---|
 | `gme` | ogni giorno 05:20 | Per i mesi della finestra operativa acquisisce F1, F2 e F3 dal PDF GME "Prezzo medio per fasce" e il PUN Index GME mensile dalla Newsletter GME che riporta il mese (Tabella 1, riga "Baseload"). Sono due serie distinte, da due documenti conservati. |
-| `regulatory` | ogni giorno 03:40 | Aggiorna ARERA (TIT, ASOS, ARIM, UC, CDISPD, capacità TIV) e Terna (TIDE, capacità) con i lettori già verificati, e conserva ogni file scaricato. |
+| `regulatory` | l'8 di ogni mese 03:40 | Controlla ARERA (TIT, ASOS, ARIM, UC, CDISPD, capacità TIV) e Terna (TIDE, capacità) con i lettori già verificati, e conserva ogni nuovo file scaricato. |
 | `audit-pun` | lunedì 06:00 | Audit di giugno–ottobre 2026: confronta i valori approvati con le pubblicazioni GME e registra le divergenze senza correggerle. Se trova una divergenza prepara la versione verificata nell'audit. |
 
 ## Regole

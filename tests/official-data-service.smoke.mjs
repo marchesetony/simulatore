@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServiceStore, memoryBackend, WRITABLE_COLLECTIONS } from "../services/dati-ufficiali/src/store.ts";
 import { handle, SCHEDULE, AUDIT_MONTHS } from "../services/dati-ufficiali/src/handler.ts";
+import { nextMonthlyRun } from "../services/dati-ufficiali/src/status.ts";
 import { readNewsletterPdf, newsletterCandidates, readNewsletterChartText } from "../services/dati-ufficiali/src/gme/newsletter.ts";
 import { assertOfficialUrl, createOfficialFetch } from "../services/dati-ufficiali/src/official-fetch.ts";
 import { conservedBytes } from "../services/dati-ufficiali/src/documents.ts";
@@ -19,6 +20,9 @@ import { syntheticGmeNewsletterPdf } from "./fixtures/official-data-service/synt
  * archive; no network, no Supabase.
  */
 const NOW = "2026-11-21T05:20:00.000Z";
+assert.equal(SCHEDULE.regulatory.cron, "40 3 8 * *");
+assert.equal(nextMonthlyRun("2026-12-01T14:00:00.000Z", 8, 3, 40), "2026-12-08T03:40:00.000Z");
+assert.equal(nextMonthlyRun("2026-12-08T03:40:00.000Z", 8, 3, 40), "2027-01-08T03:40:00.000Z");
 const SECRET = "test-cron-secret-0123456789";
 const ENV = { CRON_SECRET: SECRET, OFFICIAL_DATA_SERVICE_MODE: "publish", OFFICIAL_DATA_TENANT_IDS: "tenant_energia-priva" };
 const ZIP_SHA = "55a8e0fc7efe71ab4830a42991802415e0b03bc11fa434e444a59a9385a686a0";

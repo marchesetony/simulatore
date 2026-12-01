@@ -66,8 +66,9 @@ assert.equal(isPlatformOwner({ tenantId: "tenant_piattaforma", role: "ANALYST" }
   assert.deepEqual(codes("2026-11-14T06:00:00Z"), ["GME_PUN_MONTH:2026-10"]);
   assert.deepEqual(codes("2026-11-15T06:00:00Z"), []);
   assert.deepEqual(codes("2026-11-04T06:00:00Z"), []);
-  assert.deepEqual(codes("2026-11-16T06:00:00Z"), ["ARERA_REGULATED_REFRESH:2026-11-16", "TERNA_DISPATCHING_CAPACITY:2026-11-16", "ARERA_TIME_TABLES:2026", "ARERA_TIT_TABLE5_REACTIVE:2026", "ADM_EXCISE_RATES:2026"]);
-  assert.deepEqual(codes("2026-11-30T23:30:00Z").slice(0, 1), ["ARERA_REGULATED_REFRESH:2026-12-01"], "giorno di calendario italiano");
+  assert.deepEqual(codes("2026-11-08T06:00:00Z"), ["GME_PUN_MONTH:2026-10", "ARERA_REGULATED_REFRESH:2026-11-08", "TERNA_DISPATCHING_CAPACITY:2026-11-08"]);
+  assert.deepEqual(codes("2026-11-16T06:00:00Z"), ["ARERA_TIME_TABLES:2026", "ARERA_TIT_TABLE5_REACTIVE:2026", "ADM_EXCISE_RATES:2026"]);
+  assert.deepEqual(codes("2026-12-07T23:30:00Z").slice(-2), ["ARERA_REGULATED_REFRESH:2026-12-08", "TERNA_DISPATCHING_CAPACITY:2026-12-08"], "giorno di calendario italiano");
   assert.deepEqual(codes("2027-01-07T06:00:00Z"), ["GME_PUN_MONTH:2026-12"]);
   assert.ok(codes("2026-12-16T06:00:00Z").includes("ARERA_TIT_TABLE5_REACTIVE:2027"), "scadenza: tabelle dell'anno dopo");
   assert.ok(OFFICIAL_CATALOG.every((entry) => entry.officialLink.startsWith("https://") && entry.instructions.length > 0 && entry.uploadPath.length > 0));
@@ -98,10 +99,12 @@ assert.equal(isPlatformOwner({ tenantId: "tenant_piattaforma", role: "ANALYST" }
   assert.equal((await listAlerts(r))[0].status, "RESOLVED");
   assert.equal((await listChecks(r)).length, 3, "ogni controllo registrato");
 
-  // Day 16: manual documents open their alerts; automatic ones without a wired probe say so (no simulated success).
+  // Day 8: the two regulatory sources are checked together; no simulated success when a probe is missing.
+  const day8 = await runOfficialMonitor({ repositories: r, probes, now: "2026-11-08T06:00:00Z", only: dueChecks("2026-11-08T06:00:00Z").filter((item) => item.code === "ARERA_REGULATED_REFRESH" || item.code === "TERNA_DISPATCHING_CAPACITY") });
+  assert.deepEqual(day8.map((check) => [check.code, check.outcome]), [["ARERA_REGULATED_REFRESH", "FAILED"], ["TERNA_DISPATCHING_CAPACITY", "FAILED"]]);
+  // Day 16: manual documents open their alerts.
   const day16 = await runOfficialMonitor({ repositories: r, probes, now: "2026-11-16T06:00:00Z" });
-  assert.deepEqual(day16.map((check) => [check.code, check.outcome]), [["ARERA_REGULATED_REFRESH", "FAILED"], ["TERNA_DISPATCHING_CAPACITY", "FAILED"], ["ARERA_TIME_TABLES", "MANUAL_REQUIRED"], ["ARERA_TIT_TABLE5_REACTIVE", "MANUAL_REQUIRED"], ["ADM_EXCISE_RATES", "MANUAL_REQUIRED"]]);
-  assert.match(day16[0].detail, /non collegata/);
+  assert.deepEqual(day16.map((check) => [check.code, check.outcome]), [["ARERA_TIME_TABLES", "MANUAL_REQUIRED"], ["ARERA_TIT_TABLE5_REACTIVE", "MANUAL_REQUIRED"], ["ADM_EXCISE_RATES", "MANUAL_REQUIRED"]]);
   const tab5 = (await listAlerts(r)).find((item) => item.code === "ARERA_TIT_TABLE5_REACTIVE");
   assert.equal(tab5.officialLink, "https://www.arera.it/fileadmin/allegati/docs/25/575-2025-R-eel-TABELLE_TIT.xlsx");
   assert.match(tab5.uploadPath, /Control Room Produttore → Archivi ufficiali → archivio ARERA/);

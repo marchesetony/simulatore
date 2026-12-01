@@ -7,7 +7,7 @@ import { createOfficialFetch } from "./official-fetch";
 import { gmeSourcePages, runGmeJob } from "./gme/job";
 import { runPunAudit } from "./gme/audit";
 import { runRegulatoryJob, type RegulatoryScope } from "./regulatory/job";
-import { nextDailyRun, recordRun, withJobLease, type ServiceMode } from "./status";
+import { nextDailyRun, nextMonthlyRun, recordRun, withJobLease, type ServiceMode } from "./status";
 import { SERVICE_IDENTITY } from "./identity";
 import { PLATFORM_TENANT } from "./documents";
 
@@ -23,7 +23,7 @@ import { PLATFORM_TENANT } from "./documents";
  */
 export const SCHEDULE = {
   gme: { path: "/api/run?job=gme", cron: "20 5 * * *", hour: 5, minute: 20 },
-  regulatory: { path: "/api/run?job=regulatory", cron: "40 3 * * *", hour: 3, minute: 40 },
+  regulatory: { path: "/api/run?job=regulatory", cron: "40 3 8 * *", hour: 3, minute: 40 },
   "audit-pun": { path: "/api/run?job=audit-pun", cron: "0 6 * * 1", hour: 6, minute: 0 },
 } as const;
 export type JobName = keyof typeof SCHEDULE;
@@ -133,7 +133,7 @@ const dryRunBlock = (dryRun: { readonly diverted: readonly DivertedWrite[] } | n
 
 async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null, dryRun: { readonly diverted: readonly DivertedWrite[] } | null = null): Promise<Response> {
   const runId = `svc_${job}_${randomUUID()}`;
-  const nextCheckAt = nextDailyRun(now, SCHEDULE[job].hour, SCHEDULE[job].minute);
+  const nextCheckAt = job === "regulatory" ? nextMonthlyRun(now, 8, SCHEDULE[job].hour, SCHEDULE[job].minute) : nextDailyRun(now, SCHEDULE[job].hour, SCHEDULE[job].minute);
   const official = createOfficialFetch({ fetchImpl: dependencies.fetchImpl, now: () => (dependencies.now ?? (() => new Date().toISOString()))(), sleep: dependencies.sleep });
   try {
     const companies = { list: (tenantId: string) => store.readOnly<Company>("companies").list(tenantId) } as never;

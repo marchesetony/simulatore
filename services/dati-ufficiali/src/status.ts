@@ -59,6 +59,15 @@ export function nextDailyRun(now: string, hourUtc: number, minuteUtc: number): s
   return next.toISOString();
 }
 
+/** Next monthly run on `day` at hh:mm UTC after `now`. */
+export function nextMonthlyRun(now: string, day: number, hourUtc: number, minuteUtc: number): string {
+  const date = new Date(now);
+  if (!Number.isFinite(date.getTime()) || day < 1 || day > 28) throw new Error("SERVICE_MONTHLY_SCHEDULE_INVALID");
+  const next = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), day, hourUtc, minuteUtc));
+  if (next.getTime() <= date.getTime()) next.setUTCMonth(next.getUTCMonth() + 1);
+  return next.toISOString();
+}
+
 /** A lease per job so two runs never overlap (the cron and a manual call, or a slow run and the next one). */
 export async function withJobLease<T>(store: ServiceStore, job: string, runId: string, now: string, run: () => Promise<T>): Promise<{ readonly acquired: boolean; readonly value?: T }> {
   const locks = store.writable<{ owner: string; expiresAt: string }>("official-service-locks");

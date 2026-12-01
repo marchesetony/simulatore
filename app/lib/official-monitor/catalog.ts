@@ -124,7 +124,7 @@ const pad = (value: number) => String(value).padStart(2, "0");
 /**
  * Checks due on a day (Europe/Rome calendar day of `now`):
  * - GME from the 5th to the 14th: the previous month's PUN, every day until it is in the archive;
- * - ARERA, Terna, ADM on the 1st and the 16th;
+ * - ARERA and Terna on the 8th of each month; other manual checks on the 1st and the 16th;
  * - deadlines: from 15 December the yearly ARERA tables of the next year (they apply from 1 January).
  */
 export function dueChecks(now: string): readonly DueCheck[] {
@@ -138,10 +138,12 @@ export function dueChecks(now: string): readonly DueCheck[] {
     const previous = month === 1 ? `${year - 1}-12` : `${year}-${pad(month - 1)}`;
     out.push({ code: "GME_PUN_MONTH", period: previous, why: `controllo giornaliero dal 5 al 14: PUN di ${previous}` });
   }
-  if (day === 1 || day === 16) {
+  if (day === 8) {
     const today = `${year}-${pad(month)}-${pad(day)}`;
-    out.push({ code: "ARERA_REGULATED_REFRESH", period: today, why: `controllo programmato del ${day}` });
-    out.push({ code: "TERNA_DISPATCHING_CAPACITY", period: today, why: `controllo programmato del ${day}` });
+    out.push({ code: "ARERA_REGULATED_REFRESH", period: today, why: "controllo mensile programmato dell'8" });
+    out.push({ code: "TERNA_DISPATCHING_CAPACITY", period: today, why: "controllo mensile programmato dell'8" });
+  }
+  if (day === 1 || day === 16) {
     out.push({ code: "ARERA_TIME_TABLES", period: String(year), why: `controllo programmato del ${day}` });
     out.push({ code: "ARERA_TIT_TABLE5_REACTIVE", period: String(year), why: `controllo programmato del ${day}` });
     out.push({ code: "ADM_EXCISE_RATES", period: String(year), why: `controllo programmato del ${day}` });
