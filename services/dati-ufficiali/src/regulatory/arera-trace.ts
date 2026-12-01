@@ -4,9 +4,9 @@ import type { AreraCellTraceEntry, AreraConfirmationTraceEntry, AreraTraceCell }
 /**
  * Tony 29/11/2026 (Soluzione 2): in test mode the ARERA half of the job reports, for each BTA6 value it read, the decision, the
  * file and its SHA-256, the sheet and the cells the parser actually used, the value as written in the cell and as normalized,
- * the validity period, and the value of the archive it would be compared with. The report reads the archive and writes nothing:
- * it is returned in the run summary. A value whose cell was not traced, or whose source was not read, is NON_VERIFICATO; nothing
- * is filled in or deduced. The temporal-validity section is a proposal only: nothing in the engine reads it.
+ * the validity period, and any optional archive comparison. Source verification does not require an archive. The report writes
+ * nothing and is returned in the run summary. A value whose cell was not traced, or whose source was not read, is NON_VERIFICATO;
+ * nothing is filled in or deduced. The temporal-validity section is a proposal only: nothing in the engine reads it.
  */
 
 /** The BTA6 values Tony asked to check cell by cell (29/11): network power quota, ARIM, ASOS class 0 and classes 1-3. */
@@ -17,7 +17,7 @@ export const ARERA_TRACE_REQUIRED_DOMAINS: readonly { readonly componentCode: st
 ];
 const SCOPE = "NON_DOMESTIC_BT_BTA6";
 
-export type AreraTraceOutcome = "CONFORME" | "DIFFERENZA" | "NON_VERIFICATO" | "NON_IN_ARCHIVIO";
+export type AreraTraceOutcome = "FONTE_VERIFICATA" | "CONFORME" | "DIFFERENZA" | "NON_VERIFICATO";
 export interface AreraArchivedValue { readonly recordId: string; readonly value: number; readonly unit: string; readonly effectiveFrom: string; readonly effectiveTo: string | null; readonly sha256: string | null; readonly source: string | null }
 export interface AreraTraceValue {
   readonly domain: string;
@@ -73,6 +73,7 @@ export interface AreraTraceReport {
   readonly temporalValidityProposal: readonly AreraTemporalValidityProposal[];
   readonly readerErrors: readonly string[];
   readonly archiveReadable: boolean;
+  readonly archiveComparison: "NON_PREVISTO" | "NON_DISPONIBILE" | "DISPONIBILE";
 }
 
 const domainKey = (componentCode: string, normalizedUnit: string, regulatoryVariant?: string | null) => regulatoryVariant ? `${componentCode}|${SCOPE}|${normalizedUnit}|${regulatoryVariant}` : `${componentCode}|${SCOPE}|${normalizedUnit}`;
@@ -100,6 +101,8 @@ export function buildAreraTraceReport(input: {
   readonly cells: readonly AreraCellTraceEntry[];
   readonly confirmations: readonly AreraConfirmationTraceEntry[];
   readonly readerErrors: readonly string[];
+  /** False in Preview: the source is checked without looking for an archive. */
+  readonly compareArchive?: boolean;
   /** Payloads of the real archive (collection regulatory-values), read only; null when the archive could not be read. */
   readonly archive: readonly { readonly recordId: string; readonly payload: Record<string, unknown> }[] | null;
 }): AreraTraceReport {
@@ -122,10 +125,10 @@ export function buildAreraTraceReport(input: {
       if (entry && (cellValue === null || !sameNumber(cellValue, record.originalValue))) reasons.push("CELLA_DIVERSA_DAL_VALORE_LETTO");
       const base = { ...empty, delibera: delibera(record.officialIdentifier, record.sourceReference), officialIdentifier: record.officialIdentifier, url: record.sourceReference, fileName: fileName(record.sourceReference), sha256: record.sourceSha256, sheetName: entry?.sheetName ?? null, sheetPath: entry?.sheetPath ?? null, cell: entry?.cell ?? null, context: entry?.context ?? [], originalText: entry?.rawValue ?? null, originalValue: record.originalValue, normalizedValue: record.normalizedValue, effectiveFrom: record.effectiveFrom, effectiveTo: record.effectiveTo };
       if (reasons.length) { values.push({ ...base, outcome: "NON_VERIFICATO", reasons }); continue; }
-      if (input.archive === null) { values.push({ ...base, outcome: "NON_VERIFICATO", reasons: ["ARCHIVIO_NON_LEGGIBILE"] }); continue; }
+      if (input.compareArchive === false || input.archive === null) { values.push({ ...base, outcome: "FONTE_VERIFICATA", reasons: [] }); continue; }
       const archived = input.archive.filter(({ payload }) => payload.componentCode === record.componentCode && payload.customerScope === SCOPE && payload.originalUnit === record.originalUnit && (text(payload.regulatoryVariant) ?? null) === (record.regulatoryVariant ?? null) && payload.effectiveFrom === record.effectiveFrom && typeof payload.originalValue === "number")
         .map(({ recordId, payload }): AreraArchivedValue => ({ recordId, value: payload.originalValue as number, unit: String(payload.originalUnit), effectiveFrom: String(payload.effectiveFrom), effectiveTo: text(payload.effectiveTo), sha256: text(payload.sourceSha256), source: text(payload.sourceReference) }));
-      if (archived.length === 0) { values.push({ ...base, outcome: "NON_IN_ARCHIVIO", reasons: ["NESSUN_VALORE_ARCHIVIATO_CON_STESSA_DECORRENZA"] }); continue; }
+      if (archived.length === 0) { values.push({ ...base, outcome: "FONTE_VERIFICATA", reasons: [] }); continue; }
       if (new Set(archived.map((item) => item.value)).size > 1) { values.push({ ...base, archived: archived[0], outcome: "NON_VERIFICATO", reasons: [`ARCHIVIO_AMBIGUO:${archived.map((item) => item.value).join(",")}`] }); continue; }
       const stored = archived[0];
       const difference = sameNumber(record.originalValue, stored.value) ? 0 : record.originalValue - stored.value;
@@ -163,5 +166,5 @@ export function buildAreraTraceReport(input: {
     const until = quarterEnd(lastStart);
     return { domain, decorrenzaNormativa: value.effectiveFrom, scadenzaEffettiva: null, ultimaConfermaUfficiale: confirmation ? `${confirmation.decision} (dal ${confirmation.effectiveFrom})` : `${value.delibera} (dal ${value.effectiveFrom})`, coperturaConfermataFinoA: until, periodoSuccessivoNonVerificatoDal: dayAfter(until), basis: "proposta: validità aperta nella fonte, nessuna scadenza normativa; copertura fino alla fine del trimestre dell'ultima conferma letta (aggiornamento trimestrale degli oneri), non una scadenza" };
   });
-  return { tenantId: input.tenantId, mode: "DRY_RUN", readOnly: true, values, confirmations: input.confirmations, quarters, temporalValidityProposal, readerErrors: input.readerErrors, archiveReadable: input.archive !== null };
+  return { tenantId: input.tenantId, mode: "DRY_RUN", readOnly: true, values, confirmations: input.confirmations, quarters, temporalValidityProposal, readerErrors: input.readerErrors, archiveReadable: input.compareArchive !== false && input.archive !== null, archiveComparison: input.compareArchive === false ? "NON_PREVISTO" : input.archive === null ? "NON_DISPONIBILE" : "DISPONIBILE" };
 }

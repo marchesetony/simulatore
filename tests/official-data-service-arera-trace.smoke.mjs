@@ -31,6 +31,7 @@ function confirmationPdf(decision) {
 }
 const PDF_98 = confirmationPdf("98/2026/R/COM");
 const PDF_227 = confirmationPdf("227/2026/R/COM");
+const PDF_588 = confirmationPdf("588/2025/R/COM");
 const esc = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** A minimal SYNTHETIC workbook: sheets by name, cells by reference; strings are shared, numbers raw. */
@@ -88,7 +89,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
   console.log("ARERA_TRACE_CELLS_AND_UNCHANGED_PARSERS=PASS");
 }
 
-// 2. The report: same value -> CONFORME, other value -> DIFFERENZA, no archived value -> NON_IN_ARCHIVIO, value not read or
+// 2. The report: same archived value -> CONFORME, other value -> DIFFERENZA, no archive -> FONTE_VERIFICATA, value not read or
 // cell not traced -> NON_VERIFICATO; Q1-Q4 coverage and the temporal-validity proposal from the confirmations read.
 {
   const tit = parseArera575Bta6DistributionXlsx({ body: TIT, retrievedAt: NOW, requiredYear: 2026, sourceReference: ARERA_575_TIT_TABLES_URL, officialIdentifier: "ARERA_TIT_ATTACHMENT:575-2025-R-eel-TABELLE_TIT.xlsx" });
@@ -113,7 +114,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
   const class0 = value("ASOS|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR|ASOS_CLASS_0");
   assert.equal(class0.outcome, "DIFFERENZA");
   assert.ok(Math.abs(class0.difference - 0.01) < 1e-9 && class0.reasons.includes("VALORE_DIVERSO"));
-  assert.equal(value("ASOS|NON_DOMESTIC_BT_BTA6|EUR/KWH|ASOS_CLASS_3").outcome, "NON_IN_ARCHIVIO");
+  assert.equal(value("ASOS|NON_DOMESTIC_BT_BTA6|EUR/KWH|ASOS_CLASS_3").outcome, "FONTE_VERIFICATA");
   assert.equal(report.values.length, 16);
   const quarters = (domain) => report.quarters.find((item) => item.domain === domain).coverage.map((item) => `${item.status}${item.confirmedBy ? `:${item.confirmedBy}` : ""}`);
   assert.deepEqual(quarters("NETWORK_POWER|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR"), ["PERIODO_DELIBERA", "PERIODO_DELIBERA", "PERIODO_DELIBERA", "PERIODO_DELIBERA"]);
@@ -131,7 +132,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
   assert.ok(unread.values.every((item) => item.outcome === "NON_VERIFICATO" && item.reasons[0] === "FONTI_ARERA_NON_LETTE" && item.cell === null && item.originalValue === null));
   assert.ok(unread.quarters.every((item) => item.coverage.every((quarter) => quarter.status === "NON_VERIFICATO")));
   const noArchive = buildAreraTraceReport({ tenantId: "tenant_test", year: 2026, candidates: tit, cells: titTrace.cells, confirmations: [], readerErrors: [], archive: null });
-  assert.deepEqual(noArchive.values.find((item) => item.componentCode === "NETWORK_POWER").reasons, ["ARCHIVIO_NON_LEGGIBILE"]);
+  assert.deepEqual([noArchive.values.find((item) => item.componentCode === "NETWORK_POWER").outcome, noArchive.archiveComparison], ["FONTE_VERIFICATA", "NON_DISPONIBILE"]);
   console.log("ARERA_TRACE_REPORT_OUTCOMES=PASS");
 }
 
@@ -149,6 +150,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
     "https://www.arera.it/fileadmin/allegati/docs/26/343-2026-R-com.pdf": { body: PDF_343, type: "application/pdf" },
     "https://www.arera.it/fileadmin/allegati/docs/26/98-2026-R-com_corretta.pdf": { body: PDF_98, type: "application/pdf" },
     "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com.pdf": { body: PDF_227, type: "application/pdf" },
+    "https://www.arera.it/fileadmin/allegati/docs/25/588-2025-R-com.pdf": { body: PDF_588, type: "application/pdf" },
     "https://www.arera.it/atti-e-provvedimenti/dettaglio/26/227-26": html(`<a href="https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com-TABELLE.xlsx">Tabelle</a>`),
     "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com-TABELLE.xlsx": { body: ASOS, type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
     ...overrides,
@@ -204,7 +206,7 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
   console.log("ARERA_TRACE_SERVICE_DRY_RUN_READ_ONLY=PASS");
 
   // 4. Preview without database (Tony 29/11/2026): the official XLSX and PDF are still read cell by cell through the handler; the
-  // empty archive only means NON_IN_ARCHIVIO (the comparison with the archive is a separate read-only step); no secret in the report.
+  // Preview has no archive: source verification stays meaningful and no archive is sought; no secret in the report.
   {
     const { handle } = await import("../services/dati-ufficiali/src/handler.ts");
     const SECRET = "preview-cron-secret-0123456789abcdef";
@@ -214,11 +216,15 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
     assert.deepEqual([body.environment, body.database, body.mode, body.dryRun.persisted], ["PREVIEW", "NONE", "DRY_RUN", false]);
     const preview = body.areraTrace.find((item) => item.tenantId === "tenant_energia-priva") ?? body.areraTrace[0];
     const power = preview.values.find((item) => item.componentCode === "NETWORK_POWER");
-    assert.deepEqual([power.sheetName, power.cell, power.originalText, power.sha256, power.outcome], ["Tab 3", "I15", "3292.97", TIT_SHA, "NON_IN_ARCHIVIO"]);
+    assert.deepEqual([power.sheetName, power.cell, power.originalText, power.sha256, power.outcome], ["Tab 3", "I15", "3292.97", TIT_SHA, "FONTE_VERIFICATA"]);
+    assert.deepEqual([preview.archiveReadable, preview.archiveComparison], [false, "NON_PREVISTO"]);
     assert.ok(preview.values.filter((item) => item.componentCode !== "NETWORK_POWER").every((item) => item.outcome === "NON_VERIFICATO"), "588 missing in this site: same outcome as without Preview");
     assert.equal(preview.confirmations.find((item) => item.decision === "343/2026/R/com").outcome, "CONFIRMED", "the 343 PDF is read in Preview too");
     assert.deepEqual(preview.confirmations.filter((item) => item.confirms === "588/2025/R/com").map((item) => [item.decision, item.outcome]), [["98/2026/R/com", "CONFIRMED"], ["227/2026/R/com", "CONFIRMED"]]);
     assert.ok(body.downloads.some((doc) => doc.sha256 === TIT_SHA));
+    for (const pdf of ["588-2025-R-com.pdf", "98-2026-R-com_corretta.pdf", "227-2026-R-com.pdf", "343-2026-R-com.pdf"]) {
+      assert.ok(body.downloads.some((doc) => doc.url.endsWith(pdf)), `${pdf} downloaded in Preview`);
+    }
     assert.ok(!text.includes(SECRET), "no secret in the report");
     console.log("ARERA_TRACE_PREVIEW_WITHOUT_DATABASE=PASS");
   }

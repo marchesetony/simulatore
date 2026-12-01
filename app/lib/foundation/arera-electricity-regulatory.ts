@@ -940,6 +940,8 @@ async function decisionConfirms(html: string, previous: string, fetcher: AreraFe
 async function traceHistoricalArimConfirmations(decisions: readonly { readonly identifier: string; readonly effectiveFrom: string }[], fetcher: AreraFetcher): Promise<void> {
   const trace = traceStore();
   if (!trace) return;
+  // The Q1 tariff table comes from 588/2025; keep its resolution PDF in the dry-run downloads too.
+  try { await fetchOfficialAreraSource(ARERA_588_PDF_URL, fetcher); } catch { /* The workbook and the remaining quarter checks still run. */ }
   const sources = [
     { decision: ARERA_98_IDENTIFIER, effectiveFrom: "2026-04-01", pdfUrl: "https://www.arera.it/fileadmin/allegati/docs/26/98-2026-R-com_corretta.pdf" },
     { decision: ARERA_227_IDENTIFIER, effectiveFrom: "2026-07-01", pdfUrl: ARERA_227_PDF_URL },

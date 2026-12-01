@@ -106,7 +106,7 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
   let dryRun: { readonly diverted: readonly DivertedWrite[] } | null = null;
   try {
     let real: RecordBackend;
-    // Preview: an empty archive in memory, never a database connection (the archive comparison is made elsewhere, read only).
+    // Preview: no database or archive comparison; ARERA sources are verified directly from official documents.
     if (preview) real = dependencies.backend ?? memoryBackend();
     else if (dependencies.backend) real = dependencies.backend;
     else { database = postgresBackend(serviceDatabaseConfig(env)); real = database; }
@@ -145,7 +145,7 @@ async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, 
         return { months, sources, replacement: mode === "PUBLISH" && env.OFFICIAL_DATA_REPLACE_DERIVED_PUN === "enabled" ? "ENABLED" : replaceMonthsOf(env).label, errors: [...(replaceMonthsOf(env).label === "INVALID_CONFIGURATION" ? ["REPLACEMENT_CONFIGURATION_INVALID"] : []), ...months.flatMap((month) => [...month.errors, ...(month.punop?.errors ?? [])].filter((error) => !/NOT_PUBLISHED_YET/.test(error)).map((error) => `${month.month}:${error}`)), ...sources.filter((page) => !page.reachable).map((page) => `GME_SOURCE_PAGE_UNREACHABLE:${page.id}`)] };
       }
       if (job === "regulatory") {
-        const result = await runRegulatoryJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: clientTenants, now, mode, nextCheckAt, runId, only: scope });
+        const result = await runRegulatoryJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: clientTenants, now, mode, nextCheckAt, runId, only: scope, compareArchive: env.VERCEL_ENV !== "preview" });
         return { ...result, errors: result.errors };
       }
       const audits = await runPunAudit({ store, fetcher: official.fetch, recorded: official.recorded, tenants: [PLATFORM_TENANT, ...clientTenants], months: AUDIT_MONTHS, now, mode });
