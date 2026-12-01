@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { memoryRepository } from "./fixtures/official-monitor/synthetic-tit-xlsx.mjs";
 import { readRegulatoryUpload } from "../app/lib/official-monitor/regulatory-upload.ts";
+import { applyApprovedRegulatoryUpload } from "../app/lib/official-monitor/regulatory-publish.ts";
 import { validateOfficialDocument, publishOfficialDocument, publishedDocuments } from "../app/lib/official-monitor/documents.ts";
 
 const bytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj << /Length 200 >>\nstream\n(Corrispettivo mercato capacita 4Q2026 ) Tj\n(ore diverse dalle ore di picco del sistema elettrico 4,021 EUR/MWh) Tj\nendstream\nendobj\n%%EOF");
@@ -17,6 +18,20 @@ const { record } = await validateOfficialDocument(repositories, input);
 assert.equal(record.status, "VALIDATED");
 assert.equal(record.provenance.level, "MATCHES_OFFICIAL_DOWNLOAD");
 assert.equal((await publishedDocuments(repositories, "TERNA_CAPACITY_PDF")).length, 0);
+const regulatoryRepositories = { regulatoryValues: memoryRepository(), approvalDomains: memoryRepository(), auditEvents: memoryRepository(), regulatoryRefreshState: memoryRepository(), regulatoryRefreshRuns: memoryRepository() };
+const appliedFromOriginal = await applyApprovedRegulatoryUpload({ document: record, original: bytes, tenants: ["tenant_a"], repositories: regulatoryRepositories, now });
+assert.deepEqual(appliedFromOriginal.map((item) => [item.tenantId, item.status, item.created]), [["tenant_a", "SUCCESS", 2]]);
+const stored = (await regulatoryRepositories.regulatoryValues.list("tenant_a")).map((item) => item.payload);
+assert.equal(stored.length, 2, "un valore per ciascun ambito Terna");
+assert.ok(stored.every((item) => item.sourceReference === sourceUrl && item.sourceSha256 === record.sha256 && item.originalValue === 4.021));
+assert.ok((await regulatoryRepositories.approvalDomains.list("tenant_a")).length > 0);
+const tideBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj << /Length 200 >>\nstream\n(Corrispettivi TIDE 4Q2026 ) Tj\n(uplift 0,0123456 unità essenziali 0,0456789 centesimi euro/kWh) Tj\nendstream\nendobj\n%%EOF");
+const tideUrl = "https://dati.terna.it/docs/tide-4q2026.pdf";
+const { record: tide } = await validateOfficialDocument(repositories, { code: "TERNA_TIDE_PDF", bytes: tideBytes, period: "2026-Q4", sourceUrl: tideUrl, publicationDate: "2026-09-22", now, originalName: "tide-4q2026.pdf", uploadedBy: "producer", fetchOfficial: async () => tideBytes });
+assert.equal(tide.status, "VALIDATED");
+const tideResult = await applyApprovedRegulatoryUpload({ document: tide, original: tideBytes, tenants: ["tenant_a"], repositories: regulatoryRepositories, now });
+assert.equal(tideResult[0].status, "SUCCESS");
+assert.ok((await regulatoryRepositories.regulatoryValues.list("tenant_a")).some((item) => item.payload.sourceReference === tideUrl && item.payload.regulatoryVariant === "TIDE"));
 const altered = new TextEncoder().encode(new TextDecoder().decode(bytes).replace("4,021", "4,022"));
 const mismatch = await validateOfficialDocument(repositories, { ...input, bytes: altered });
 assert.equal(mismatch.record.status, "REJECTED");

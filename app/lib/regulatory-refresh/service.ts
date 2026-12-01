@@ -99,17 +99,17 @@ function stateId(tenantId: string): string { return deterministicRecordId("regul
 function runRecordId(runId: string): string { return `regulatory-refresh-run_${runId.slice(8)}`; }
 function stale(lastSuccessfulAt: string | null, now: string): boolean { return lastSuccessfulAt === null || Date.parse(now) - Date.parse(lastSuccessfulAt) > REGULATORY_REFRESH_STALE_DAYS * 86_400_000; }
 
-async function acquireLease(dependencies: RegulatoryRefreshDependencies, tenantId: string, runId: string, now: string): Promise<{ acquired: boolean; record: Awaited<ReturnType<RuntimeRepositories["regulatoryRefreshState"]["get"]>> }> {
+async function acquireLease(dependencies: RegulatoryRefreshDependencies, tenantId: string, runId: string, now: string): Promise<{ acquired: boolean; record: Awaited<ReturnType<RuntimeRepositories["regulatoryRefreshState"]["get"]>>; prior: RegulatoryRefreshState }> {
   const repository = dependencies.repositories.regulatoryRefreshState;
   const existing = await repository.get(tenantId, stateId(tenantId));
   const current = existing?.payload as RegulatoryRefreshState | undefined;
-  if (current?.lease && Date.parse(current.lease.expiresAt) > Date.parse(now) && current.lease.ownerRunId !== runId) return { acquired: false, record: existing };
+  if (current?.lease && Date.parse(current.lease.expiresAt) > Date.parse(now) && current.lease.ownerRunId !== runId) return { acquired: false, record: existing, prior: current };
   const payload: RegulatoryRefreshState = { ...(current ?? initialState(tenantId)), status: "RUNNING", lastAttemptAt: now, lease: { ownerRunId: runId, acquiredAt: now, expiresAt: addDays(now, 15 / (24 * 60)) } };
   try {
     const saved = await repository.put({ tenantId, recordId: stateId(tenantId), payload, expectedVersion: existing?.version, idempotencyKey: `lease:${runId}`, now });
-    return { acquired: true, record: saved };
+    return { acquired: true, record: saved, prior: current ?? initialState(tenantId) };
   } catch (error) {
-    if (errorText(error).includes("CONFLICT") || errorText(error).includes("ALREADY_EXISTS")) return { acquired: false, record: await repository.get(tenantId, stateId(tenantId)) };
+    if (errorText(error).includes("CONFLICT") || errorText(error).includes("ALREADY_EXISTS")) return { acquired: false, record: await repository.get(tenantId, stateId(tenantId)), prior: current ?? initialState(tenantId) };
     throw error;
   }
 }
@@ -199,9 +199,11 @@ export async function runRegulatoryRefresh(input: { readonly tenantId: string } 
   const runId = input.runId ?? runIdFor(input.tenantId, trigger, now);
   const dryRun = input.dryRun === true;
   const reader = input.sourceReader ?? createAreraRegulatorySourceReader();
+  let stateBeforeRun: RegulatoryRefreshState | null = null;
   if (!dryRun) {
     const lease = await acquireLease(input, input.tenantId, runId, now);
     if (!lease.acquired) return { runId, tenantId: input.tenantId, status: "ALREADY_RUNNING", dryRun: false, unchangedCount: 0, createdCount: 0, approvedCount: 0, replacedCount: 0, failedCount: 0, errors: ["REGULATORY_REFRESH_ALREADY_RUNNING"], sourceChecks: [] };
+    stateBeforeRun = lease.prior;
   }
   const checks: Array<RegulatoryRefreshRun["sourceChecks"][number]> = [];
   const errors: string[] = [];
@@ -232,12 +234,16 @@ export async function runRegulatoryRefresh(input: { readonly tenantId: string } 
     const stateRepository = input.repositories.regulatoryRefreshState;
     const stored = await stateRepository.get(input.tenantId, stateId(input.tenantId));
     const previous = (stored?.payload as RegulatoryRefreshState | undefined) ?? initialState(input.tenantId);
-    const lastSuccessfulAt = status === "SUCCESS" ? now : previous.lastSuccessfulAt;
+    const scoped = requestedDomainKeys !== null;
+    const baseline = stateBeforeRun ?? initialState(input.tenantId);
+    const lastSuccessfulAt = scoped ? baseline.lastSuccessfulAt : status === "SUCCESS" ? now : previous.lastSuccessfulAt;
     const isStale = stale(lastSuccessfulAt, now);
     const date = new Date(now);
     const next = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 8, 3, 15));
     if (next.getTime() <= date.getTime()) next.setUTCMonth(next.getUTCMonth() + 1);
-    const state: RegulatoryRefreshState = { tenantId: input.tenantId, status: status === "SUCCESS" ? "FRESH" : isStale ? "STALE" : "FAILED_REVIEW_REQUIRED", lastAttemptAt: now, lastSuccessfulAt, nextExpectedCheckAt: next.toISOString(), consecutiveFailures: status === "SUCCESS" ? 0 : previous.consecutiveFailures + 1, sourceStatus: Object.fromEntries(checks.map((check) => [check.domain, check.status])), errors: isStale ? ["REGULATORY_REFRESH_STALE", ...errors] : errors, lease: null };
+    const state: RegulatoryRefreshState = scoped
+      ? { ...baseline, status: baseline.status === "RUNNING" ? "FAILED_REVIEW_REQUIRED" : baseline.status, lease: null }
+      : { tenantId: input.tenantId, status: status === "SUCCESS" ? "FRESH" : isStale ? "STALE" : "FAILED_REVIEW_REQUIRED", lastAttemptAt: now, lastSuccessfulAt, nextExpectedCheckAt: next.toISOString(), consecutiveFailures: status === "SUCCESS" ? 0 : previous.consecutiveFailures + 1, sourceStatus: Object.fromEntries(checks.map((check) => [check.domain, check.status])), errors: isStale ? ["REGULATORY_REFRESH_STALE", ...errors] : errors, lease: null };
     await stateRepository.put({ tenantId: input.tenantId, recordId: stateId(input.tenantId), payload: state, expectedVersion: stored?.version, idempotencyKey: `state:${runId}`, now });
     const run: RegulatoryRefreshRun = { runId, tenantId: input.tenantId, startedAt: now, finishedAt: new Date().toISOString(), status, trigger, sourceChecks: checks, domainsChecked: domains.map(regulatoryDomainKey), unchangedCount, createdCount, approvedCount, replacedCount, failedCount, lastSuccessfulAt, errors };
     await persistRun(input, run);

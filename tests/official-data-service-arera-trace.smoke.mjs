@@ -7,6 +7,9 @@ import { runRegulatoryJob } from "../services/dati-ufficiali/src/regulatory/job.
 import { buildAreraTraceReport } from "../services/dati-ufficiali/src/regulatory/arera-trace.ts";
 import { createAreraRegulatorySourceReader } from "../app/lib/regulatory-refresh/arera.ts";
 import { ARERA_575_PAGE, ARERA_575_TIT_TABLES_URL, ARERA_DISTRIBUTION_PAGE, ARERA_SYSTEM_CHARGES_PAGE, ARERA_TRANSMISSION_PAGE, parseArera575Bta6DistributionXlsx, parseArera588Bta6ArimXlsx, parseAreraAsosBta6ClassesXlsx, withAreraCellTrace } from "../app/lib/foundation/arera-electricity-regulatory.ts";
+import { validateOfficialDocument } from "../app/lib/official-monitor/documents.ts";
+import { applyApprovedRegulatoryUpload } from "../app/lib/official-monitor/regulatory-publish.ts";
+import { memoryRepository } from "./fixtures/official-monitor/synthetic-tit-xlsx.mjs";
 
 /**
  * Tony 29/11/2026 (Soluzione 2): in test mode the ARERA half of the service reports, value by value, the decision, the file and
@@ -54,6 +57,24 @@ const BTA6_LABEL = "Altre utenze in bassa tensione con potenza disponibile super
 const asosClasses = [["0", 111.11, 222.22, 3.33], ["ASOS1", 11.1, 22.2, 0.33], ["ASOS2", 12.1, 23.2, 0.34], ["ASOS3", 13.1, 24.2, 0.35]];
 const ASOS = workbook(asosClasses.map(([label, fixed, power, energy], position) => ({ name: `Tab ${position + 1}`, cells: { A2: `Tabella ${position + 1}: componente ASOS (SINTETICA) - Classe di agevolazione: ${label}`, B20: BTA6_LABEL, C20: fixed, D20: power, E20: energy } })));
 const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells: { A1: "altra tabella sintetica" } })).concat([{ name: "Tabella B", cells: { A2: "Tabella B: componente ARIM (SINTETICA)", C7: "centesimi di euro/punto di prelievo/anno", D7: "centesimi di euro/kW per anno", E7: "centesimi di euro/kWh", B9: "Altre utenze in bassa tensione con potenza disponibile fino a 16,5 kW", C9: 9.9, D9: 9.9, E9: 0.9, B12: BTA6_LABEL, C12: 301.01, D12: 344.02, E12: 0.1603 } }]));
+
+// Manual fallback applies the approved workbook itself, even when automatic source discovery is unavailable.
+{
+  const url = "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com-TABELLE.xlsx";
+  const monitor = { alerts: memoryRepository(), checks: memoryRepository(), documents: memoryRepository(), publications: memoryRepository() };
+  const { record } = await validateOfficialDocument(monitor, { code: "ARERA_QUARTERLY_TABLES", period: "2026-Q3", sourceUrl: url, publicationDate: "2026-06-25", bytes: ASOS, originalName: "227-2026-R-com-TABELLE.xlsx", uploadedBy: "producer", now: NOW, fetchOfficial: async () => ASOS });
+  assert.equal(record.status, "VALIDATED");
+  assert.ok(record.regulatoryValues.length >= 12);
+  const repositories = { regulatoryValues: memoryRepository(), approvalDomains: memoryRepository(), auditEvents: memoryRepository(), regulatoryRefreshState: memoryRepository(), regulatoryRefreshRuns: memoryRepository() };
+  const result = await applyApprovedRegulatoryUpload({ document: record, original: ASOS, tenants: ["tenant_manual-test"], repositories, now: NOW });
+  assert.equal(result[0].status, "SUCCESS", JSON.stringify(result));
+  assert.ok(result[0].created >= 12);
+  assert.ok((await repositories.regulatoryValues.list("tenant_manual-test")).every((entry) => entry.payload.sourceReference === url));
+  const [state] = await repositories.regulatoryRefreshState.list("tenant_manual-test");
+  assert.equal(state.payload.status, "NEVER_SUCCESSFUL", "il caricamento circoscritto non dichiara aggiornato tutto ARERA");
+  assert.equal(state.payload.lastSuccessfulAt, null);
+  console.log("ARERA_MANUAL_NO_DISCOVERY=PASS");
+}
 
 // 1. The trace records the cells actually used, and leaves the parser results identical.
 {
