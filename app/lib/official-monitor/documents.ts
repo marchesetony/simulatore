@@ -4,6 +4,7 @@ import { catalogEntry, officialLinkFor, type OfficialDocumentCode, type Official
 import { OFFICIAL_MONITOR_TENANT, setAlertStatus, type MonitorRepositories } from "./monitor";
 import { readTitTable5File, validateTable5Year, type Table5Check, type Table5Value } from "./tit-table5";
 import { GME_PUN_BANDS_DOCUMENT, compareBandsWithGme, detectGmeBandsPdf, publishBandsToMarket, readGmeBandsPdf, type GmeBandsValues } from "./gme-pun-bands";
+import { REGULATORY_UPLOAD_CODES, readRegulatoryUpload, type RegulatoryUploadCode, type RegulatoryUploadValue } from "./regulatory-upload";
 import type { MarketArchiveRepository } from "../market/types";
 
 /**
@@ -21,7 +22,7 @@ import type { MarketArchiveRepository } from "../market/types";
  */
 export const MAX_ORIGINAL_BYTES = 2 * 1024 * 1024;
 /** Documents that have a verified reader for a manual upload. The others come from the automatic refresh or a manual check. */
-export const UPLOADABLE_DOCUMENTS: readonly OfficialDocumentCode[] = ["ARERA_TIT_TABLE5_REACTIVE", GME_PUN_BANDS_DOCUMENT];
+export const UPLOADABLE_DOCUMENTS: readonly OfficialDocumentCode[] = ["ARERA_TIT_TABLE5_REACTIVE", GME_PUN_BANDS_DOCUMENT, ...REGULATORY_UPLOAD_CODES];
 /** First year of the TIT 2024-2027 period; a period beyond next year is not a published tariff yet. */
 const FIRST_SUPPORTED_YEAR = 2024;
 
@@ -75,6 +76,9 @@ export interface OfficialDocumentRecord {
   readonly values: readonly Table5Value[];
   /** GME "Prezzo medio per fasce": the three bands read from the PDF (no monthly value). */
   readonly marketValues?: GmeBandsValues | null;
+  readonly regulatoryValues?: readonly RegulatoryUploadValue[];
+  readonly manualSourceUrl?: string;
+  readonly manualPublicationDate?: string;
   readonly structure: { readonly sheet: string | null; readonly titleCell: string | null; readonly years: readonly number[] };
 }
 
@@ -95,6 +99,7 @@ export interface OfficialPublicationRecord {
   readonly supersedes: string | null;
   /** GME bands: the PUN versions written into each company's archive. */
   readonly marketRecords?: readonly { readonly tenantId: string; readonly archiveId: string; readonly version: string; readonly reused: boolean }[];
+  readonly regulatoryResults?: readonly { readonly tenantId: string; readonly status: string; readonly created: number; readonly replaced: number }[];
 }
 
 export type DocumentRepositories = MonitorRepositories & { readonly documents: TenantRecordRepository<unknown>; readonly publications: TenantRecordRepository<unknown> };
@@ -108,6 +113,8 @@ export interface ValidateInput {
   readonly now: string;
   /** Downloads the official file to compare fingerprints; null when the official site cannot be reached. */
   readonly fetchOfficial?: (url: string) => Promise<Uint8Array | null>;
+  readonly sourceUrl?: string;
+  readonly publicationDate?: string;
 }
 export interface ValidateResult { readonly record: OfficialDocumentRecord; readonly duplicate: boolean }
 
@@ -119,6 +126,7 @@ export const allPublications = async (publications: TenantRecordRepository<unkno
 export async function validateOfficialDocument(repositories: DocumentRepositories, input: ValidateInput): Promise<ValidateResult> {
   if (!UPLOADABLE_DOCUMENTS.includes(input.code)) throw new Error(`OFFICIAL_UPLOAD_NOT_SUPPORTED:${input.code}`);
   if (input.code === GME_PUN_BANDS_DOCUMENT) return validateGmeBandsDocument(repositories, input);
+  if (REGULATORY_UPLOAD_CODES.includes(input.code as RegulatoryUploadCode)) return validateRegulatoryUploadDocument(repositories, input);
   if (!/^20\d\d$/.test(input.period)) throw new Error("OFFICIAL_UPLOAD_PERIOD_INVALID");
   if (input.bytes.byteLength === 0 || input.bytes.byteLength > MAX_ORIGINAL_BYTES) throw new Error("OFFICIAL_UPLOAD_SIZE_INVALID");
   const entry = catalogEntry(input.code);
@@ -224,6 +232,7 @@ export interface PublishInput {
   readonly now: string;
   /** GME bands only: the PUN archive and the companies the new version is written for. */
   readonly market?: { readonly repository: MarketArchiveRepository; readonly tenants: readonly string[] };
+  readonly regulatory?: (document: OfficialDocumentRecord, original: Uint8Array) => Promise<readonly { readonly tenantId: string; readonly status: string; readonly created: number; readonly replaced: number }[]>;
 }
 
 /** "Pubblica aggiornamento": only a fully validated document, explicitly confirmed, re-checked from the stored original. */
@@ -239,6 +248,7 @@ export async function publishOfficialDocument(repositories: DocumentRepositories
   const original = new Uint8Array(Buffer.from(document.originalBase64, "base64"));
   if (sha(original) !== document.sha256) throw new Error("OFFICIAL_PUBLISH_INTEGRITY_FAILED");
   if (document.code === GME_PUN_BANDS_DOCUMENT) return publishGmeBandsDocument(repositories, document, original, input);
+  if (REGULATORY_UPLOAD_CODES.includes(document.code as RegulatoryUploadCode)) return publishRegulatoryUploadDocument(repositories, document, original, input);
   const again = validateTable5Year(readTitTable5File(original), Number(document.period));
   const fingerprint = (values: readonly Table5Value[]) => values.map((value) => [value.voltage, value.year, value.kind, value.band, value.centsPerKvarh, value.thresholdRatio, value.sheet, value.cell].join("|")).sort().join(";");
   if (!again.ok || fingerprint(again.values) !== fingerprint(document.values)) throw new Error("OFFICIAL_PUBLISH_CONTENT_CHANGED");
@@ -285,6 +295,49 @@ export async function confirmManualVerification(repositories: MonitorRepositorie
 /** Summary without the original bytes, for screens and API answers. */
 export function documentSummary(record: OfficialDocumentRecord): Omit<OfficialDocumentRecord, "originalBase64"> {
   const { originalBase64: _omitted, ...rest } = record; void _omitted; return rest;
+}
+
+/** Stage a quarterly ARERA or Terna source. The original and the extracted values remain inert until producer approval. */
+async function validateRegulatoryUploadDocument(repositories: DocumentRepositories, input: ValidateInput): Promise<ValidateResult> {
+  if (!input.sourceUrl || !input.publicationDate) throw new Error("REGULATORY_UPLOAD_SOURCE_DETAILS_REQUIRED");
+  const reading = readRegulatoryUpload({ code: input.code as RegulatoryUploadCode, bytes: input.bytes, period: input.period, sourceUrl: input.sourceUrl, publicationDate: input.publicationDate, now: input.now });
+  const existing = (await allDocuments(repositories.documents)).filter((record) => record.code === input.code && record.period === input.period);
+  const same = existing.find((record) => record.sha256 === reading.sha256 && record.manualSourceUrl === input.sourceUrl && record.status === "VALIDATED");
+  if (same) return { record: same, duplicate: true };
+  const official = await input.fetchOfficial?.(input.sourceUrl).catch(() => null) ?? null;
+  const officialSha256 = official ? sha(official) : null;
+  const matches = officialSha256 === reading.sha256;
+  const different = officialSha256 !== null && !matches;
+  const provenance: OfficialDocumentRecord["provenance"] = { level: different ? "DIFFERS_FROM_OFFICIAL_DOWNLOAD" : matches ? "MATCHES_OFFICIAL_DOWNLOAD" : "DECLARED_BY_PRODUCER", officialLink: input.sourceUrl, officialSha256, detail: different ? "file diverso dal documento scaricato dall'indirizzo ufficiale" : matches ? "impronta identica al documento scaricato dall'indirizzo ufficiale" : "fonte ufficiale non raggiungibile: autenticità da confermare dal produttore", comparison: different ? "DIFFERENT" : matches ? "IDENTICAL" : "UNREACHABLE" };
+  const checks: Table5Check[] = [
+    { code: "SOURCE", ok: true, detail: `documento ufficiale ${input.code}, ${input.period}, ${input.sourceUrl}` },
+    { code: "VALUES", ok: reading.values.length > 0, detail: `${reading.values.length} valori riletti dal documento originale` },
+    { code: "PROVENANCE", ok: !different, detail: provenance.detail },
+  ];
+  const status = checks.every((check) => check.ok) ? "VALIDATED" : "REJECTED";
+  const version = existing.reduce((highest, record) => Math.max(highest, record.version), 0) + 1;
+  const documentId = `official-document_${createHash("sha256").update(`${input.code}|${input.period}|${version}|${reading.sha256}`).digest("hex").slice(0, 40)}`;
+  const record: OfficialDocumentRecord = { documentId, code: input.code, source: catalogEntry(input.code).source, period: input.period, version, originalName: input.originalName.slice(0, 160), size: input.bytes.byteLength, sha256: reading.sha256, uploadedAt: input.now, uploadedBy: input.uploadedBy, originalBase64: Buffer.from(input.bytes).toString("base64"), provenance, checks, warnings: [], status, values: [], regulatoryValues: reading.values, manualSourceUrl: input.sourceUrl, manualPublicationDate: input.publicationDate, structure: { sheet: null, titleCell: null, years: [] } };
+  await repositories.documents.append({ tenantId: OFFICIAL_MONITOR_TENANT, recordId: documentId, payload: record, idempotencyKey: documentId, now: input.now });
+  await setAlertStatus(repositories, input.code, input.period, status === "VALIDATED" ? "FILE_UPLOADED" : "REJECTED", status === "VALIDATED" ? `file v${version} validato (SHA-256 ${reading.sha256.slice(0, 12)}…), in attesa di approvazione` : `file v${version} rifiutato: provenienza diversa dalla fonte ufficiale`, input.now);
+  return { record, duplicate: false };
+}
+
+async function publishRegulatoryUploadDocument(repositories: DocumentRepositories, document: OfficialDocumentRecord, original: Uint8Array, input: PublishInput): Promise<OfficialPublicationRecord> {
+  if (!input.regulatory || !document.manualSourceUrl || !document.manualPublicationDate || !document.regulatoryValues) throw new Error("OFFICIAL_PUBLISH_REGULATORY_UNAVAILABLE");
+  const again = readRegulatoryUpload({ code: document.code as RegulatoryUploadCode, bytes: original, period: document.period, sourceUrl: document.manualSourceUrl, publicationDate: document.manualPublicationDate, now: input.now });
+  if (again.sha256 !== document.sha256 || JSON.stringify(again.values) !== JSON.stringify(document.regulatoryValues)) throw new Error("OFFICIAL_PUBLISH_CONTENT_CHANGED");
+  const samePeriod = (await allPublications(repositories.publications)).filter((item) => item.code === document.code && item.period === document.period).sort((a, b) => b.version - a.version || b.publishedAt.localeCompare(a.publishedAt));
+  const current = samePeriod[0];
+  if (current?.documentId === document.documentId) throw new Error("OFFICIAL_PUBLISH_ALREADY_PUBLISHED");
+  if (current && current.version > document.version) throw new Error("OFFICIAL_PUBLISH_OLDER_VERSION");
+  const regulatoryResults = await input.regulatory(document, original);
+  if (!regulatoryResults.length || regulatoryResults.some((result) => result.status !== "SUCCESS")) throw new Error("OFFICIAL_PUBLISH_REGULATORY_FAILED");
+  const publicationId = `official-publication_${createHash("sha256").update(`${document.documentId}|publish`).digest("hex").slice(0, 40)}`;
+  const publication: OfficialPublicationRecord = { publicationId, documentId: document.documentId, code: document.code, source: document.source, period: document.period, version: document.version, sha256: document.sha256, publishedAt: input.now, publishedBy: input.publishedBy, provenanceLevel: document.provenance.level, provenanceAcknowledged: PROVENANCE_NEEDS_ACK.includes(document.provenance.level), supersedes: current?.publicationId ?? null, regulatoryResults };
+  await repositories.publications.append({ tenantId: OFFICIAL_MONITOR_TENANT, recordId: publicationId, payload: publication, idempotencyKey: publicationId, now: input.now });
+  await setAlertStatus(repositories, document.code, document.period, "RESOLVED", `aggiornamento approvato v${document.version} (SHA-256 ${document.sha256.slice(0, 12)}…) da ${input.publishedBy}`, input.now);
+  return publication;
 }
 
 // Tony (20/11/2026, "PUN maggio 2026 — approvazione delle sole fasce"): the GME PDF of one month, conserved and checked like the

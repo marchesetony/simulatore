@@ -13,6 +13,7 @@ import type { OfficialCheck } from "../../../lib/official-monitor/monitor";
 import { allPublications, type OfficialPublicationRecord } from "../../../lib/official-monitor/documents";
 import { officialDataTenants } from "../../../lib/automation/official-data-tenants";
 import { configuredMarketRefreshTenants } from "../../../lib/market-refresh/config";
+import { applyApprovedRegulatoryUpload } from "../../../lib/official-monitor/regulatory-publish";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -80,8 +81,8 @@ export async function GET(request: Request): Promise<Response> {
 async function fetchOfficial(url: string): Promise<Uint8Array | null> {
   const host = new URL(url).host;
   // ARERA files, and the GME "Prezzo medio per fasce" page and PDFs (Tony 20/11/2026), only from the official hosts.
-  if (host !== "www.arera.it" && host !== "arera.it" && !(host === "gme.mercatoelettrico.org" && new URL(url).protocol === "https:")) return null;
-  const response = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: { "User-Agent": "BillRegulatoryAuditEngine/1.0 (official-source-import)" } }).catch(() => null);
+  if (new URL(url).protocol !== "https:" || !["www.arera.it", "arera.it", "gme.mercatoelettrico.org", "dati.terna.it", "www.terna.it", "terna.it"].includes(host)) return null;
+  const response = await fetch(url, { signal: AbortSignal.timeout(20_000), redirect: "error", headers: { "User-Agent": "BillRegulatoryAuditEngine/1.0 (official-source-import)" } }).catch(() => null);
   if (!response?.ok) return null;
   return new Uint8Array(await response.arrayBuffer());
 }
@@ -129,7 +130,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     const code = (detected?.code ?? requested) as OfficialDocumentCode; const period = detected?.period ?? String(form.get("period") ?? "");
     try {
-      const { record, duplicate } = await validateOfficialDocument(monitor, { code, period, originalName: file.name, bytes, uploadedBy: principal.userId, now, fetchOfficial });
+      const { record, duplicate } = await validateOfficialDocument(monitor, { code, period, originalName: file.name, bytes, uploadedBy: principal.userId, now, fetchOfficial, sourceUrl: String(form.get("sourceUrl") ?? ""), publicationDate: String(form.get("publicationDate") ?? "") });
       if (!duplicate) await audit.record({ principal, action: "official-document.validate", resourceType: "official-document", resourceId: record.documentId, outcome: record.status === "VALIDATED" ? "ALLOWED" : "FAILED", correlationId, timestamp: now, metadata: { code, period, version: record.version, sha256: record.sha256, status: record.status, provenance: record.provenance.level, provenanceComparison: record.provenance.comparison ?? "NONE", officialSha256: record.provenance.officialSha256 ?? "NONE", detected: detected ? "CONTENT" : "CHOSEN" } });
       // A rejected file is a processed validation: the answer carries every failed check, and the alert says "rifiutato".
       return Response.json({ document: documentPreview(record), duplicate, detected }, { headers });
@@ -143,7 +144,11 @@ export async function POST(request: Request): Promise<Response> {
     try {
       // GME bands: the new PUN version is written in the producer archive and for every company served by the official data.
       const market = { repository: repositories.marketArchiveRepository, tenants: ["tenant_piattaforma", ...(await officialDataTenants(() => configuredMarketRefreshTenants(), repositories.companies))] };
-      const publication = await publishOfficialDocument(monitor, { documentId: body.documentId, confirmSha256: body.confirmSha256, acknowledgeDeclaredProvenance: body.acknowledgeDeclaredProvenance === true, publishedBy: principal.userId, now, market });
+      const regulatory = async (document: OfficialDocumentRecord, original: Uint8Array) => {
+        const tenants = await officialDataTenants(() => configuredMarketRefreshTenants(), repositories.companies);
+        return applyApprovedRegulatoryUpload({ document, original, tenants, repositories, now });
+      };
+      const publication = await publishOfficialDocument(monitor, { documentId: body.documentId, confirmSha256: body.confirmSha256, acknowledgeDeclaredProvenance: body.acknowledgeDeclaredProvenance === true, publishedBy: principal.userId, now, market, regulatory });
       await audit.record({ principal, action: "official-document.publish", resourceType: "official-document", resourceId: publication.documentId, outcome: "ALLOWED", correlationId, timestamp: now, metadata: { code: publication.code, period: publication.period, version: publication.version, sha256: publication.sha256, provenance: publication.provenanceLevel } });
       return Response.json({ publication }, { headers });
     } catch (error) {

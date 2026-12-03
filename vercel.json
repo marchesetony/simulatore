@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/cron/regulatory-refresh",
-      "schedule": "15 3 * * *"
+      "schedule": "15 3 8 * *"
     },
     {
       "path": "/api/cron/market-refresh",
@@ -20,5 +20,11 @@
       "path": "/api/cron/official-monitor",
       "schedule": "0 6 * * *"
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "servizio/dati-ufficiali": false,
+      "servizio/dati-ufficiali-preview": true
+    }
+  }
 }

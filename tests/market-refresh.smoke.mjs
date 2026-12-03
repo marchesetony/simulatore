@@ -130,7 +130,7 @@ assert.throws(() => marketCronSecretConfigured({}), /CRON_SECRET_REQUIRED/);
 assert.equal(marketCronAuthorizationMatches(new Request("https://example.test", { headers: { authorization: "Bearer qa-secret" } }), "qa-secret"), true);
 assert.equal(marketCronAuthorizationMatches(new Request("https://example.test", { headers: { authorization: "Bearer wrong" } }), "qa-secret"), false);
 const vercel = JSON.parse(await readFile("vercel.json", "utf8"));
-assert.ok(vercel.crons.some((cron) => cron.path === "/api/cron/regulatory-refresh" && cron.schedule === "15 3 * * *"));
+assert.ok(vercel.crons.some((cron) => cron.path === "/api/cron/regulatory-refresh" && cron.schedule === "15 3 8 * *"));
 // Product rule (owner, 2026-10-26): PUN acquired every 15 days, after the official publication by the 10th.
 assert.ok(vercel.crons.some((cron) => cron.path === "/api/cron/market-refresh" && cron.schedule === "15 4 11,26 * *"));
 console.log("CRON_SECRET_PROTECTED=PASS");

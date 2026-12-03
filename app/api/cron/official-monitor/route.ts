@@ -6,7 +6,7 @@ import { liveProbes } from "../../../lib/official-monitor/probes";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-/** Control Room produttore: controlli giornalieri degli archivi ufficiali (GME dal 5 al 14; ARERA, Terna, ADM il 1 e il 16). */
+/** Control Room produttore: GME dal 5 al 14; ARERA e Terna l'8; verifiche manuali il 1 e il 16. */
 export async function GET(request: Request): Promise<Response> {
   if (!request.headers.get("authorization")) return Response.json({ error: "CRON_UNAUTHORIZED" }, { status: 401 });
   try {

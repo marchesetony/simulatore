@@ -1,6 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm install --no-audit --no-fund",
+  "buildCommand": "node build.mjs",
+  "outputDirectory": ".vercel/output",
   "git": {
-    "deploymentEnabled": false
+    "deploymentEnabled": {
+      "feature/access-management-v1": false,
+      "main": false
+    }
   }
 }

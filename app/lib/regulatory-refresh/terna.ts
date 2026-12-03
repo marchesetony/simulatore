@@ -46,7 +46,7 @@ function isPast(label: string, past: readonly TernaQuarter[]): boolean { return 
  * Keeps Terna's capacity-market charges current: the quarter in force must be
  * published, the next one is taken as soon as Terna publishes it.
  */
-export async function runTernaCapacityRefresh(input: { readonly tenantId: string; readonly sourceReader?: TernaCapacitySourceReader } & RegulatoryRefreshDependencies): Promise<TernaCapacityRefreshSummary> {
+export async function runTernaCapacityRefresh(input: { readonly tenantId: string; readonly sourceReader?: TernaCapacitySourceReader } & Omit<RegulatoryRefreshDependencies, "sourceReader">): Promise<TernaCapacityRefreshSummary> {
   const now = new Date(input.now ?? new Date().toISOString()).toISOString();
   const runId = input.runId ?? `terna_${createHash("sha256").update(`${input.tenantId}|${input.trigger ?? "MANUAL"}|${now}`).digest("hex").slice(0, 40)}`;
   const current = ternaQuarterFor(now);
@@ -77,7 +77,7 @@ export async function runTernaCapacityRefresh(input: { readonly tenantId: string
       for (const record of entry.import.records) {
         const domain = TERNA_CAPACITY_DOMAINS.find((item) => item.componentCode === record.componentCode && item.customerScope === record.customerScope && item.normalizedUnit === record.normalizedUnit && item.regulatoryVariant === record.regulatoryVariant);
         if (!domain) throw new Error(`TERNA_CAPACITY_DOMAIN_UNREGISTERED:${record.componentCode}|${record.customerScope}|${record.normalizedUnit}`);
-        const result = await applyRegulatoryRefreshCandidate(domain, record as RegulatoryValueRecord, input, input.tenantId, runId, now);
+        const result = await applyRegulatoryRefreshCandidate(domain, record as RegulatoryValueRecord, { repositories: input.repositories, trigger: input.trigger, now: input.now, runId: input.runId, dryRun: input.dryRun, domainKeys: input.domainKeys, principal: input.principal }, input.tenantId, runId, now);
         createdCount += result.created; unchangedCount += result.unchanged; replacedCount += result.replaced;
         values[record.componentCode] = record.originalValue;
       }
