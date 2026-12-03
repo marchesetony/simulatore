@@ -6,6 +6,8 @@ import type { BillReadRow, BillReadSection, BillReadSectionId } from "../lib/ui/
 // is the printed one unless it carries the asterisk of the legend (calculated by the simulator) or "da verificare"; the
 // secondary values (not printed, zero, auxiliary such as the GME PUN) stay one click away under "Altri dettagli".
 // Tony (11/11/2026, "pulizia finale"): the simulator's different classification is folded too, under its own heading.
+// Tony (3/12/2026, "PASSO 2 — DATI LETTI"): every value read is shown at once, in its own section. The former "Altri dettagli"
+// are no longer folded: they follow the main values in the same grid, with their notes (source, not printed, auxiliary) in view.
 
 export interface CalculatedFact { readonly label: string; readonly value: ReactNode; readonly note: string; readonly section: BillReadSectionId; readonly secondary?: boolean; readonly noteShown?: boolean }
 
@@ -42,14 +44,10 @@ export function BillReadDetails({ sections, calculated = [] }: { readonly sectio
       const { main, simulator, more } = entriesOf(section, calculated);
       return <section key={section.id} className="bill-read-section" aria-label={section.title}>
         <h4>{section.title}</h4>
-        <dl className="bill-read-grid">{main.map((entry) => <Item key={entry.key} entry={entry} detailed={false} />)}</dl>
+        <dl className="bill-read-grid">{main.map((entry) => <Item key={entry.key} entry={entry} detailed={false} />)}{more.map((entry) => <Item key={entry.key} entry={entry} detailed />)}</dl>
         {simulator.length ? <details className="bill-read-simulator">
           <summary>Classificazione del simulatore: differenze dalla fattura ({simulator.length})</summary>
           <dl className="bill-read-grid">{simulator.map((entry) => <Item key={entry.key} entry={{ ...entry, noteShown: true }} detailed={false} />)}</dl>
-        </details> : null}
-        {more.length ? <details className="bill-read-more">
-          <summary>Altri dettagli ({more.length})</summary>
-          <dl className="bill-read-grid">{more.map((entry) => <Item key={entry.key} entry={entry} detailed />)}</dl>
         </details> : null}
       </section>;
     })}

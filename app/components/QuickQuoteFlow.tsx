@@ -1,7 +1,7 @@
 "use client";
 
 import { SPECIAL_CONDITIONS_TITLE, specialConditionsSentence } from "../lib/eligibility/special-conditions";
-import { isValidElement, useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { isValidElement, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProposalPresentation } from "../lib/proposal/presentation";
 import { areraNote, billedMonths, offerScontrino, pairScontrini, type ScontrinoLine, type ScontrinoPairRow } from "../lib/quote/offer-scontrino";
 import { technicalScontrino, type TechnicalComponent, type TechnicalScontrinoInput } from "../lib/quote/technical-scontrino";
@@ -18,7 +18,7 @@ import { BillFieldIssues, BillFieldTable, definitiveProposalBlock, uncertainData
 import { CTE_SEARCH_STEPS, cteCountText, endStep, failRunning, finished, newSteps, startStep, totalMs, type OperationStep } from "../lib/ui/operation-steps";
 import { durationText } from "../lib/ui/bill-analysis-steps";
 import { requestBillDelete, approvedBillEntry, archiveLoadError, canDeleteBills, deleteConfirmText, deleteReportText, deleteSelectedBills, deleteSummaryText, pendingBillEntry, type ArchiveList, type BillArchiveEntry, type BillDeleteReport } from "../lib/ui/bill-archive";
-import { downloadExport, MAX_UPLOAD_BYTES, requestJson, requestUpload, toUiError, UiApiError } from "../lib/ui/client";
+import { downloadExport, requestJson, toUiError, UiApiError } from "../lib/ui/client";
 import { buildQuoteReceipt, comparisonAnalysis, effectiveBillSpread, isSameOffer, regulatedVerification, sameCteHeadline, sameOfferDifferences, type QuoteReceipt, type RegulatedDomain } from "../lib/quote/receipt";
 import { annualSaving, annualSavingUnderDiscount, quoteCostSummary, type AnnualProjection, type QuoteCostSummary } from "../lib/quote/annual-saving";
 import { customerTypeOf } from "../lib/ingestion/customer-type";
@@ -96,7 +96,6 @@ function readValues(document: BillDocumentModel): Record<string, string> {
   // Tony (12/11/2026, "CONSUMO ANNUO STIMATO"): only what the bill says; an estimate is never put in the declared field.
   return Object.fromEntries(FIELDS.map((field) => [field.name, toDisplay(field.name, document.fields[field.name]?.value)]));
 }
-const MAX_BILL_BYTES = MAX_UPLOAD_BYTES;
 const DATE = new Intl.DateTimeFormat("it-IT", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const EURO = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" });
 const PERCENT = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 1 });
@@ -1321,45 +1320,11 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
     <button className="button primary" type="button" onClick={() => void rereadAnalyst(bill.id)} disabled={readonly || Boolean(pending)}>{pending === "reread" ? "Lettura delle voci in corso…" : "Rileggi le voci della bolletta"}</button>
     {pending === "reread" ? <ActivityIndicator label="Nuova lettura delle voci dal PDF in corso" /> : null}
   </div> : null;
-  // Tony (13/11/2026, "rilettura bollette approvate", soluzione A): a bill whose charge lines were read, approved too, can be read
-  // again with the same "reread-analyst" operation (server checks unchanged). The reading becomes a new version to verify; the
-  // approved version, its history and the simulations made on it stay as they are until the new one is confirmed.
-  const billReread = (bill: BillDocumentModel) => readonly ? null : <>
-    {bill.currentApprovedVersionId && bill.currentApprovedVersionId !== bill.currentVersionId ? <p className="warning-text" role="status">Nuova lettura da verificare: controlla tutti i dati, comprese le correzioni fatte a mano in precedenza. Finché non confermi con «Cerca le CTE utilizzabili», simulazioni e proposte usano la versione approvata precedente.</p> : null}
-    <details className="bill-reread">
-    <summary>Rileggi le voci della bolletta</summary>
-    <p className="muted">{bill.currentApprovedVersionId ? "La nuova lettura AI del PDF già caricato crea una nuova versione da verificare: la versione approvata, lo storico e le simulazioni già fatte restano invariati finché non confermi i nuovi dati." : "La nuova lettura AI del PDF già caricato crea una nuova versione da verificare."} Le correzioni manuali fatte in precedenza non vengono riportate: ricontrolla tutti i dati prima di confermare.</p>
-    <button className="button secondary" type="button" onClick={() => void rereadAnalyst(bill.id)} disabled={Boolean(pending)}>{pending === "reread" ? "Lettura delle voci in corso…" : "Rileggi le voci della bolletta"}</button>
-    {pending === "reread" ? <ActivityIndicator label="Nuova lettura delle voci dal PDF in corso" /> : null}
-  </details></>;
-
-  // Tony (19/11/2026): the fattura di dettaglio issued as a separate PDF is linked to the sintetica already loaded. The server
-  // links it only when it is the same invoice of the same supply point; the sintetica stays the total, the detail the split.
-  const [detailChecks, setDetailChecks] = useState<readonly { readonly code: string; readonly outcome: string; readonly message: string }[]>([]);
-  const linkDetail = async (billId: string, event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]; event.target.value = "";
-    if (!file || readonly || pending) return;
-    if (file.size > MAX_BILL_BYTES) { setError("Il file supera 20 MB."); return; }
-    setPending("detail"); setError(undefined); setDetailChecks([]);
-    try {
-      const result = await requestUpload<{ readonly document: BillDocumentModel; readonly checks: readonly { readonly code: string; readonly outcome: string; readonly message: string }[] }>(`/api/bills/${encodeURIComponent(billId)}/detail`, file);
-      setDetailChecks(result.checks);
-      setQuote(null); setProposal(null);
-      setDraft(result.document);
-      startReview(result.document);
-    } catch (cause) {
-      const failure = toUiError(cause);
-      setError(`Fattura di dettaglio non collegata. ${failure.message}${failure.detail ? ` ${failure.detail}.` : ""}`);
-    } finally { setPending(undefined); }
-  };
-  const billDetailLink = (bill: BillDocumentModel) => readonly ? null : bill.detailDocument
-    ? <p className="muted" role="status">Fattura di dettaglio collegata ({bill.detailDocument.fileName}): prevale per la ripartizione delle voci, il totale resta quello della sintetica.</p>
-    : <details className="bill-reread">
-      <summary>Collega la fattura di dettaglio</summary>
-      <p className="muted">Se il venditore emette la fattura di dettaglio in un PDF separato, caricala qui: viene collegata solo se fornitore, POD, periodo, numero e data del documento e importi coincidono con questa bolletta. Il totale resta quello della sintetica, la ripartizione delle voci quella del dettaglio.</p>
-      <label className="button secondary">{pending === "detail" ? "Collegamento in corso…" : "Scegli il PDF della fattura di dettaglio"}<input type="file" accept="application/pdf" hidden onChange={(event) => void linkDetail(bill.id, event)} disabled={Boolean(pending)} /></label>
-      {detailChecks.length ? <ul>{detailChecks.map((check) => <li key={check.code}>{check.outcome === "OK" ? "✓" : check.outcome === "FAILED" ? "✗" : "–"} {check.message}</li>)}</ul> : null}
-    </details>;
+  // Tony (13/11/2026, "rilettura bollette approvate", soluzione A): a new reading of an approved bill is a version to verify; the
+  // approved version, its history and the simulations made on it stay as they are until the new one is confirmed. Tony
+  // (3/12/2026): the folded «Rileggi le voci della bolletta» is no longer shown in «Dati letti»; the warning of a new reading
+  // still to verify stays, since it says which data simulations and proposals use.
+  const newReadingWarning = (bill: BillDocumentModel) => bill.currentApprovedVersionId && bill.currentApprovedVersionId !== bill.currentVersionId ? <p className="warning-text" role="status">Nuova lettura da verificare: controlla tutti i dati, comprese le correzioni fatte a mano in precedenza. Finché non confermi con «Cerca le CTE utilizzabili», simulazioni e proposte usano la versione approvata precedente.</p> : null;
 
   // An already loaded bill opens on its read data first, like a new upload.
   const openBill = async (billId: string) => {
@@ -1483,19 +1448,22 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
       {draft.fieldTrace ? <BillFieldIssues trace={draft.fieldTrace} /> : readBill?.structuredBill?.readingChecks?.length ? <div className="warning-text" role="status"><strong>Da controllare sulla bolletta</strong><ul>{readBill.structuredBill.readingChecks.map((check) => <li key={check}>{check}</li>)}</ul></div> : null}
       {draft.fieldTrace ? <BillFieldTable trace={draft.fieldTrace} /> : null}
       {readBill ? <BillReadDetails sections={billReadSections(readBill)} calculated={calculatedFacts(readBill)} /> : null}
-      {/* Tony (10/11/2026, "semplificazione"): the values above are the ones confirmed; the editable fields stay (they are what
-          "Cerca le CTE utilizzabili" confirms or corrects) but are folded, and open on their own when one must be filled in.
-          Rereading and the detail invoice are secondary: folded next to the correction. */}
-      <div className="quote-review-more">
-        <details className="bill-read-correct" open={correctionOpen} onToggle={(event) => setCorrectionOpen(event.currentTarget.open)}>
-        <summary>{missingValues ? "Completa i dati mancanti" : "Correggi i dati letti"}</summary>
-        <p className="muted">Sono i valori letti sopra, usati per la ricerca delle CTE: modificali solo se vedi un errore.</p>
+      {/* Tony (3/12/2026, "PASSO 2 — DATI LETTI"): the screen shows the data read, without the operational sections «Correggi i dati
+          letti», «Rileggi le voci della bolletta» and «Collega la fattura di dettaglio». What says how reliable the reading is stays
+          in view: the warning of a new reading to verify, the linked detail invoice, and the warning with its own reread button
+          above (analystRetry: scontrino not read or voltage not the printed one). The values confirmed by «Cerca le CTE
+          utilizzabili» are the ones read: only when one to confirm is missing the form appears, open, as «Completa i dati
+          mancanti», so the flow never stops without a way to go on. */}
+      {readonly ? null : newReadingWarning(draft)}
+      {draft.detailDocument ? <p className="muted" role="status">Fattura di dettaglio collegata ({draft.detailDocument.fileName}): prevale per la ripartizione delle voci, il totale resta quello della sintetica.</p> : null}
+      {missingValues || correctionOpen ? <div className="quote-review-more">
+        <section className="bill-read-correct" aria-label="Completa i dati mancanti">
+        <h4>Completa i dati mancanti</h4>
+        <p className="muted">Questi dati non sono stati letti dalla bolletta e servono per la ricerca delle CTE: inseriscili come sono stampati in fattura.</p>
         <div className="form-grid">{FIELDS.map((field) => <label className="form-field" key={field.name}><span className="form-label">{field.label}{unitOf(field.name, draft.resolvedVector)}{field.name === "annualConsumption" ? " · solo se dichiarato in bolletta" : ""}</span><input value={values[field.name] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))} disabled={Boolean(pending)} /></label>)}</div>
         {readBill && !draft.fields.annualConsumption?.value ? <p className="muted bill-annual-estimate">{annualConsumptionLine(billAnnualConsumption(readBill), draft.resolvedVector === "GAS" ? "Smc" : "kWh")}</p> : null}
-      </details>
-        {analystRetry(draft) ? null : billReread(draft)}
-        {billDetailLink(draft)}
-      </div>
+        </section>
+      </div> : null}
       {/* The one action of this step stays in view at the bottom of the screen while the agent reads. */}
       {search && step === "review" && (pending === "confirm" || search.some((item) => item.status === "failed")) ? <OperationSteps title={pending === "confirm" ? "Ricerca delle CTE in corso" : "Ricerca delle CTE non completata"} steps={search} /> : null}
       <div className="quote-review-actions"><button className="button primary" type="button" onClick={() => void confirm()} disabled={readonly || Boolean(pending)}>{pending === "confirm" ? "Ricerca in corso" : "Cerca le CTE utilizzabili"}</button></div>

@@ -301,7 +301,16 @@ assert.match(flow, /\.\.\.\(printed\.spread \? \[\] : \[\{ section: "CONTRACT" a
 assert.match(flow, /\.\.\.\(printed\.priceType \? \[\] : \[\{ section: "CONTRACT" as const, label: "Tipo di prezzo"/);
 assert.match(flow, /\.\.\.\(printed\.priceStructure \? \[\] : \[\{ section: "CONTRACT" as const, label: `Struttura del \$\{index\}`/);
 assert.match(flow, /const pcvShown = pcv === null \? printed\.monthlyPcv === null : printed\.monthlyPcv === null \|\| Math\.abs\(printed\.monthlyPcv - pcv\) >= 0\.005;/);
-assert.match(flow, /<details className="bill-read-correct" open=\{correctionOpen\} onToggle=\{\(event\) => setCorrectionOpen\(event\.currentTarget\.open\)\}>/);
+// Tony (3/12/2026, "PASSO 2 — DATI LETTI"): «Correggi i dati letti», «Rileggi le voci della bolletta» and «Collega la fattura
+// di dettaglio» are no longer shown; the form appears only to complete data to confirm that were not read.
+assert.match(flow, /\{missingValues \|\| correctionOpen \? <div className="quote-review-more">/);
+assert.match(flow, /<h4>Completa i dati mancanti<\/h4>/);
+assert.doesNotMatch(flow, /<summary>\{missingValues \? "Completa i dati mancanti" : "Correggi i dati letti"\}<\/summary>/);
+assert.doesNotMatch(flow, /<summary>Rileggi le voci della bolletta<\/summary>/);
+assert.doesNotMatch(flow, /<summary>Collega la fattura di dettaglio<\/summary>|linkDetail/);
+assert.match(flow, /\{readonly \? null : newReadingWarning\(draft\)\}/, "the warning of a new reading to verify stays");
+assert.match(flow, /draft\.detailDocument \? <p className="muted" role="status">Fattura di dettaglio collegata/, "a linked detail invoice is still said");
+assert.match(flow, />\{pending === "confirm" \? "Ricerca in corso" : "Cerca le CTE utilizzabili"\}<\/button>/, "the step's action stays");
 // Tony (12/11/2026, "CONSUMO ANNUO STIMATO"): the annual consumption is optional, so an empty one does not open the form.
 assert.match(flow, /setCorrectionOpen\(reviewSubmission\(FIELDS\.map\(\(field\) => field\.name\), next, document\.fields\)\.missing\.length > 0\)/, "opened when a field to confirm is empty");
 assert.match(flow, /if \(missing\.length\) \{ setCorrectionOpen\(true\);/, "and when the search finds one missing");
@@ -310,7 +319,9 @@ assert.doesNotMatch(flow, /readingAbsent\?\.some/, "the 'not printed' reasons ar
 const component = await readFile("app/components/BillReadDetails.tsx", "utf8");
 assert.match(component, /calcolato dal simulatore · gli altri valori sono quelli stampati in fattura/, "one legend instead of a label on every row");
 assert.match(component, /<span className="visually-hidden"> \(calcolato dal simulatore\)<\/span>/, "the asterisk is read out by screen readers");
-assert.match(component, /<summary>Altri dettagli \(\{more\.length\}\)<\/summary>/, "secondary values one click away");
+// Tony (3/12/2026): the former "Altri dettagli" are shown at once, in the same grid of their section, with their notes.
+assert.doesNotMatch(component, /Altri dettagli \(/, "nothing folded any more");
+assert.match(component, /\{main\.map\(\(entry\) => <Item key=\{entry\.key\} entry=\{entry\} detailed=\{false\} \/>\)\}\{more\.map\(\(entry\) => <Item key=\{entry\.key\} entry=\{entry\} detailed \/>\)\}/);
 // Tony (11/11/2026, "pulizia finale"): the simulator's different classification folded under its own heading.
 // Tony (14/11/2026): a folded simulator grouping keeps its name under "Altri dettagli".
 assert.match(component, /simulator: rows\.filter\(\(row\) => row\.group === "SIMULATOR" && !row\.secondary\)/);

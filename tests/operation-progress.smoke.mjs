@@ -136,7 +136,8 @@ console.log("UPLOAD=PASS");
   assert.match(flow, /endStep\(steps, "cte", "done", Date\.now\(\), cteCountText\(prepared\.candidates\)\)/);
   assert.match(flow, /<ActivityIndicator label="Simulazione tecnica in corso" \/>/);
   assert.match(flow, /<ActivityIndicator label="Preparazione della proposta e del PDF in corso" \/>/);
-  assert.equal((flow.match(/<ActivityIndicator label="Nuova lettura delle voci dal PDF in corso" \/>/g) ?? []).length, 2);
+  // Tony (3/12/2026): the folded «Rileggi le voci della bolletta» is gone from «Dati letti»; the warning keeps its own indicator.
+  assert.equal((flow.match(/<ActivityIndicator label="Nuova lettura delle voci dal PDF in corso" \/>/g) ?? []).length, 1);
   const steps = await readFile("app/components/OperationSteps.tsx", "utf8");
   assert.doesNotMatch(steps, /%|<progress|aria-valuenow/);
   assert.match(flow, /Whether the reader\s+\/\/ read the bill a second time is not sent to the screen, so it is not said\./);

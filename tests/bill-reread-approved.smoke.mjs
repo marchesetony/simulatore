@@ -92,13 +92,16 @@ assert.doesNotMatch(block, /comparison|proposal|approve/i, "no comparison, propo
 // 4. Authorized and unauthorized users: server checks unchanged; read-only users do not get the button.
 assert.match(route, /export async function PATCH[\s\S]*?const principal = await requestPrincipal\(request, "OPERATE"\);/);
 const flow = await readFile("app/components/QuickQuoteFlow.tsx", "utf8");
-assert.match(flow, /const billReread = \(bill: BillDocumentModel\) => readonly \? null : <>/);
-// Tony (24/11/2026, "DIREZIONE GRAFICA DEFINITIVA"): the warning stays at the top, the folded reread sits with the other folded
-// actions; the rule is the same: one or the other, never both.
-assert.match(flow, /\{analystRetry\(draft\)\}[\s\S]*\{analystRetry\(draft\) \? null : billReread\(draft\)\}/, "available in review when the scontrino was read; the warning keeps its own button otherwise");
-assert.match(flow, /onClick=\{\(\) => void rereadAnalyst\(bill\.id\)\} disabled=\{Boolean\(pending\)\}/, "same operation, blocked while a reading is running");
+// Tony (3/12/2026, "PASSO 2 — DATI LETTI"): the folded «Rileggi le voci della bolletta» is no longer shown in «Dati letti». The
+// warning (scontrino not read, voltage not the printed one) keeps its own button, read-only users never get it, and the
+// warning of a new reading still to verify stays.
+assert.doesNotMatch(flow, /billReread/);
+assert.match(flow, /\{analystRetry\(draft\)\}/);
+assert.match(flow, /onClick=\{\(\) => void rereadAnalyst\(bill\.id\)\} disabled=\{readonly \|\| Boolean\(pending\)\}/, "same operation, blocked while a reading is running");
+assert.match(flow, /\{readonly \? null : newReadingWarning\(draft\)\}/);
 assert.match(flow, /body: JSON\.stringify\(\{ operation: "reread-analyst", versionId: current\.currentVersionId \}\)/);
-assert.match(flow, /Le correzioni manuali fatte in precedenza non vengono riportate: ricontrolla tutti i dati prima di confermare\./);
+// Tony (3/12/2026): the explanation lived in the folded «Rileggi le voci della bolletta», no longer shown.
+assert.doesNotMatch(flow, /Le correzioni manuali fatte in precedenza non vengono riportate/);
 assert.match(flow, /Nuova lettura da verificare: controlla tutti i dati, comprese le correzioni fatte a mano in precedenza\./);
 
 await rm(root, { recursive: true, force: true });
