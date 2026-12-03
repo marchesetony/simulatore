@@ -141,6 +141,7 @@ L'Atlante del 2–3/11 prevale.
 | Commit | Contenuto |
 |---|---|
 | `4949ba5` | `main`, Production |
+| `8976dd1` | Correzioni del collaudo di `cbbdd72`: periodi a mesi interi, P12 sui formati reali, data finale mostrata come stampata (§7.16; pubblicato su `feature/access-management-v1` insieme a questa riga del registro) |
 | `66fd2e4` | Versace Elios: potenze equivalenti una volta con le fonti, unità non ripetute (Preview attuale, deploy Vercel riuscito il 27/11/2026) |
 | `ae67ae5` | Registro: pubblicazione Preview `7a05bdc` (Preview) |
 | `7a05bdc` | P12: importi simulati su dati non verificati indicati «NON VERIFICATI» (Preview) |
@@ -1026,7 +1027,9 @@ Restano bloccati «per 0 mesi» (`3aafa4a1`), «x 2», «/ 2» e le letture ille
 
 Nessuna modifica a motore, CTE, PUN, servizio dati ufficiali, database o Vercel. I 26 file esclusi sono intatti.
 
-**Stato**: P12 resta **MITIGATO NON RISOLTO** finché la correzione non è collaudata in Preview. Il commit è indicato al §6.
+**Commit**: `8976dd1` (codice, test e registro), più il commit di questa riga; un solo push su `feature/access-management-v1` da `cbbdd72`.
+
+**Stato**: P12 resta **MITIGATO NON RISOLTO** finché la correzione non è collaudata in Preview.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 
