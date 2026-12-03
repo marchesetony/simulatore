@@ -33,7 +33,25 @@ export interface BillCurrentSpread {
   readonly referenceBands?: readonly { readonly band: BillSpreadBand; readonly pun: number }[];
   /** BILL: the sale-of-energy table prints the spread; CALCULATED: applied price minus official PUN. */
   readonly source?: "BILL" | "CALCULATED";
+  /** Official GME monthly (monorario) PUN of the billed months, EUR/kWh: shown apart from the band values, never derived from them. */
+  readonly referenceMonthly?: number | null;
+  /** The approved archive records the official PUN comes from, one per billed month. */
+  readonly referenceSources?: readonly OfficialPunSource[];
+  /** The PUN the seller prints on the bill, EUR/kWh: for comparison only, never used in place of the GME value (Tony 20/11/2026). */
+  readonly declaredPun?: readonly DeclaredPun[];
 }
+
+export interface OfficialPunSource {
+  readonly month: string;
+  readonly recordId: string | null;
+  readonly version: string | null;
+  readonly authority: string | null;
+  readonly sourceId: string | null;
+  readonly name: string | null;
+  readonly url: string | null;
+  readonly status: "APPROVED";
+}
+export interface DeclaredPun { readonly band: BillSpreadBand; readonly pun: number; readonly label: string }
 
 type MarketRates = { readonly f1: number | null; readonly f2: number | null; readonly f3: number | null; readonly monthly: number | null };
 
@@ -148,8 +166,11 @@ function linePrices(source: StructuredBillExtraction["economicChargeLines"]): { 
   return { prices, components };
 }
 
+function officialRecord(records: readonly MarketArchiveRecord[], month: string, isOfficial: (record: MarketArchiveRecord) => boolean): MarketArchiveRecord | null {
+  return records.filter((record) => record.status === "APPROVED" && record.vector === "EE" && record.index === "PUN" && record.month === month && isOfficial(record)).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0] ?? null;
+}
 function ratesFor(records: readonly MarketArchiveRecord[], month: string, isOfficial: (record: MarketArchiveRecord) => boolean): MarketRates | null {
-  const candidate = records.filter((record) => record.status === "APPROVED" && record.vector === "EE" && record.index === "PUN" && record.month === month && isOfficial(record)).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0];
+  const candidate = officialRecord(records, month, isOfficial);
   if (!candidate || candidate.record.vector !== "EE") return null;
   const market = candidate.record;
   const rate = (value: { readonly value: number } | undefined) => value && Number.isFinite(value.value) ? value.value / 1000 : null;
@@ -173,14 +194,59 @@ function missingReason(month: string, asOf: string): Pick<BillCurrentSpread, "st
   return { status: "PUN_MISSING" };
 }
 
+// Tony (20/11/2026, ELIOS settembre 2026): the bill's own time structure decides how the official PUN is shown. An unbanded
+// markup row ("SPREAD 0,012 €/kWh") does not make an offer "a fasce" monorario: the stated structure and the band prices or
+// band PUN printed on the bill decide; only a bill that states or prints nothing by band stays monorario.
+function structureFor(extraction: StructuredBillExtraction, bands: readonly BillSpreadBand[]): BillPunStructure {
+  if (bands.includes("F23")) return "F1_F23";
+  if (bands.some((band) => band === "F2" || band === "F3")) return "F1_F2_F3";
+  const stated = billIndexStructure(extraction);
+  if (stated === "HOURLY") return "HOURLY";
+  if (stated !== "BANDS") return "MONO";
+  const prices = billEnergyPrices(extraction);
+  const text = String(extraction.extendedFacts.find((item) => item.code === "PRICE_TIME_STRUCTURE_RAW" && item.status === "FOUND")?.value ?? "");
+  return /\bF23\b|biorari/i.test(text) || (prices.F23 !== undefined && prices.F2 === undefined && prices.F3 === undefined) ? "F1_F23" : "F1_F2_F3";
+}
+
+const DECLARED_PUN_CODES: Readonly<Record<string, BillSpreadBand>> = { PUN_SINGLE: "F0", PUN_F1: "F1", PUN_F2: "F2", PUN_F3: "F3" };
+/** The PUN the seller prints (formula table or energy rows), per band, in EUR/kWh: information only, never a calculation input. */
+export function billDeclaredPun(extraction: StructuredBillExtraction): readonly DeclaredPun[] {
+  const rows = [
+    ...(extraction.documentPriceRows ?? []).map((row) => ({ code: "", label: row.label, price: row.unitPrice })),
+    ...extraction.economicChargeLines.filter(perKwhLine).map((line) => ({ code: line.code, label: (line.description || line.rawDescription || "").trim(), price: line.unitPrice })),
+  ];
+  const found = new Map<BillSpreadBand, DeclaredPun>();
+  for (const row of rows) {
+    if (!(row.code in DECLARED_PUN_CODES) && !/\bpun\b/i.test(row.label)) continue;
+    // A row that adds the markup or other charges to the index is not the index itself.
+    if (/spread|maggiorazion|\+|dispacciament|perdit|capacit|sbilanc|prezzo energia/i.test(row.label)) continue;
+    const pun = perKwh(decimal(row.price));
+    if (pun === null || pun <= 0 || pun >= 1) continue;
+    const band = bandOf(row.label) ?? DECLARED_PUN_CODES[row.code] ?? "F0";
+    if (!found.has(band)) found.set(band, { band, pun, label: row.label || row.code });
+  }
+  return (["F0", "F1", "F2", "F3", "F23"] as const).flatMap((band) => found.get(band) ?? []);
+}
+
 export function estimateBillSpread(extraction: StructuredBillExtraction | null, months: readonly string[], records: readonly MarketArchiveRecord[], isOfficial: (record: MarketArchiveRecord) => boolean, asOf = new Date().toISOString().slice(0, 10)): BillCurrentSpread | null {
+  const spread = estimateSpread(extraction, months, records, isOfficial, asOf);
+  if (!spread || !extraction) return spread;
+  const candidates = months.map((month) => officialRecord(records, month, isOfficial));
+  const official = candidates.every((record) => record !== null) ? candidates as MarketArchiveRecord[] : null;
+  const monthly = official ? average(official.map((record) => record.record.vector === "EE" && record.record.monthly && Number.isFinite(record.record.monthly.value) ? record.record.monthly.value / 1000 : null)) : null;
+  const sources: OfficialPunSource[] = official ? official.map((record) => ({ month: record.month, recordId: record.record.recordId ?? null, version: record.record.version ?? null, authority: record.record.source?.authority ?? null, sourceId: record.record.source?.sourceId ?? null, name: record.record.source?.name ?? null, url: record.record.source?.url ?? null, status: "APPROVED" })) : [];
+  const declared = billDeclaredPun(extraction);
+  return { ...spread, referenceMonthly: monthly, referenceSources: sources, ...(declared.length ? { declaredPun: declared } : {}) };
+}
+
+function estimateSpread(extraction: StructuredBillExtraction | null, months: readonly string[], records: readonly MarketArchiveRecord[], isOfficial: (record: MarketArchiveRecord) => boolean, asOf: string): BillCurrentSpread | null {
   if (!extraction || extraction.vector.value !== "EE" || months.length === 0) return null;
   const kwh = (field: StructuredBillExtraction["f1Consumption"]) => field.status === "FOUND" && typeof field.value === "number" ? field.value : 0;
   const consumption = { F1: kwh(extraction.f1Consumption), F2: kwh(extraction.f2Consumption), F3: kwh(extraction.f3Consumption) };
   // A printed markup row is the spread only when the index itself is billed on its own row; otherwise
   // (e.g. "Prezzo Netto" + "Contributo sui consumi") the spread is the applied price minus the official PUN.
   const indexRow = extraction.economicChargeLines.some((line) => PUN_LINE_CODES.has(line.code) || /\bpun\b|indice|index/i.test(lineText(line)) || CONTRIBUTION_LINE.test(lineText(line)));
-  const structureOf = (bands: readonly BillSpreadBand[]): BillPunStructure => bands.includes("F23") ? "F1_F23" : bands.some((band) => band === "F2" || band === "F3") ? "F1_F2_F3" : hourlyIndex(extraction) ? "HOURLY" : "MONO";
+  const structureOf = (bands: readonly BillSpreadBand[]): BillPunStructure => structureFor(extraction, bands);
   // The formula table read from the PDF prints the markup row itself: that row is the spread.
   const markupRows = (extraction.documentPriceRows ?? []).filter((row) => SPREAD_LINE.test(row.label) && !/dispacciament|perdit|capacit|sbilanc|\bpun\b/i.test(row.label));
   if (markupRows.length) {

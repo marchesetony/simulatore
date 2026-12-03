@@ -348,6 +348,32 @@ function referencePun(bill: BillDocumentModel): ReactNode {
   if (spread.structure === "MONO" || !spread.referenceBands?.length) return <>{PUN.format(spread.referencePun)} €/kWh <small className="quote-spread-detail">{months} (PUN mensile)</small></>;
   return <>{spread.referenceBands.map((item) => `${item.band} ${PUN.format(item.pun)}`).join(" · ")} €/kWh <small className="quote-spread-detail">{months}</small></>;
 }
+// Tony (20/11/2026, "PUN esclusivamente da archivio ufficiale GME"): the official monthly PUN and the F1/F2/F3 values are shown
+// apart, each with source, period and state of the archive record; the PUN the seller prints is shown as read, on its own row
+// (bill-read-details.ts), for comparison only. A missing GME month is said as missing: the bill's PUN never takes its place.
+function officialPunFacts(bill: BillDocumentModel): readonly CalculatedFact[] {
+  const spread = bill.currentSpread;
+  const missing = { section: "CONTRACT" as const, secondary: true, label: "PUN GME del mese di riferimento", value: referencePun(bill), note: "Dall'archivio GME, non dalla fattura" };
+  if (!spread || !spread.months.length || !spread.referenceSources?.length) return [missing];
+  const months = spread.months.map((month) => MONTH_NAME.format(new Date(`${month}-01T00:00:00Z`))).join(", ");
+  const source = spread.referenceSources.map((item) => `${item.name || item.sourceId || "GME"}${item.version ? `, versione ${item.version}` : ""}`).filter((item, index, all) => all.indexOf(item) === index).join("; ");
+  const note = `Archivio ufficiale GME, dato approvato: ${source}. Non dalla fattura${declaredPunComparison(bill)}`;
+  const bands = spread.referenceBands?.length ? spread.referenceBands.map((item) => `${item.band} ${PUN.format(item.pun)}`).join(" · ") : null;
+  return [
+    { section: "CONTRACT" as const, secondary: true, label: "PUN GME mensile (monorario)", value: spread.referenceMonthly == null ? `${months}: non presente in archivio` : <>{PUN.format(spread.referenceMonthly)} €/kWh <small className="quote-spread-detail">{months}</small></>, note },
+    { section: "CONTRACT" as const, secondary: true, label: "PUN GME per fasce", value: bands === null ? `${months}: non presente in archivio` : <>{bands} €/kWh <small className="quote-spread-detail">{months}</small></>, note },
+  ];
+}
+// The seller's PUN is shown as read in "Dati letti"; here only whether it matches the official value.
+function declaredPunComparison(bill: BillDocumentModel): string {
+  const declared = bill.currentSpread?.declaredPun ?? [];
+  if (!declared.length) return "";
+  const official = new Map<string, number>((bill.currentSpread?.referenceBands ?? []).map((item) => [item.band, item.pun]));
+  if (bill.currentSpread?.referenceMonthly != null) official.set("F0", bill.currentSpread.referenceMonthly);
+  if (!declared.every((item) => official.has(item.band))) return "";
+  const differences = declared.flatMap((item) => { const gme = official.get(item.band) as number; return Math.abs(item.pun - gme) < 0.000005 ? [] : [`${item.band === "F0" ? "mensile" : item.band} ${item.pun > gme ? "+" : ""}${PUN.format(item.pun - gme)}`]; });
+  return differences.length ? `. PUN dichiarato dal venditore diverso (${differences.join(" · ")} €/kWh)` : ". PUN dichiarato dal venditore uguale";
+}
 const STRUCTURE_LABEL: Record<string, string> = { MONO: "Monorario", F1_F2_F3: "A fasce (F1, F2, F3)", F1_F23: "Biorario (F1 e F23)", HOURLY: "PUN orario (consumi letti in F1, F2, F3)" };
 // How the index is applied over time: one price, three bands, F1/F23, peak and off-peak, or hourly.
 function punStructure(bill: BillDocumentModel): string {
@@ -401,7 +427,7 @@ function calculatedFacts(bill: BillDocumentModel): readonly CalculatedFact[] {
     { section: "SUPPLY", noteShown: true, label: "Segmento cliente", value: type === "RESIDENTIAL" ? <span className="cte-segment-consumer">Consumer</span> : type === "NON_RESIDENTIAL" ? <span className="cte-segment-business">Business</span> : "Non determinato", note: "Classificazione del simulatore" },
     ...(withoutOfferBox(bill) ? [{ section: "CONTRACT" as const, label: "Box dell'offerta", value: NOT_IN_DETAIL, note: "Fattura di dettaglio" }] : []),
     ...(printed.priceType ? [] : [{ section: "CONTRACT" as const, label: "Tipo di prezzo", value: priceType(bill), note: "Classificazione del simulatore: tipologia non stampata" }]),
-    ...(indexedBill(bill) && !gas ? [{ section: "CONTRACT" as const, secondary: true, label: "PUN GME del mese di riferimento", value: referencePun(bill), note: "Dall'archivio GME, non dalla fattura" }] : []),
+    ...(indexedBill(bill) && !gas ? officialPunFacts(bill) : []),
     ...(indexedBill(bill) ? [
       // The printed spread comes first (contract section); the one calculated from the PUN only when the bill does not print it.
       ...(printed.spread ? [] : [{ section: "CONTRACT" as const, label: `Spread sul ${index}`, value: gas ? "Non calcolato per il gas" : billSpread(bill), note: "Prezzo dell'energia letto meno il PUN GME: lo spread contrattuale non è stampato" }]),

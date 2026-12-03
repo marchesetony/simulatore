@@ -3,6 +3,7 @@ import type { StructuredBillEconomicChargeLine, StructuredBillField, StructuredB
 import type { SupplyProfileField } from "../ingestion/bill-supply-profile";
 import { BANDS_SUM_TOLERANCE_KWH, printedComponentChecks, withoutPrintedTotals } from "../reading/bill-reader-checks";
 import { formatKwh } from "./format";
+import { billDeclaredPun } from "../market/bill-spread";
 import { isReactiveEnergy } from "../foundation/bill-economic-analysis";
 import { summaryDetailComparison } from "../quote/receipt";
 import { ANNUAL_ESTIMATE_LABEL } from "../calculation/annual-consumption";
@@ -185,6 +186,15 @@ function pcvRows(bill: Bill, pcvLines: readonly StructuredBillEconomicChargeLine
   return [{ ...printed, value: `${euro(round2(price))}/mese` }, { ...printed, label: PRINTED }];
 }
 
+// Tony (20/11/2026, "PUN esclusivamente da archivio ufficiale GME"): the PUN the seller prints is shown as read, on its own
+// row, for comparison with the official GME value; it never enters the calculation and never fills a missing GME month.
+function declaredPunRows(bill: Bill): BillReadRow[] {
+  const declared = bill.structuredBill ? billDeclaredPun(bill.structuredBill) : [];
+  if (!declared.length) return [];
+  const value = `${declared.map((item) => `${item.band === "F0" ? "Mensile" : item.band} ${item.pun.toLocaleString("it-IT", { minimumFractionDigits: 5, maximumFractionDigits: 6 })}`).join(" · ")} €/kWh`;
+  return [{ label: "PUN dichiarato dal venditore", value, state: "READ", note: "Dalla fattura, solo per confronto: il calcolo usa sempre il PUN ufficiale GME" }];
+}
+
 function contractSection(bill: Bill, calculated: readonly BillReadRow[]): BillReadSection {
   const sb = bill.structuredBill;
   const box = sb?.documentOfferBox ?? null;
@@ -207,6 +217,7 @@ function contractSection(bill: Bill, calculated: readonly BillReadRow[]): BillRe
     row(bill, "Indice", fact(bill, "INDEX_NAME")?.value ?? box?.indexName ?? null, ["indice"]),
     // Tony (10/11): the printed spread is shown as printed, never replaced by the one calculated from the PUN.
     row(bill, "Spread contrattuale (stampato)", fact(bill, "SPREAD")?.value ?? box?.spread ?? null, ["spread"]),
+    ...declaredPunRows(bill),
     ...pcvRows(bill, pcvLines, pcvFact, pcvUnit),
     ...lines(bill, ...COMMERCIAL_CODES).map((line): BillReadRow => ({ label: line.rawDescription || line.description, value: lineText(line), state: line.status === "NEEDS_REVIEW" ? "REVIEW" : "READ", note: line.status === "NEEDS_REVIEW" ? TO_CHECK : "Altro corrispettivo commerciale letto" })),
     ...calculated,
