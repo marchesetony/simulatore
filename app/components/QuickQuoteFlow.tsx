@@ -1356,6 +1356,9 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false, openReq
   }, [openRequest]);
 
   // Confirms what was read, saves what the user corrected, approves the bill and moves on to the offers.
+  // Tony (3/12/2026, "ACQUISIZIONE AUTOMATICA CLIENTI"): once the bill is validated the customer is found or created and linked
+  // when the match is certain (server: autoAcquireBill). It never stops the simulation: its outcome is in «Clienti».
+  const acquireCustomer = (billId: string) => { void requestJson("/api/customers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "AUTO_ACQUIRE", billId }) }).catch(() => undefined); };
   const confirm = async () => {
     if (!draft || readonly || pending) return;
     const submission = reviewSubmission(FIELDS.map((field) => field.name), values, draft.fields);
@@ -1369,6 +1372,7 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false, openReq
       // An already approved bill with nothing corrected goes straight to the CTE search.
       if (draft.currentApprovedVersionId && draft.currentApprovedVersionId === draft.currentVersionId && FIELDS.every((field) => machineValue(field.name) === (draft.fields[field.name]?.value ?? ""))) {
         moveSearch((steps) => endStep(endStep(steps, "confirm", "skipped", Date.now(), "dati già confermati"), "approve", "skipped", Date.now(), "bolletta già approvata"));
+        acquireCustomer(draft.id);
         setDraft(null); setPending(undefined); await loadOffers(draft.id, true); return;
       }
       const unchanged = submission.confirm;
@@ -1381,6 +1385,7 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false, openReq
       moveSearch((steps) => startStep(endStep(steps, "confirm", "done", Date.now(), corrected ? `${corrected === 1 ? "1 correzione salvata" : `${corrected} correzioni salvate`}` : undefined), "approve", Date.now()));
       current = (await requestJson<{ readonly document: BillDocumentModel }>(`/api/bills/${encodeURIComponent(current.id)}`, { method: "PATCH", body: JSON.stringify({ operation: "approve", versionId: current.currentVersionId }) })).document;
       moveSearch((steps) => endStep(steps, "approve", "done", Date.now()));
+      acquireCustomer(current.id);
       setDraft(null); void loadArchive();
       setPending(undefined);
       await loadOffers(current.id, true);

@@ -1,16 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AuthenticatedPrincipal } from "../auth/types";
 import type { TenantRecord, TenantRecordRepository } from "../persistence/types";
 import type { BillDocument, BillRepository } from "../foundation/real-bill";
 import type { BillVisibilityScope } from "../foundation/bill-visibility";
 import type { CustomerBillFact } from "../ui/customer-registry";
-import type { BillLinkRecord, BillReadSummary, CustomerCategory, CustomerContacts, CustomerKind, CustomerRecord, CustomerView, FieldChange, ProposalLink, RegistryAnomaly, RegistryChange, RegistryView, SimulationLink, SupplyHolder, SupplyRecord, SupplyTechnical } from "./model";
+import type { AcquisitionPlan, BillLinkRecord, BillReadSummary, CustomerCategory, CustomerContacts, CustomerKind, CustomerRecord, CustomerView, FieldChange, ProposalLink, RegistryAnomaly, RegistryChange, RegistryView, SimulationLink, SupplyHolder, SupplyRecord, SupplyTechnical } from "./model";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { authorizePrincipal } from "../auth/authorization.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { billInScope } from "../foundation/bill-visibility.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { customerBillFact } from "../foundation/customer-registry.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { planAcquisition } from "./acquisition.ts";
 
 /**
  * Tony (24/11/2026, "FASE 2: ANAGRAFICA CLIENTI E POD"): persistent customer registry of a company.
@@ -163,13 +165,31 @@ function duplicateIdentifier(loaded: Loaded, taxCode: string | null, vatNumber: 
   return loaded.customers.find((record) => record.payload.customerId !== except && ((taxCode && (record.payload.taxCode === taxCode || record.payload.vatNumber === taxCode)) || (vatNumber && (record.payload.vatNumber === vatNumber || record.payload.taxCode === vatNumber))));
 }
 
+/**
+ * Tony (3/12/2026, "ACQUISIZIONE AUTOMATICA CLIENTI", punto 6): a customer with a codice fiscale / partita IVA and every POD/PDR
+ * get a record id derived from the company and the identifier. The store writes a new record only if the id is free (insert on
+ * the primary key), so two creations of the same identifier at the same time, from two screens or a repeated elaboration,
+ * cannot both succeed: the second one finds the first. Records created before keep their id and are found by the check above.
+ */
+function stableId(prefix: "cus" | "sup", tenantId: string, key: string): string { return `${prefix}_${createHash("sha256").update(`${tenantId}\u0000${key}`).digest("hex").slice(0, 32)}`; }
+const randomId = (prefix: "cus" | "sup") => `${prefix}_${randomUUID().replace(/-/g, "")}`;
+/**
+ * A write that may have been refused because the record exists or was written meanwhile: the local store names it, the
+ * database reports the exception raised by runtime_put_record (P0001) or the primary key (23505). It is only a reason to read
+ * again: the caller reports a duplicate only if the new reading shows one, otherwise the original error stands.
+ */
+function isCollision(error: unknown): boolean { return error instanceof Error && /PERSISTENCE_RECORD_ALREADY_EXISTS|PERSISTENCE_VERSION_CONFLICT|PERSISTENCE_APPEND_ONLY_CONFLICT|^P0001$|^23505$|duplicate key/.test(error.message); }
+
+/** Internal options, never read from the request: what the automatic acquisition marks in history and audit. */
+export interface RegistryWriteOptions { readonly automatic?: boolean }
+
 function contactsOf(value: unknown): CustomerContacts {
   const input = (value ?? {}) as Record<string, unknown>;
   if (typeof input !== "object" || Array.isArray(input)) throw new RegistryError("CUSTOMER_FIELD_INVALID", 400);
   return { email: emailOf(input.email), phone: phoneOf(input.phone), postalAddress: text(input.postalAddress) };
 }
 
-export async function createCustomer(context: RegistryContext, input: Record<string, unknown>): Promise<CustomerRecord> {
+export async function createCustomer(context: RegistryContext, input: Record<string, unknown>, options: RegistryWriteOptions = {}): Promise<CustomerRecord> {
   if (!authorizePrincipal(context.principal, "OPERATE").allowed) throw new RegistryError("AUTHORIZATION_DENIED", 403);
   const loaded = await load(context);
   const name = text(input.name);
@@ -179,13 +199,27 @@ export async function createCustomer(context: RegistryContext, input: Record<str
   const existing = duplicateIdentifier(loaded, taxCode, vatNumber, null);
   if (existing) throw new RegistryError("CUSTOMER_ALREADY_REGISTERED", 409, visibleCustomerIds(context, loaded).has(existing.payload.customerId) ? { customerId: existing.payload.customerId } : {});
   const now = context.now(); const by = context.principal.userId;
+  const key = vatNumber ?? taxCode;
+  const stable = key ? stableId("cus", context.principal.tenantId, key) : null;
+  const taken = stable ? await context.repositories.customers.get(context.principal.tenantId, stable) : null;
+  // Written meanwhile with the same identifier: a duplicate. Taken by a customer whose identifier was later corrected: a random id.
+  if (taken && [taken.payload.taxCode, taken.payload.vatNumber].some((value) => value && (value === taxCode || value === vatNumber))) throw new RegistryError("CUSTOMER_ALREADY_REGISTERED", 409, visibleCustomerIds(context, await load(context)).has(taken.payload.customerId) ? { customerId: taken.payload.customerId } : {});
+  const customerId = stable && !taken ? stable : randomId("cus");
   const customer: CustomerRecord = {
-    customerId: `cus_${randomUUID().replace(/-/g, "")}`, tenantId: context.principal.tenantId, kind: kindOf(input.kind), name, taxCode, vatNumber,
+    customerId, tenantId: context.principal.tenantId, kind: kindOf(input.kind), name, taxCode, vatNumber,
     category: categoryOf(input.category), contacts: contactsOf(input.contacts), ownerUserId: by, createdAt: now, createdBy: by, updatedAt: now, updatedBy: by,
     history: [{ at: now, by, action: "CREATED", changes: {}, reason: text(input.reason) }],
   };
-  await context.audit({ action: "CUSTOMER_CREATED", resourceType: "CUSTOMER", resourceId: customer.customerId, metadata: { kind: customer.kind, withTaxCode: Boolean(taxCode), withVatNumber: Boolean(vatNumber) } });
-  await context.repositories.customers.put({ tenantId: customer.tenantId, recordId: customer.customerId, payload: customer, now });
+  await context.audit({ action: "CUSTOMER_CREATED", resourceType: "CUSTOMER", resourceId: customer.customerId, metadata: { kind: customer.kind, withTaxCode: Boolean(taxCode), withVatNumber: Boolean(vatNumber), automatic: options.automatic === true } });
+  try { await context.repositories.customers.put({ tenantId: customer.tenantId, recordId: customer.customerId, payload: customer, now }); }
+  catch (error) {
+    if (!isCollision(error)) throw error;
+    // Created meanwhile by another request: the existing customer is returned to the caller, as for any duplicate.
+    const reloaded = await load(context);
+    const again = duplicateIdentifier(reloaded, taxCode, vatNumber, null);
+    if (!again) throw error;
+    throw new RegistryError("CUSTOMER_ALREADY_REGISTERED", 409, visibleCustomerIds(context, reloaded).has(again.payload.customerId) ? { customerId: again.payload.customerId } : {});
+  }
   return customer;
 }
 
@@ -221,7 +255,7 @@ function technicalOf(value: unknown, current?: SupplyTechnical): SupplyTechnical
   return { voltageLevel: pick("voltageLevel", (raw) => text(raw, 20)), powerKw: pick("powerKw", numberOf), annualConsumption: pick("annualConsumption", numberOf), distributor: pick("distributor", (raw) => text(raw, 120)) };
 }
 
-export async function addSupply(context: RegistryContext, customerId: string, input: Record<string, unknown>): Promise<SupplyRecord> {
+export async function addSupply(context: RegistryContext, customerId: string, input: Record<string, unknown>, options: RegistryWriteOptions = {}): Promise<SupplyRecord> {
   const loaded = await load(context);
   const customer = await visibleCustomer(context, loaded, idOf(customerId, "CUSTOMER_NOT_FOUND"));
   if (!editable(context, customer.payload.ownerUserId)) throw new RegistryError("AUTHORIZATION_DENIED", 403);
@@ -231,13 +265,23 @@ export async function addSupply(context: RegistryContext, customerId: string, in
   const existing = loaded.supplies.find((record) => record.payload.reference === reference);
   if (existing) throw new RegistryError("SUPPLY_ALREADY_REGISTERED", 409, visibleSupplyIds(context, loaded, visibleCustomerIds(context, loaded)).has(existing.payload.supplyId) ? { supplyId: existing.payload.supplyId } : {});
   const now = context.now(); const by = context.principal.userId;
+  const stable = stableId("sup", context.principal.tenantId, reference);
+  const taken = await context.repositories.customerSupplies.get(context.principal.tenantId, stable);
+  if (taken && taken.payload.reference === reference) throw new RegistryError("SUPPLY_ALREADY_REGISTERED", 409, visibleSupplyIds(context, loaded, visibleCustomerIds(context, loaded)).has(taken.payload.supplyId) ? { supplyId: taken.payload.supplyId } : {});
   const supply: SupplyRecord = {
-    supplyId: `sup_${randomUUID().replace(/-/g, "")}`, tenantId: context.principal.tenantId, vector, reference, address: text(input.address), technical: technicalOf(input.technical),
+    supplyId: taken ? randomId("sup") : stable, tenantId: context.principal.tenantId, vector, reference, address: text(input.address), technical: technicalOf(input.technical),
     holders: [{ customerId: customer.payload.customerId, from: dateOf(input.from), to: null, recordedAt: now, recordedBy: by, reason: null }],
     ownerUserId: by, createdAt: now, createdBy: by, updatedAt: now, updatedBy: by, history: [{ at: now, by, action: "CREATED", changes: { holder: { from: null, to: customer.payload.customerId } }, reason: text(input.reason) }],
   };
-  await context.audit({ action: "SUPPLY_CREATED", resourceType: "SUPPLY", resourceId: supply.supplyId, metadata: { vector, customerId: customer.payload.customerId } });
-  await context.repositories.customerSupplies.put({ tenantId: supply.tenantId, recordId: supply.supplyId, payload: supply, now });
+  await context.audit({ action: "SUPPLY_CREATED", resourceType: "SUPPLY", resourceId: supply.supplyId, metadata: { vector, customerId: customer.payload.customerId, automatic: options.automatic === true } });
+  try { await context.repositories.customerSupplies.put({ tenantId: supply.tenantId, recordId: supply.supplyId, payload: supply, now }); }
+  catch (error) {
+    if (!isCollision(error)) throw error;
+    const reloaded = await load(context);
+    const again = reloaded.supplies.find((record) => record.payload.reference === reference);
+    if (!again) throw error;
+    throw new RegistryError("SUPPLY_ALREADY_REGISTERED", 409, visibleSupplyIds(context, reloaded, visibleCustomerIds(context, reloaded)).has(again.payload.supplyId) ? { supplyId: again.payload.supplyId } : {});
+  }
   return supply;
 }
 
@@ -279,7 +323,7 @@ export async function changeHolder(context: RegistryContext, supplyId: string, i
 }
 
 /** Links a bill the user may see to a customer and to one of the POD/PDR the customer holds or held; the bill is unchanged. */
-export async function linkBill(context: RegistryContext, input: Record<string, unknown>): Promise<BillLinkRecord> {
+export async function linkBill(context: RegistryContext, input: Record<string, unknown>, options: RegistryWriteOptions = {}): Promise<BillLinkRecord> {
   const loaded = await load(context);
   const billId = idOf(input.billId, "BILL_NOT_FOUND");
   if (!loaded.visibleBillIds.has(billId)) throw new RegistryError("BILL_NOT_FOUND", 404);
@@ -293,10 +337,12 @@ export async function linkBill(context: RegistryContext, input: Record<string, u
   const now = context.now(); const by = context.principal.userId;
   const existing = loaded.links.find((record) => record.payload.billId === billId);
   if (existing && existing.payload.customerId === customer.payload.customerId && existing.payload.supplyId === supply.payload.supplyId) return existing.payload;
+  // The automatic acquisition never moves a bill already linked: only the operator does.
+  if (existing && options.automatic) throw new RegistryError("BILL_ALREADY_LINKED", 409);
   if (existing && !editable(context, customer.payload.ownerUserId)) throw new RegistryError("AUTHORIZATION_DENIED", 403);
   const change: RegistryChange = { at: now, by, action: existing ? "RELINKED" : "LINKED", changes: existing ? { customerId: { from: existing.payload.customerId, to: customer.payload.customerId }, supplyId: { from: existing.payload.supplyId, to: supply.payload.supplyId } } : {}, reason: text(input.reason) };
   const link: BillLinkRecord = { billId, tenantId: context.principal.tenantId, customerId: customer.payload.customerId, supplyId: supply.payload.supplyId, linkedAt: now, linkedBy: by, history: [...(existing?.payload.history ?? []), change] };
-  await context.audit({ action: existing ? "BILL_RELINKED" : "BILL_LINKED", resourceType: "BILL_LINK", resourceId: billId, metadata: { customerId: link.customerId, supplyId: link.supplyId } });
+  await context.audit({ action: existing ? "BILL_RELINKED" : "BILL_LINKED", resourceType: "BILL_LINK", resourceId: billId, metadata: { customerId: link.customerId, supplyId: link.supplyId, automatic: options.automatic === true } });
   await context.repositories.customerBillLinks.put({ tenantId: link.tenantId, recordId: billId, payload: link, ...(existing ? { expectedVersion: existing.version } : {}), now });
   return link;
 }
@@ -318,6 +364,46 @@ export async function createFromBill(context: RegistryContext, input: Record<str
   const supply = await addSupply(context, customer.customerId, { vector: fact.vector, reference: fact.supplyReference, address: fact.supplyAddress, technical: {}, from: null, reason: `da bolletta ${billId}` });
   const link = await linkBill(context, { billId, customerId: customer.customerId, supplyId: supply.supplyId, reason: "creato dalla bolletta" });
   return { customer, supply, link };
+}
+
+/**
+ * Tony (3/12/2026, "ACQUISIZIONE AUTOMATICA CLIENTI"): the automatic acquisition of one bill, run after the operator validated
+ * it. It applies only a certain plan (planAcquisition) with the user's own permissions and perimeter, through the same commands
+ * as the operator (same checks, audit marked automatic, history "acquisizione automatica"). Repeating it changes nothing: a
+ * linked bill is left as it is; if another request wrote meanwhile, the plan is computed again on the new data.
+ */
+export async function autoAcquireBill(context: RegistryContext, input: Record<string, unknown>): Promise<{ readonly plan: AcquisitionPlan; readonly applied: boolean }> {
+  if (!authorizePrincipal(context.principal, "OPERATE").allowed) throw new RegistryError("AUTHORIZATION_DENIED", 403);
+  const billId = idOf(input.billId, "BILL_NOT_FOUND");
+  const reason = `acquisizione automatica dalla bolletta ${billId}`;
+  for (let attempt = 0; ; attempt += 1) {
+    const loaded = await load(context);
+    if (!loaded.visibleBillIds.has(billId)) throw new RegistryError("BILL_NOT_FOUND", 404);
+    const plan = acquisitionPlan(context, loaded, billId);
+    try {
+      if (plan.outcome === "LINK") await linkBill(context, { billId, customerId: plan.customerId, supplyId: plan.supplyId, reason }, { automatic: true });
+      else if (plan.outcome === "ADD_SUPPLY" || plan.outcome === "CREATE") {
+        const fact = customerBillFact(loaded.bills.find((item) => item.id === billId)!);
+        const isVat = /^\d{11}$/.test(fact.taxIdentifier!);
+        const customerId = plan.outcome === "ADD_SUPPLY" ? plan.customerId! : (await createCustomer(context, { kind: isVat || fact.customerType === "NON_RESIDENTIAL" ? "COMPANY" : "PERSON", name: fact.customerName, taxCode: isVat ? null : fact.taxIdentifier, vatNumber: isVat ? fact.taxIdentifier : null, category: fact.customerType, contacts: {}, reason }, { automatic: true })).customerId;
+        const supply = await addSupply(context, customerId, { vector: fact.vector, reference: fact.supplyReference, address: fact.supplyAddress, technical: {}, from: null, reason }, { automatic: true });
+        await linkBill(context, { billId, customerId, supplyId: supply.supplyId, reason }, { automatic: true });
+      } else return { plan, applied: false };
+    } catch (error) {
+      const raced = isCollision(error) || (error instanceof RegistryError && ["CUSTOMER_ALREADY_REGISTERED", "SUPPLY_ALREADY_REGISTERED", "BILL_ALREADY_LINKED"].includes(error.message));
+      // Each race means another request wrote one step (customer, POD or link): the plan is computed again, at most three times.
+      if (raced && attempt < 3) continue;
+      throw error;
+    }
+    return { plan: acquisitionPlan(context, await load(context), billId), applied: true };
+  }
+}
+
+function acquisitionPlan(context: RegistryContext, loaded: Loaded, billId: string): AcquisitionPlan {
+  const facts = loaded.bills.map((bill) => customerBillFact(bill));
+  const fact = facts.find((item) => item.billId === billId)!;
+  const customers = loaded.customers.map((record) => record.payload);
+  return planAcquisition({ fact, customers, supplies: loaded.supplies.map((record) => record.payload), links: loaded.links.map((record) => record.payload), facts, visibleCustomerIds: visibleCustomerIds(context, loaded), canEdit: (customer: CustomerRecord) => editable(context, customer.ownerUserId) });
 }
 
 // ---------- view ----------
@@ -354,10 +440,14 @@ export async function registryView(context: RegistryContext): Promise<RegistryVi
     return { customer, supplies: held, billIds, simulations: simulations.filter((item) => billIds.includes(item.billId)), proposals: proposalLinks.filter((item) => billIds.includes(item.billId)), canEdit: editable(context, customer.ownerUserId) };
   }).sort((a, b) => a.customer.name.localeCompare(b.customer.name, "it", { sensitivity: "base" }) || a.customer.customerId.localeCompare(b.customer.customerId));
 
+  const allFacts = loaded.bills.map((bill) => customerBillFact(bill));
+  const visibleIds = visibleCustomerIds(context, loaded);
+  const allCustomers = loaded.customers.map((record) => record.payload); const allSupplies = loaded.supplies.map((record) => record.payload); const allLinks = loaded.links.map((record) => record.payload);
   const bills: BillReadSummary[] = [...facts.values()].map((fact) => {
     const link = linkByBill.get(fact.billId);
     const suggested = customers.filter((customer) => (fact.taxIdentifier && (customer.taxCode === fact.taxIdentifier || customer.vatNumber === fact.taxIdentifier)) || (fact.supplyReference && supplies.some((supply) => supply.reference === fact.supplyReference && supply.holders.some((holder) => holder.customerId === customer.customerId)))).map((customer) => customer.customerId);
-    return { billId: fact.billId, customerName: fact.customerName, taxIdentifier: fact.taxIdentifier, customerType: fact.customerType, vector: fact.vector, supplyReference: fact.supplyReference, supplyAddress: fact.supplyAddress, supplier: fact.supplier, periodStart: fact.periodStart ?? null, periodEnd: fact.periodEnd, linked: link ? { customerId: link.customerId, supplyId: link.supplyId } : null, suggestedCustomerIds: suggested };
+    return { billId: fact.billId, customerName: fact.customerName, taxIdentifier: fact.taxIdentifier, customerType: fact.customerType, vector: fact.vector, supplyReference: fact.supplyReference, supplyAddress: fact.supplyAddress, supplier: fact.supplier, periodStart: fact.periodStart ?? null, periodEnd: fact.periodEnd, linked: link ? { customerId: link.customerId, supplyId: link.supplyId } : null, suggestedCustomerIds: suggested, approved: fact.approved,
+      acquisition: planAcquisition({ fact, customers: allCustomers, supplies: allSupplies, links: allLinks, facts: allFacts, visibleCustomerIds: visibleIds, canEdit: (customer: CustomerRecord) => editable(context, customer.ownerUserId) }) };
   }).sort((a, b) => Number(Boolean(a.linked)) - Number(Boolean(b.linked)) || (b.periodEnd ?? "").localeCompare(a.periodEnd ?? ""));
 
   return { customers: views, orphanSupplies: supplies.filter((supply) => !supply.holders.some((holder) => holder.to === null)), bills, anomalies: registryAnomalies(customers, supplies, links, facts), canCreate: authorizePrincipal(context.principal, "OPERATE").allowed };

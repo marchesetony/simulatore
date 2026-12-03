@@ -6,7 +6,7 @@ import { billVisibilityScope } from "../foundation/bill-visibility.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { recordRuntimeAudit } from "../persistence/audit.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { addSupply, changeHolder, createCustomer, createFromBill, linkBill, RegistryError, updateCustomer, updateSupply } from "./registry.ts";
+import { addSupply, autoAcquireBill, changeHolder, createCustomer, createFromBill, linkBill, RegistryError, updateCustomer, updateSupply } from "./registry.ts";
 
 // Tony (24/11/2026, "FASE 2: ANAGRAFICA CLIENTI E POD"): what the /api/customers route runs, kept apart so it is tested as served.
 
@@ -29,6 +29,7 @@ export const REGISTRY_MESSAGES: Readonly<Record<string, string>> = {
   DATE_INVALID: "Data non valida.", SUPPLY_NOT_HELD_BY_CUSTOMER: "Il POD/PDR non è (né è stato) intestato a questo cliente.",
   BILL_SUPPLY_MISMATCH: "Il POD letto nella bolletta è diverso da quello scelto: la bolletta non viene collegata.",
   BILL_HOLDER_NOT_READ: "Intestatario non letto nella bolletta: crea il cliente a mano.", BILL_SUPPLY_NOT_READ: "POD/PDR non letto nella bolletta: crea il cliente e il POD a mano.",
+  BILL_ALREADY_LINKED: "La bolletta è già collegata: il collegamento automatico non la sposta.",
   CUSTOMER_ACTION_INVALID: "Operazione non riconosciuta.", PERSISTENCE_VERSION_CONFLICT: "Il dato è stato modificato da un altro utente: ricarica e riprova.",
   HIERARCHY_STORAGE_UNAVAILABLE: "Archivio anagrafica non disponibile.",
 };
@@ -54,6 +55,8 @@ export async function runRegistryAction(context: RegistryContext, body: unknown)
     case "CHANGE_HOLDER": return { supply: await changeHolder(context, String(input.supplyId ?? ""), input) };
     case "LINK_BILL": return { link: await linkBill(context, input) };
     case "CREATE_FROM_BILL": return await createFromBill(context, input);
+    // Tony (3/12/2026, "ACQUISIZIONE AUTOMATICA CLIENTI"): applies only a certain match; otherwise says why it is left to the operator.
+    case "AUTO_ACQUIRE": return await autoAcquireBill(context, input);
     default: throw new RegistryError("CUSTOMER_ACTION_INVALID", 400);
   }
 }

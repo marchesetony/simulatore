@@ -1,7 +1,9 @@
 "use client";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { requestJson, UiApiError } from "../lib/ui/client";
-import type { BillReadSummary, RegistryView } from "../lib/customers/model";
+import type { AcquisitionOutcome, AcquisitionPlan, BillReadSummary, RegistryView } from "../lib/customers/model";
+
+const AUTOMATIC: readonly AcquisitionOutcome[] = ["LINK", "ADD_SUPPLY", "CREATE"];
 
 // Tony (3/12/2026, "MODULO CLIENTI", passo 2): the link between a bill and a customer, shared by «Dati letti» and the Clienti
 // screen. It only proposes what the server already finds (codice fiscale / partita IVA or POD read on the bill,
@@ -59,9 +61,11 @@ export function CustomerBillLink({ bill, view, busy, readonly, onAction }: { rea
 
 /**
  * Tony (3/12/2026, "MODULO CLIENTI", passo 2): the «Cliente» box of «Dati letti». It reads the registry the user may see
- * (/api/customers), shows whether this bill is linked and proposes the link or a new customer from the data read, each confirmed
- * by the operator. It never stops the flow: if the registry cannot be read the box says so and «Cerca le CTE utilizzabili»
- * works as before.
+ * (/api/customers) and shows whether this bill is linked. It never stops the flow: if the registry cannot be read the box says
+ * so and «Cerca le CTE utilizzabili» works as before.
+ * Tony (3/12/2026, "ACQUISIZIONE AUTOMATICA CLIENTI"): once the bill is confirmed, a certain match is applied by itself (once per
+ * bill on this screen; the server repeats nothing); before the confirmation the box says when it will happen; an uncertain case
+ * says why and offers the manual link or creation, each confirmed by the operator.
  */
 export function BillCustomerBox({ billId, readonly }: { readonly billId: string; readonly readonly: boolean }): ReactNode {
   const [view, setView] = useState<RegistryView | null>(null);
@@ -69,6 +73,7 @@ export function BillCustomerBox({ billId, readonly }: { readonly billId: string;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const tried = useRef(new Set<string>());
   useEffect(() => {
     let current = true;
     requestJson<RegistryView>("/api/customers")
@@ -78,17 +83,31 @@ export function BillCustomerBox({ billId, readonly }: { readonly billId: string;
   }, [billId, attempt]);
   const run = useCallback(async (body: Record<string, unknown>) => {
     setBusy(true); setNotice(null);
-    try { await requestJson("/api/customers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); setNotice({ ok: true, text: body.action === "CREATE_FROM_BILL" ? "Cliente creato e bolletta collegata." : "Bolletta collegata." }); setAttempt((value) => value + 1); }
+    try {
+      const result = await requestJson<{ readonly plan?: AcquisitionPlan; readonly applied?: boolean }>("/api/customers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      setNotice(body.action === "AUTO_ACQUIRE" ? (result.applied ? { ok: true, text: "Collegata automaticamente." } : null) : { ok: true, text: body.action === "CREATE_FROM_BILL" ? "Cliente creato e bolletta collegata." : "Bolletta collegata." });
+      setAttempt((value) => value + 1);
+    }
     catch (cause) { setNotice({ ok: false, text: cause instanceof UiApiError ? cause.message : "Operazione non riuscita: riprova." }); }
     finally { setBusy(false); }
   }, []);
   const bill = view?.bills.find((item) => item.billId === billId) ?? null;
+  const automatic = Boolean(bill && AUTOMATIC.includes(bill.acquisition.outcome));
+  useEffect(() => {
+    if (!bill || !automatic || readonly || !view?.canCreate || tried.current.has(bill.billId)) return;
+    tried.current.add(bill.billId);
+    void run({ action: "AUTO_ACQUIRE", billId: bill.billId });
+  }, [bill, automatic, readonly, view?.canCreate, run]);
+  const plan = bill?.acquisition ?? null;
   return <section className="bill-read-section customer-box" aria-label="Cliente">
     <h4>Cliente</h4>
     {failure ? <p className="muted">{failure} Puoi proseguire con la simulazione e collegare il cliente in seguito dalla sezione Clienti.</p>
       : !view ? <p className="muted" role="status">Ricerca del cliente…</p>
-      : !bill ? <p className="muted">Bolletta non presente nell&apos;anagrafica visibile.</p>
-      : <CustomerBillLink bill={bill} view={view} busy={busy} readonly={readonly} onAction={(body) => void run(body)} />}
+      : !bill || !plan ? <p className="muted">Bolletta non presente nell&apos;anagrafica visibile.</p>
+      : bill.linked ? <CustomerBillLink bill={bill} view={view} busy={busy} readonly={readonly} onAction={(body) => void run(body)} />
+      : plan.outcome === "WAITING" ? <p className="muted">{plan.message}</p>
+      : automatic ? <p className="muted" role="status">{busy ? "Collegamento automatico in corso…" : plan.message}</p>
+      : <><p className="customer-exception">{plan.message}</p><CustomerBillLink bill={bill} view={view} busy={busy} readonly={readonly} onAction={(body) => void run(body)} /></>}
     {notice ? <p className={notice.ok ? "inline-success" : "warning-text"} role={notice.ok ? "status" : "alert"}>{notice.text}</p> : null}
     {bill && !bill.linked ? <p className="muted customer-box-note">Facoltativo: la simulazione prosegue anche senza cliente collegato.</p> : null}
   </section>;

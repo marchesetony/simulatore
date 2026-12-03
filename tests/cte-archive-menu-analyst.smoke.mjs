@@ -24,7 +24,8 @@ for (const role of ["ADMIN", "ANALYST", "VIEWER"]) assert.ok(menu(role).includes
 assert.doesNotMatch(shell, /Clienti e Forniture|Clienti e POD/, "the 24/11 combined module stays gone");
 assert.match(shell, /<CustomerRegistryPanel /, "«Clienti» is its own screen (3/12/2026)");
 assert.deepEqual(shell.match(/label: "Archivio bollette"/g), ['label: "Archivio bollette"'], "una sola voce Archivio bollette");
-assert.deepEqual(menu("ADMIN"), ["quote", "customers", "archive", "proposals", "cte", "market", "chain", "access"], "Amministratore: Archivio bollette in più");
+// Tony (3/12/2026, "ANAGRAFICA AZIENDA E LOGO"): the company administrator has its own «Azienda» entry for data and logo.
+assert.deepEqual(menu("ADMIN"), ["quote", "customers", "archive", "proposals", "company", "cte", "market", "chain", "access"], "Amministratore: Archivio bollette e Azienda in più");
 assert.deepEqual(menu("ANALYST"), ["quote", "customers", "archive", "proposals", "cte"], "Direttore/Area Manager: Archivio CTE e Archivio bollette");
 assert.deepEqual(menu("VIEWER"), ["quote", "customers", "archive", "proposals"], "Agente: Archivio bollette (solo le sue)");
 assert.deepEqual(menu("ADMIN", "tenant_piattaforma"), ["dashboard", "access", "system"], "Piattaforma: invariata");

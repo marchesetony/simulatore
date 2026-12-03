@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { requestJson, UiApiError } from "../lib/ui/client";
-import { CUSTOMER_CATEGORY_LABEL, CUSTOMER_KIND_LABEL, searchBillSummaries, searchCustomerViews, type BillReadSummary, type CustomerView, type RegistryView, type SupplyRecord } from "../lib/customers/model";
+import { CUSTOMER_CATEGORY_LABEL, CUSTOMER_KIND_LABEL, searchBillSummaries, searchCustomerViews, type AcquisitionOutcome, type AcquisitionPlan, type BillReadSummary, type CustomerView, type RegistryView, type SupplyRecord } from "../lib/customers/model";
 import { CustomerBillLink } from "./CustomerBillLink";
 
 // Tony (24/11/2026, "FASE 2: ANAGRAFICA CLIENTI E POD"): persistent customer registry. The server decides everything (company,
@@ -129,7 +129,7 @@ export function CustomerPage({ view, names, bills, busy, readonly, onForm, onBac
         {view.billIds.length ? <ul className="customer-list-plain">{view.billIds.map((billId) => <li key={billId} className="customer-line">
           <span>{billLine(bills.get(billId), billId)}</span>
           {onOpenBill && bills.has(billId) ? <button className="button compact secondary" type="button" onClick={() => onOpenBill(billId)}>Apri per simulare</button> : null}
-        </li>)}</ul> : <p className="muted">Nessuna bolletta collegata: collegala da «Dati letti» o da «Bollette da collegare».</p>}
+        </li>)}</ul> : <p className="muted">Nessuna bolletta collegata: le bollette si collegano da sole quando confermi i dati letti.</p>}
       </section>
       <section className="bill-read-section" aria-label="Simulazioni e proposte"><h4>Simulazioni e proposte</h4>
         <p className="customer-item-title">Simulazioni ({view.simulations.length})</p>
@@ -143,6 +143,7 @@ export function CustomerPage({ view, names, bills, busy, readonly, onForm, onBac
 }
 
 type Tab = "customers" | "toLink";
+const AUTOMATIC: readonly AcquisitionOutcome[] = ["LINK", "ADD_SUPPLY", "CREATE"];
 
 export default function CustomerRegistryPanel({ readonly = false, onOpenBill }: { readonly readonly?: boolean; readonly onOpenBill?: (billId: string) => void }): ReactNode {
   const [load, setLoad] = useState<Load>({ status: "loading" });
@@ -164,8 +165,8 @@ export default function CustomerRegistryPanel({ readonly = false, onOpenBill }: 
   const run = useCallback(async (body: Record<string, unknown>) => {
     setBusy(true); setNotice(null);
     try {
-      const result = await requestJson<{ readonly customer?: { readonly customerId: string } }>("/api/customers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      setForm(null); setNotice({ ok: true, text: "Salvato." });
+      const result = await requestJson<{ readonly customer?: { readonly customerId: string }; readonly plan?: AcquisitionPlan; readonly applied?: boolean }>("/api/customers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      setForm(null); setNotice(result.plan ? { ok: result.applied === true, text: result.applied ? "Bolletta collegata automaticamente." : result.plan.message } : { ok: true, text: "Salvato." });
       if (body.action === "CREATE_CUSTOMER" && result.customer) { setOpenId(result.customer.customerId); setTab("customers"); }
       reload();
     } catch (cause) { setNotice({ ok: false, text: message(cause) }); }
@@ -175,7 +176,11 @@ export default function CustomerRegistryPanel({ readonly = false, onOpenBill }: 
   const shown = useMemo(() => view ? searchCustomerViews(view.customers, query) : [], [view, query]);
   const names = useMemo(() => new Map((view?.customers ?? []).map((item) => [item.customer.customerId, item.customer.name])), [view]);
   const bills = useMemo(() => new Map((view?.bills ?? []).map((bill) => [bill.billId, bill])), [view]);
-  const toLinkAll = useMemo(() => view ? view.bills.filter((bill) => !bill.linked) : [], [view]);
+  // Tony (3/12/2026, "ACQUISIZIONE AUTOMATICA CLIENTI"): this list holds only the exceptions; bills confirmed before the automatic
+  // acquisition are applied one at a time, never in bulk; bills not yet confirmed wait for their confirmation.
+  const toLinkAll = useMemo(() => view ? view.bills.filter((bill) => bill.acquisition.outcome === "REVIEW") : [], [view]);
+  const ready = useMemo(() => view ? searchBillSummaries(view.bills.filter((bill) => AUTOMATIC.includes(bill.acquisition.outcome)), query) : [], [view, query]);
+  const waiting = view ? view.bills.filter((bill) => bill.acquisition.outcome === "WAITING").length : 0;
   const toLink = useMemo(() => searchBillSummaries(toLinkAll, query), [toLinkAll, query]);
   const opened = view && openId ? view.customers.find((item) => item.customer.customerId === openId) ?? null : null;
   const forms = <>
@@ -184,7 +189,7 @@ export default function CustomerRegistryPanel({ readonly = false, onOpenBill }: 
     {form?.kind === "holder" && view ? <HolderForm supply={form.supply} customers={view.customers} busy={busy} onSubmit={(body) => void run(body)} onCancel={() => setForm(null)} /> : null}
   </>;
   return <div className="content-stack customer-registry">
-    <div className="section-header"><div><p className="eyebrow">CLIENTI</p><h2>Clienti</h2><p className="section-detail">Anagrafica dei clienti dell&apos;azienda con POD/PDR, bollette, simulazioni e proposte. I dati letti nelle bollette sono solo suggerimenti: nessun cliente viene creato, unito o collegato senza conferma.</p></div>
+    <div className="section-header"><div><p className="eyebrow">CLIENTI</p><h2>Clienti</h2><p className="section-detail">Anagrafica dei clienti dell&apos;azienda con POD/PDR, bollette, simulazioni e proposte. Quando confermi i dati letti di una bolletta il cliente viene riconosciuto o creato e collegato da solo, se i dati sono certi; qui restano solo i casi da verificare. Nessun cliente viene unito o spostato in automatico.</p></div>
       {view?.canCreate && !readonly ? <button className="button compact" type="button" disabled={busy} onClick={() => { setOpenId(null); setForm({ kind: "customer", customer: null }); }}>Nuovo cliente</button> : null}</div>
     {notice ? <p className={notice.ok ? "inline-success" : "warning-text"} role={notice.ok ? "status" : "alert"}>{notice.text}</p> : null}
     {load.status === "loading" ? <p className="muted" role="status">Caricamento dei clienti…</p>
@@ -195,7 +200,7 @@ export default function CustomerRegistryPanel({ readonly = false, onOpenBill }: 
           <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Nome, ragione sociale, CF, P. IVA o POD" aria-label="Cerca per nominativo, ragione sociale, codice fiscale, partita IVA o POD/PDR" />
           <div className="customer-tabs" role="tablist" aria-label="Viste">
             <button type="button" role="tab" aria-selected={tab === "customers"} className={tab === "customers" ? "active" : ""} onClick={() => setTab("customers")}>Clienti ({shown.length})</button>
-            <button type="button" role="tab" aria-selected={tab === "toLink"} className={tab === "toLink" ? "active" : ""} onClick={() => setTab("toLink")}>Bollette da collegare ({toLink.length})</button>
+            <button type="button" role="tab" aria-selected={tab === "toLink"} className={tab === "toLink" ? "active" : ""} onClick={() => setTab("toLink")}>Bollette da verificare ({toLink.length})</button>
           </div>
         </section>
         {forms}
@@ -205,13 +210,25 @@ export default function CustomerRegistryPanel({ readonly = false, onOpenBill }: 
             : !shown.length ? <p className="muted">Nessun cliente corrisponde alla ricerca.</p>
             : <ul className="customer-rows" aria-label="Clienti">{shown.map((item) => <CustomerRow key={item.customer.customerId} view={item} onOpen={() => { setForm(null); setOpenId(item.customer.customerId); }} />)}</ul>}
         </>
-          : !toLinkAll.length ? <p className="muted">Tutte le bollette visibili sono collegate a un cliente.</p>
-          : !toLink.length ? <p className="muted">Nessuna bolletta da collegare corrisponde alla ricerca.</p>
-          : <ul className="customer-rows" aria-label="Bollette da collegare">{toLink.map((bill) => <li key={bill.billId} className="ui-card customer-to-link">
-            <p className="customer-item-title">{bill.customerName ?? "Intestatario non letto"} <small className="muted">{[bill.taxIdentifier, billLine(bill, bill.billId)].filter(Boolean).join(" · ")}</small></p>
-            <CustomerBillLink bill={bill} view={load.view} busy={busy} readonly={readonly} onAction={(body) => void run(body)} />
-            {onOpenBill ? <div className="button-row"><button className="button compact secondary" type="button" onClick={() => onOpenBill(bill.billId)}>Apri per simulare</button></div> : null}
-          </li>)}</ul>}
+          : <>
+            {!toLinkAll.length ? <p className="muted">Nessuna bolletta da verificare: le bollette confermate sono collegate in automatico.</p>
+              : !toLink.length ? <p className="muted">Nessuna bolletta da verificare corrisponde alla ricerca.</p>
+              : <ul className="customer-rows" aria-label="Bollette da verificare">{toLink.map((bill) => <li key={bill.billId} className="ui-card customer-to-link">
+                <p className="customer-item-title">{bill.customerName ?? "Intestatario non letto"} <small className="muted">{[bill.taxIdentifier, billLine(bill, bill.billId)].filter(Boolean).join(" · ")}</small></p>
+                <p className="customer-exception">{bill.acquisition.message}</p>
+                <CustomerBillLink bill={bill} view={load.view} busy={busy} readonly={readonly} onAction={(body) => void run(body)} />
+                {onOpenBill ? <div className="button-row"><button className="button compact secondary" type="button" onClick={() => onOpenBill(bill.billId)}>Apri per simulare</button></div> : null}
+              </li>)}</ul>}
+            {ready.length ? <section className="ui-card customer-ready" aria-label="Pronte per il collegamento automatico">
+              <h4>Pronte per il collegamento automatico ({ready.length})</h4>
+              <p className="muted">Bollette confermate prima dell&apos;acquisizione automatica: si collegano quando le riapri o con «Collega», una alla volta.</p>
+              <ul className="customer-list-plain">{ready.map((bill) => <li key={bill.billId} className="customer-line">
+                <span>{bill.acquisition.message} <small className="muted">{billLine(bill, bill.billId)}</small></span>
+                {readonly ? null : <button className="button compact secondary" type="button" disabled={busy} onClick={() => void run({ action: "AUTO_ACQUIRE", billId: bill.billId })}>Collega</button>}
+              </li>)}</ul>
+            </section> : null}
+            {waiting ? <p className="muted">{waiting === 1 ? "1 bolletta attende" : `${waiting} bollette attendono`} la conferma dei dati letti: il cliente viene riconosciuto alla conferma.</p> : null}
+          </>}
       </>}
   </div>;
 }

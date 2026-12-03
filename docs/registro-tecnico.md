@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **22** · aggiornato il 3/12/2026 (modulo Clienti, passi 1 e 2: schermata Clienti con ricerca, elenco, scheda, POD e bollette; riquadro «Cliente» in «Dati letti» con collegamento o creazione solo dopo conferma; limite di 500 bollette da correggere prima del rilascio commerciale, §7.20; indicatore di elaborazione con nome, tempo e avviso di attesa senza risposta; dicitura «Dati da fonti ufficiali GME» solo per PUN verificati, §7.19; restyling della schermata «Dati letti»: quattro riquadri moderni con tutti i dati in vista, senza avvisi secondari, provenienza e legenda, §7.18; schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **23** · aggiornato il 3/12/2026 (acquisizione automatica del cliente dopo la conferma dei dati della bolletta, solo con corrispondenza certa, senza doppioni anche con elaborazioni concorrenti, casi incerti in «Bollette da verificare», nessuna associazione massiva delle bollette storiche; voce «Azienda» con dati e logo per l'amministratore aziendale; attività aperte: dati azienda da congelare nella proposta e campi aziendali mancanti, §7.21; modulo Clienti, passi 1 e 2: schermata Clienti con ricerca, elenco, scheda, POD e bollette; riquadro «Cliente» in «Dati letti» con collegamento o creazione solo dopo conferma; limite di 500 bollette da correggere prima del rilascio commerciale, §7.20; indicatore di elaborazione con nome, tempo e avviso di attesa senza risposta; dicitura «Dati da fonti ufficiali GME» solo per PUN verificati, §7.19; restyling della schermata «Dati letti»: quattro riquadri moderni con tutti i dati in vista, senza avvisi secondari, provenienza e legenda, §7.18; schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -141,7 +141,8 @@ L'Atlante del 2–3/11 prevale.
 | Commit | Contenuto |
 |---|---|
 | `4949ba5` | `main`, Production |
-| Modulo Clienti 1–2 | Schermata Clienti e riquadro «Cliente» in «Dati letti» (§7.20; un commit e un solo push su `feature/access-management-v1` sopra `de1657a`) |
+| Clienti automatici e Azienda | Acquisizione automatica dei clienti e voce «Azienda» (§7.21; un commit e un solo push su `feature/access-management-v1` sopra `da1d063`) |
+| `da1d063` | Schermata Clienti e riquadro «Cliente» in «Dati letti» (§7.20; un commit e un solo push su `feature/access-management-v1` sopra `de1657a`) |
 | `de1657a` | Indicatore di elaborazione e diciture PUN GME (§7.19; un commit e un solo push su `feature/access-management-v1` sopra `99c7e33`) |
 | `99c7e33` | Quattro riquadri Fornitura, Consumi e potenza, Contratto attuale, Costi della bolletta (§7.18; un commit e un solo push su `feature/access-management-v1` sopra `fbac340`) |
 | `3e5a54a`, `fbac340` | Schermata «Dati letti» e esito del confronto economico (§7.17; due commit pubblicati con un solo push su `feature/access-management-v1` sopra `9fcea0f`) |
@@ -1131,6 +1132,44 @@ Da fare: passo 3 (storico con offerta, esito e PDF) e passo 4 (eliminazione dell
 Controlli: suite 243 OK / 61 FAIL, con gli stessi 61 di prima; tsc senza errori; ESLint invariato (33 segnalazioni); build riuscita; 26 file esclusi intatti.
 
 Nessuna modifica a OCR/AI, motore, CTE, PUN, database, servizio dati ufficiali, Vercel o Production.
+
+### 7.21 Acquisizione automatica dei clienti e voce «Azienda» (3/12/2026, richiesta di Tony delle 17:25Z, autorizzazione delle 17:51Z)
+
+**Garanzie verificate prima dell'automazione.**
+- Il collegamento bolletta/cliente era già sicuro: un record per bolletta, inserito solo se libero.
+- Creazione cliente e aggiunta POD controllavano i doppioni leggendo e poi scrivendo, quindi due richieste contemporanee potevano creare due record.
+- Correzione senza migrazione: cliente con codice fiscale o partita IVA e ogni POD/PDR ricevono un id derivato da azienda e identificativo. `runtime_put_record` e la chiave primaria esistente accettano un solo inserimento per id.
+- I record già esistenti mantengono il loro id.
+
+**Acquisizione automatica** (`app/lib/customers/acquisition.ts`, `autoAcquireBill` in `registry.ts`, azione `AUTO_ACQUIRE`).
+- Parte dopo la conferma dei dati («Cerca le CTE utilizzabili»), cioè sulla versione approvata, con i permessi e il perimetro dell'utente.
+- Collega, aggiunge il POD o crea il cliente solo con corrispondenza certa. Codice fiscale e partita IVA devono avere il carattere di controllo corretto.
+- Va in verifica manuale, senza scrivere nulla:
+  - intestatario, POD o identificativo non letti o non validi;
+  - POD di un altro intestatario;
+  - stesso POD letto con identificativi diversi;
+  - stesso identificativo con nome diverso;
+  - possibile omonimia;
+  - più clienti con lo stesso identificativo;
+  - cliente fuori perimetro o non modificabile.
+- Non sposta mai una bolletta già collegata. Ripetere non cambia nulla; con richieste concorrenti ricalcola sul dato aggiornato.
+- Audit e storico sono marcati «automatico».
+- «Bollette da collegare» diventa «Bollette da verificare» (solo eccezioni, con motivo).
+- Le bollette confermate prima di oggi compaiono in «Pronte per il collegamento automatico» e si collegano una alla volta: nessuna associazione massiva.
+- Stato in database (sola lettura): 34 bollette di Energia Priva, 17 confermate, nessun cliente né collegamento.
+
+**Voce «Azienda».**
+- I dati e il logo del 31/10 (`0d9cc5f`, record `company-profiles`) passano dalla testa di «Proposte» a una voce propria per l'amministratore aziendale.
+- Salvataggio con controllo di versione (409 se un altro amministratore ha salvato) e audit `COMPANY_PROFILE_UPDATED` prima della scrittura.
+- Il PDF usa il profilo per la testata. Il «Fornitore» dell'offerta resta il venditore indicato nella CTE.
+
+**Attività aperte** (non implementate per decisione di Tony):
+- Congelare logo e dati aziendali al momento della creazione della proposta. Oggi il PDF riscaricato usa l'anagrafica attuale, quindi una modifica successiva altera i PDF storici.
+- Campi aziendali mancanti: PEC, codice fiscale distinto dalla partita IVA, sede legale, REA, capitale sociale.
+
+Controlli: suite 245 OK / 61 FAIL, con gli stessi 61 di prima (nuovi test `customer-acquisition` e `company-profile-area` superati); tsc senza errori; ESLint invariato (33 segnalazioni); build riuscita; 26 file esclusi intatti.
+
+Nessuna modifica a OCR/AI, formule economiche, CTE, PUN, servizio dati ufficiali, database (nessuna migrazione), Vercel o Production.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

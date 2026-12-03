@@ -98,6 +98,24 @@ export interface BillReadSummary {
   readonly linked: { readonly customerId: string; readonly supplyId: string } | null;
   /** Existing customers whose codice fiscale / partita IVA or POD matches what was read: a suggestion, never a merge. */
   readonly suggestedCustomerIds: readonly string[];
+  /** The bill was validated by the operator (approved version): only then the automatic acquisition runs. */
+  readonly approved: boolean;
+  /** What the automatic acquisition does, or why it leaves the bill to the operator (Tony, 3/12/2026). */
+  readonly acquisition: AcquisitionPlan;
+}
+
+/**
+ * Tony (3/12/2026, "ACQUISIZIONE AUTOMATICA CLIENTI"): LINK, ADD_SUPPLY and CREATE are applied by themselves; REVIEW is an
+ * exception for the operator; WAITING means the bill is not validated yet; LINKED means nothing is left to do.
+ */
+export type AcquisitionOutcome = "LINKED" | "WAITING" | "LINK" | "ADD_SUPPLY" | "CREATE" | "REVIEW";
+export type AcquisitionReason = "LINKED" | "NOT_VALIDATED" | "CUSTOMER_AND_SUPPLY_FOUND" | "CUSTOMER_FOUND" | "NEW_CUSTOMER" | "HOLDER_NOT_READ" | "SUPPLY_NOT_READ" | "TAX_ID_NOT_READ" | "TAX_ID_INVALID" | "POD_READ_WITH_DIFFERENT_IDS" | "MULTIPLE_MATCHES" | "POD_OTHER_HOLDER" | "OUT_OF_PERIMETER" | "NAME_MISMATCH" | "NOT_EDITABLE" | "POSSIBLE_HOMONYM";
+export interface AcquisitionPlan {
+  readonly outcome: AcquisitionOutcome;
+  readonly reason: AcquisitionReason;
+  readonly message: string;
+  readonly customerId: string | null;
+  readonly supplyId: string | null;
 }
 
 export interface SimulationLink { readonly comparisonId: string; readonly billId: string; readonly supplyId: string; readonly calculatedAt: string | null }
