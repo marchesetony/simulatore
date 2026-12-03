@@ -316,17 +316,30 @@ assert.match(flow, /setCorrectionOpen\(reviewSubmission\(FIELDS\.map\(\(field\) 
 assert.match(flow, /if \(missing\.length\) \{ setCorrectionOpen\(true\);/, "and when the search finds one missing");
 assert.equal((flow.match(/startReview\(document\);/g) ?? []).length, 3, "upload, archive and re-read open the review the same way");
 assert.doesNotMatch(flow, /readingAbsent\?\.some/, "the 'not printed' reasons are said once, on their rows");
+// Tony (3/12/2026, grafica «Dati letti»): «Provenienza e affidabilità dei dati letti» and «Altri avvisi della lettura» are no
+// longer shown; what blocks a definitive proposal or must be checked still is.
+assert.doesNotMatch(flow, /<BillFieldTable /);
+assert.match(flow, /draft\.fieldTrace \? <BillFieldIssues trace=\{draft\.fieldTrace\} \/>/);
+const trace = await readFile("app/components/BillFieldTrace.tsx", "utf8");
+assert.doesNotMatch(trace, /Altri avvisi della lettura \(/);
+assert.match(trace, /Dati indispensabili mancanti o non validi: la proposta definitiva non si può preparare/);
+assert.match(trace, /<strong>Da confrontare con la bolletta<\/strong>/);
 const component = await readFile("app/components/BillReadDetails.tsx", "utf8");
-assert.match(component, /calcolato dal simulatore · gli altri valori sono quelli stampati in fattura/, "one legend instead of a label on every row");
-assert.match(component, /<span className="visually-hidden"> \(calcolato dal simulatore\)<\/span>/, "the asterisk is read out by screen readers");
+// Tony (3/12/2026, grafica «Dati letti»): no general legend and no asterisk on screen; screen readers still hear «calcolato».
+assert.doesNotMatch(component, /gli altri valori sono quelli stampati in fattura|bill-read-legend|bill-read-mark/, "no legend, no asterisk");
+assert.match(component, /calculated \? <span className="bill-read-tag" title="Calcolato dal simulatore, non stampato in fattura"> calcolato<\/span> : null/, "a calculated value is recognisable on screen and to screen readers");
 // Tony (3/12/2026): the former "Altri dettagli" are shown at once, in the same grid of their section, with their notes.
 assert.doesNotMatch(component, /Altri dettagli \(/, "nothing folded any more");
-assert.match(component, /\{main\.map\(\(entry\) => <Item key=\{entry\.key\} entry=\{entry\} detailed=\{false\} \/>\)\}\{more\.map\(\(entry\) => <Item key=\{entry\.key\} entry=\{entry\} detailed \/>\)\}/);
+assert.match(component, /\{main\.map\(\(entry\) => <Item key=\{entry\.key\} entry=\{entry\} detailed=\{false\} \/>\)\}\s*\{more\.map\(\(entry\) => <Item key=\{entry\.key\} entry=\{entry\} detailed \/>\)\}/);
+// Tony (3/12/2026): the four boxes and their names.
+assert.match(component, /SUPPLY: "Fornitura", TECHNICAL: "Consumi e potenza", CONTRACT: "Contratto attuale", ECONOMICS: "Costi della bolletta"/);
+assert.doesNotMatch(component, /<details/, "no expandable panel");
 // Tony (11/11/2026, "pulizia finale"): the simulator's different classification folded under its own heading.
 // Tony (14/11/2026): a folded simulator grouping keeps its name under "Altri dettagli".
 assert.match(component, /simulator: rows\.filter\(\(row\) => row\.group === "SIMULATOR" && !row\.secondary\)/);
 assert.match(component, /row\.group === "SIMULATOR" \? \{ \.\.\.row, label: `\$\{row\.label\} · classificazione del simulatore` \} : row/);
-assert.match(component, /<details className="bill-read-simulator">\s*<summary>Classificazione del simulatore: differenze dalla fattura \(\{simulator\.length\}\)<\/summary>/);
+// Tony (3/12/2026): the simulator's classification is no longer folded: it follows in the same grid, named as such.
+assert.match(component, /\{simulator\.map\(\(entry\) => <Item key=\{entry\.key\} entry=\{\{ \.\.\.entry, label: `\$\{entry\.label\} · classificazione del simulatore`, noteShown: true \}\} detailed=\{false\} \/>\)\}/);
 // Tony (13/11/2026, "mercato e segmento sempre visibili"): the segment is always in view, never under "Altri dettagli"
 // (expectation changed: it was folded when it repeated the use), with the asterisk and "Classificazione del simulatore" written.
 const segmentFact = flow.match(/\{ section: "SUPPLY", [^\n]*label: "Segmento cliente"[^\n]*\}/)?.[0] ?? "";
@@ -335,7 +348,7 @@ assert.doesNotMatch(segmentFact, /secondary/, "never under Altri dettagli, so ne
 assert.equal((flow.match(/label: "Segmento cliente"/g) ?? []).length, 1, "one segment row");
 assert.match(flow, /const type = bill\.structuredBill \? customerTypeOf\(bill\.structuredBill\) : null;/, "classification unchanged");
 assert.match(component, /state: "CALCULATED", note: fact\.note, secondary: fact\.secondary, \.\.\.\(fact\.noteShown \? \{ noteShown: true \} : \{\}\) \}/, "a calculated fact can show its note in view");
-assert.match(component, /calculated \? <><span aria-hidden="true" className="bill-read-mark">\*<\/span>/, "the calculated segment keeps the asterisk");
+assert.match(component, /className="bill-read-tag"[^>]*> calcolato</, "the calculated segment is still said calculated");
 assert.match(component, /review && !note \? <small className="bill-read-note">da verificare<\/small>/, "an uncertain value still says so");
 
 console.log("bill-read-details OK");

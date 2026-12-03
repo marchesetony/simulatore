@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **19** · aggiornato il 3/12/2026 (schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **20** · aggiornato il 3/12/2026 (restyling della schermata «Dati letti»: quattro riquadri moderni con tutti i dati in vista, senza avvisi secondari, provenienza e legenda, §7.18; schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -141,7 +141,8 @@ L'Atlante del 2–3/11 prevale.
 | Commit | Contenuto |
 |---|---|
 | `4949ba5` | `main`, Production |
-| Passo 2 e confronto | Schermata «Dati letti» e esito del confronto economico (§7.17; due commit pubblicati con un solo push su `feature/access-management-v1` sopra `9fcea0f`) |
+| Restyling «Dati letti» | Quattro riquadri Fornitura, Consumi e potenza, Contratto attuale, Costi della bolletta (§7.18; un commit e un solo push su `feature/access-management-v1` sopra `fbac340`) |
+| `3e5a54a`, `fbac340` | Schermata «Dati letti» e esito del confronto economico (§7.17; due commit pubblicati con un solo push su `feature/access-management-v1` sopra `9fcea0f`) |
 | `8976dd1` | Correzioni del collaudo di `cbbdd72`: periodi a mesi interi, P12 sui formati reali, data finale mostrata come stampata (§7.16; pubblicato su `feature/access-management-v1` insieme a questa riga del registro) |
 | `66fd2e4` | Versace Elios: potenze equivalenti una volta con le fonti, unità non ripetute (Preview attuale, deploy Vercel riuscito il 27/11/2026) |
 | `ae67ae5` | Registro: pubblicazione Preview `7a05bdc` (Preview) |
@@ -1051,6 +1052,40 @@ Caso reale ELIOS EE20365/2026: maggior costo di 4,14 € sul periodo, 2,49 € s
 Suite: 242 OK / 61 FAIL, con gli stessi 61 di prima; tsc senza errori; ESLint invariato (33 problemi); build riuscita. Nessuna modifica a lettura AI/OCR, motore, CTE, PUN, database, servizio dati ufficiali, Vercel o Production. I 26 file esclusi sono intatti.
 
 **Commit**: uno per la schermata «Dati letti» e uno per interfaccia, confronto e registro; un solo push su `feature/access-management-v1` da `9fcea0f`.
+
+### 7.18 Restyling della schermata «Dati letti» (3/12/2026, richiesta di Tony delle 15:12Z, autorizzazione delle 15:35Z)
+
+- Non sono più mostrati:
+  - «Altri avvisi della lettura» (avvisi non bloccanti);
+  - «Provenienza e affidabilità dei dati letti»;
+  - la legenda «calcolato dal simulatore · gli altri valori sono quelli stampati in fattura» con l'asterisco.
+
+  Fonti, pagine, affidabilità e avvisi restano nella traccia della bolletta (`fieldTrace`); il componente `BillFieldTable` resta nel codice ma non è usato in questa schermata.
+- Restano visibili:
+  - i dati indispensabili mancanti o non validi e «Da confrontare con la bolletta», nel riquadro subito sopra i dati;
+  - «da verificare» accanto al valore interessato;
+  - l'etichetta discreta «calcolato» accanto al dato calcolato;
+  - l'avviso di nuova lettura, la fattura di dettaglio collegata e «Completa i dati mancanti».
+- I quattro riquadri si chiamano Fornitura, Consumi e potenza, Contratto attuale e Costi della bolletta. Cambia solo il nome mostrato: le sezioni di `lib/ui/bill-read-details.ts` restano invariate.
+- Tutti i dati restano in vista, senza pannelli espandibili; la classificazione del simulatore segue nella stessa griglia, con il suo nome.
+- Grafica:
+  - fondo bianco, bordo sottile, angoli di 10 px;
+  - titoli in blu istituzionale, etichette discrete, valori a 14,5 px;
+  - ambra solo per «da verificare».
+- Disposizione: griglia 2×2 su computer, un riquadro per riga sotto 860 px, un dato per riga sotto 640 px.
+- «Cerca le CTE utilizzabili» è invariato.
+- Rimosse le regole duplicate `.quote-flow .bill-read-*`, che sovrascrivevano lo stile.
+
+Controlli:
+- suite 242 OK / 61 FAIL, con gli stessi 61 di prima;
+- tsc senza errori;
+- ESLint invariato (33 problemi);
+- build riuscita;
+- 26 file esclusi intatti.
+
+Nessuna modifica a lettura AI/OCR, motore, CTE, database, dati ufficiali, Vercel o Production.
+
+Limite noto: gli errori bloccanti non sono collegati al singolo campo, perché la traccia e i riquadri usano nomi di campo diversi.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

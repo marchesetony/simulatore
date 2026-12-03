@@ -507,21 +507,22 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .quote-excluded em { font-style:normal; color:#b54708; font-weight:600; margin-left:6px; }
 .quote-contract-facts { margin:6px 0 16px; padding:12px; border-radius:10px; background:var(--surface-2, #f6f7f9); }
 /* "Dati letti" in sections (Tony, 10/11/2026): read, not printed, to check and calculated values look different. */
-.bill-read-details { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:10px; margin:4px 0 12px; }
-.bill-read-legend { grid-column:1 / -1; margin:0; font-size:11px; }
-.bill-read-section { padding:10px 12px; border-radius:10px; background:var(--surface-2, #f6f7f9); min-width:0; }
-.bill-read-section h4 { margin:0 0 6px; font-size:13px; }
-.bill-read-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:6px 12px; margin:0; }
-.bill-read-grid dt { font-size:11px; color:var(--muted, #667085); }
-.bill-read-grid dd { margin:1px 0 0; font-size:13px; font-weight:700; overflow-wrap:anywhere; }
-.bill-read-mark { margin-left:2px; color:var(--navy, #1d3557); font-weight:700; }
-.bill-read-note { display:block; font-size:11px; font-weight:400; color:var(--muted, #667085); margin-top:1px; }
-.bill-read-absent dd, .bill-read-not_read dd { font-weight:400; color:var(--muted, #667085); }
-.bill-read-review dd, .bill-read-review .bill-read-note { color:#b54708; }
-.bill-read-simulator { margin-top:8px; padding-top:6px; border-top:1px solid #e4e7ec; }
-.bill-read-subtitle { margin:0 0 4px; font-size:11px; font-weight:700; color:var(--muted, #667085); }
-.bill-read-simulator > summary { cursor:pointer; font-size:12px; font-weight:600; color:var(--muted, #667085); padding:8px 0; min-height:32px; }
-.bill-read-simulator > .bill-read-grid { margin-top:4px; }
+/* Tony (3/12/2026, grafica «Dati letti»): four white boxes with a thin border and slightly rounded corners, discreet labels and
+   readable values, one blue for the titles; tight but balanced spacing; the grid folds to one column on narrow screens and
+   long values wrap instead of being cut. */
+.bill-read-details { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:0; font-family:var(--ui-font); }
+.bill-read-section { min-width:0; padding:14px 16px 16px; border:1px solid var(--line); border-radius:10px; background:var(--paper, #fff); }
+.bill-read-section h4 { margin:0 0 12px; padding-bottom:8px; border-bottom:1px solid var(--line); color:var(--navy); font-size:12px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; }
+.bill-read-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px 18px; margin:0; }
+.bill-read-row { min-width:0; }
+.bill-read-grid dt { margin:0; color:var(--muted); font-size:11.5px; font-weight:500; line-height:1.3; }
+.bill-read-grid dd { margin:3px 0 0; color:var(--ink); font-size:14.5px; font-weight:600; line-height:1.35; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.bill-read-tag { display:inline-block; margin-left:6px; padding:0 6px; border:1px solid var(--line); border-radius:999px; color:var(--navy); background:var(--surface-soft); font-size:10px; font-weight:600; line-height:16px; vertical-align:1px; }
+.bill-read-note { display:block; margin-top:2px; color:var(--muted); font-size:11px; font-weight:400; line-height:1.35; }
+.bill-read-absent dd, .bill-read-not_read dd { color:var(--muted); font-weight:400; }
+.bill-read-review dd, .bill-read-review .bill-read-note { color:var(--amber); }
+@media (max-width:860px) { .bill-read-details { grid-template-columns:1fr; } }
+@media (max-width:640px) { .bill-read-section { padding:12px 14px 14px; } .bill-read-grid { grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:10px 14px; } }
 .bill-read-correct { margin:0 0 12px; }
 .bill-read-correct > h4 { margin:0; color:var(--brand); font-size:14px; font-weight:600; }
 .bill-read-correct > .muted { margin:4px 0 8px; font-size:12px; }
@@ -787,14 +788,6 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .quote-read-summary dd { display:grid; margin:4px 0 0; font-size:16px; font-weight:700; line-height:1.25; overflow-wrap:anywhere; }
 .quote-read-summary dd small { margin-top:2px; color:var(--muted); font-size:12px; font-weight:500; }
 .quote-read-summary .accent { background:var(--brand-accent-soft); }.quote-read-summary .accent dd { color:var(--brand-accent); font-size:19px; }
-.quote-flow .bill-read-legend { margin:0; font-size:12px; }
-.quote-flow .bill-read-details { gap:12px; margin:0; }
-.quote-flow .bill-read-section { padding:14px 16px; border:1px solid var(--line); border-radius:12px; background:#fff; }
-.quote-flow .bill-read-section h4 { margin:0 0 10px; color:var(--brand); font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
-.quote-flow .bill-read-grid { grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px 16px; }
-.quote-flow .bill-read-grid dt { font-size:11.5px; }
-.quote-flow .bill-read-grid dd { margin-top:2px; font-size:14px; font-weight:600; }
-.quote-flow .bill-read-section details > summary { cursor:pointer; margin-top:10px; color:var(--brand); font-size:12.5px; font-weight:600; }
 .quote-review-more { display:grid; gap:0; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
 .quote-review-more > * { margin:0; padding:12px 16px; border-top:1px solid var(--line); }.quote-review-more > *:first-child { border-top:0; }
 .quote-review-more > details > summary { cursor:pointer; color:var(--brand); font-size:14px; font-weight:600; }
@@ -802,7 +795,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .quote-review-actions { position:sticky; bottom:0; z-index:2; display:flex; justify-content:flex-end; margin:0 -22px -20px; padding:12px 22px; border-top:1px solid var(--line); border-radius:0 0 var(--radius) var(--radius); background:rgba(255,255,255,.96); backdrop-filter:blur(6px); }
 .quote-review-actions .button { min-width:240px; min-height:48px; font-size:14px; }
 @media (max-width:900px) { .quote-read-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }.quote-read-summary > div { border-left:0; border-top:1px solid var(--line); }.quote-read-summary > div:nth-child(-n+2) { border-top:0; }.quote-read-summary > div:nth-child(even) { border-left:1px solid var(--line); }.quote-read-summary .accent { grid-column:1 / -1; border-left:0 !important; } }
-@media (max-width:640px) { .bill-drop { grid-template-columns:auto 1fr; }.bill-drop .quote-upload-button { grid-column:1 / -1; justify-content:center; }.bill-analysis-steps { grid-template-columns:1fr; justify-items:start; }.bill-analysis-step { grid-template-columns:auto 1fr; justify-items:start; align-items:center; text-align:left; gap:10px; }.bill-analysis-step::before { display:none; }.bill-analysis-bar .button-row { width:100%; }.bill-analysis-bar .button-row .button { flex:1 1 0; }.quote-review-actions { margin:0 -17px -17px; padding:10px 17px; }.quote-review-actions .button { width:100%; min-width:0; }.quote-flow .bill-read-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.quote-flow .quote-steps { width:100%; }.quote-flow .quote-steps li { flex:1 1 0; justify-content:center; padding:7px 6px; font-size:12px; } }
+@media (max-width:640px) { .bill-drop { grid-template-columns:auto 1fr; }.bill-drop .quote-upload-button { grid-column:1 / -1; justify-content:center; }.bill-analysis-steps { grid-template-columns:1fr; justify-items:start; }.bill-analysis-step { grid-template-columns:auto 1fr; justify-items:start; align-items:center; text-align:left; gap:10px; }.bill-analysis-step::before { display:none; }.bill-analysis-bar .button-row { width:100%; }.bill-analysis-bar .button-row .button { flex:1 1 0; }.quote-review-actions { margin:0 -17px -17px; padding:10px 17px; }.quote-review-actions .button { width:100%; min-width:0; }.quote-flow .quote-steps { width:100%; }.quote-flow .quote-steps li { flex:1 1 0; justify-content:center; padding:7px 6px; font-size:12px; } }
 /* Tony (3/12/2026, intervento 1): the reason field next to «Mostra»/«Autorizza» and «Annulla» was an unstyled inline input that the
    buttons touched and cut. It now takes its own row under the offer, full width, with the buttons beside it on wide screens and
    below it on narrow ones; the typed text is never covered. */

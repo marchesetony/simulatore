@@ -8,6 +8,11 @@ import type { BillReadRow, BillReadSection, BillReadSectionId } from "../lib/ui/
 // Tony (11/11/2026, "pulizia finale"): the simulator's different classification is folded too, under its own heading.
 // Tony (3/12/2026, "PASSO 2 — DATI LETTI"): every value read is shown at once, in its own section. The former "Altri dettagli"
 // are no longer folded: they follow the main values in the same grid, with their notes (source, not printed, auxiliary) in view.
+// Tony (3/12/2026, grafica «Dati letti»): four boxes named Fornitura, Consumi e potenza, Contratto attuale, Costi della bolletta;
+// no general legend, no expandable panel: the simulator's own classification follows in the same grid, named as such.
+
+/** The names of the four boxes on screen; the sections and their rows are unchanged (lib/ui/bill-read-details.ts). */
+const BOX_TITLE: Readonly<Record<BillReadSectionId, string>> = { SUPPLY: "Fornitura", TECHNICAL: "Consumi e potenza", CONTRACT: "Contratto attuale", ECONOMICS: "Costi della bolletta" };
 
 export interface CalculatedFact { readonly label: string; readonly value: ReactNode; readonly note: string; readonly section: BillReadSectionId; readonly secondary?: boolean; readonly noteShown?: boolean }
 
@@ -17,8 +22,10 @@ function Item({ entry, detailed }: { readonly entry: Entry; readonly detailed: b
   const calculated = entry.state === "CALCULATED";
   const review = entry.state === "REVIEW";
   const note = entry.note && (detailed || entry.noteShown || review) ? entry.note : null;
+  // Tony (3/12/2026, grafica «Dati letti»): no asterisk and no legend; a calculated value carries a discreet «calcolato» tag
+  // beside its label (read by screen readers too), a value to check says «da verificare», and the note stays beside it.
   return <div className={`bill-read-row bill-read-${entry.state.toLowerCase()}`}>
-    <dt>{entry.label}{calculated ? <><span aria-hidden="true" className="bill-read-mark">*</span><span className="visually-hidden"> (calcolato dal simulatore)</span></> : null}</dt>
+    <dt>{entry.label}{calculated ? <span className="bill-read-tag" title="Calcolato dal simulatore, non stampato in fattura"> calcolato</span> : null}</dt>
     <dd title={entry.note && !note ? entry.note : undefined}>{entry.value}{review && !note ? <small className="bill-read-note">da verificare</small> : null}{note ? <small className="bill-read-note">{note}</small> : null}</dd>
   </div>;
 }
@@ -39,16 +46,16 @@ export function BillReadDetails({ sections, calculated = [] }: { readonly sectio
   const known = new Set(sections.map((section) => section.id));
   const orphan = calculated.filter((fact) => !known.has(fact.section));
   return <div className="bill-read-details">
-    <p className="bill-read-legend muted"><span aria-hidden="true" className="bill-read-mark">*</span> calcolato dal simulatore · gli altri valori sono quelli stampati in fattura</p>
     {sections.map((section) => {
       const { main, simulator, more } = entriesOf(section, calculated);
-      return <section key={section.id} className="bill-read-section" aria-label={section.title}>
-        <h4>{section.title}</h4>
-        <dl className="bill-read-grid">{main.map((entry) => <Item key={entry.key} entry={entry} detailed={false} />)}{more.map((entry) => <Item key={entry.key} entry={entry} detailed />)}</dl>
-        {simulator.length ? <details className="bill-read-simulator">
-          <summary>Classificazione del simulatore: differenze dalla fattura ({simulator.length})</summary>
-          <dl className="bill-read-grid">{simulator.map((entry) => <Item key={entry.key} entry={{ ...entry, noteShown: true }} detailed={false} />)}</dl>
-        </details> : null}
+      const title = BOX_TITLE[section.id] ?? section.title;
+      return <section key={section.id} className="bill-read-section" aria-label={title}>
+        <h4>{title}</h4>
+        <dl className="bill-read-grid">
+          {main.map((entry) => <Item key={entry.key} entry={entry} detailed={false} />)}
+          {more.map((entry) => <Item key={entry.key} entry={entry} detailed />)}
+          {simulator.map((entry) => <Item key={entry.key} entry={{ ...entry, label: `${entry.label} · classificazione del simulatore`, noteShown: true }} detailed={false} />)}
+        </dl>
       </section>;
     })}
     {orphan.length ? <section className="bill-read-section" aria-label="Valori del simulatore">

@@ -15,16 +15,17 @@ const confirmable = (issue: TraceIssue) => issue.severity === "DA_CONFERMARE" &&
 export function BillFieldIssues({ trace }: { readonly trace: BillFieldTrace }): ReactNode {
   const blocking = trace.openIssues.filter((issue) => !confirmable(issue));
   const toConfirm = trace.openIssues.filter(confirmable);
-  const warnings = trace.issues.filter((issue) => issue.severity === "AVVISO");
-  if (!blocking.length && !toConfirm.length && !warnings.length) return null;
+  // Tony (3/12/2026, grafica «Dati letti»): the non-blocking warnings («Altri avvisi della lettura») are no longer shown; they
+  // stay in the trace with everything else. What stops a definitive proposal or must be checked is still said here.
+  if (!blocking.length && !toConfirm.length) return null;
   return <div className="field-trace-issues" role="status">
     {blocking.length ? <div className="warning-text"><strong>Dati indispensabili mancanti o non validi: la proposta definitiva non si può preparare</strong><ul>{blocking.map((issue) => <li key={`${issue.code}-${issue.field}`}>{issue.message}</li>)}</ul><p className="muted">Le simulazioni restano possibili e sono indicate come basate su dati incerti. Rileggi la bolletta o correggi i dati.</p></div> : null}
     {toConfirm.length ? <div className="warning-text"><strong>Da confrontare con la bolletta</strong><ul>{toConfirm.map((issue) => <li key={`${issue.code}-${issue.field}`}>{issue.message}</li>)}</ul><p className="muted">Con «Cerca le CTE utilizzabili» confermi di aver controllato questi dati sulla bolletta.</p></div> : null}
-    {warnings.length ? <details className="field-trace-warnings"><summary>Altri avvisi della lettura ({warnings.length})</summary><ul>{warnings.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.message}</li>)}</ul></details> : null}
   </div>;
 }
 
-/** Each traced field: value, where it comes from and how far it can be trusted. */
+/** Each traced field: value, where it comes from and how far it can be trusted. Tony (3/12/2026): no longer shown in «Dati
+ *  letti»; kept for the technical views and the tests. */
 export function BillFieldTable({ trace }: { readonly trace: BillFieldTrace }): ReactNode {
   return <details className="field-trace">
     <summary>Provenienza e affidabilità dei dati letti</summary>

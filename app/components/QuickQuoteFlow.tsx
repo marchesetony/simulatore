@@ -14,7 +14,7 @@ import { withoutPrintedTotals } from "../lib/reading/bill-reader-checks";
 import { BillArchivePicker } from "./BillArchivePicker";
 import { BillAnalysisControl, type AnalysisSummary } from "./BillAnalysisControl";
 import { ActivityIndicator, OperationSteps } from "./OperationSteps";
-import { BillFieldIssues, BillFieldTable, definitiveProposalBlock, uncertainDataNote } from "./BillFieldTrace";
+import { BillFieldIssues, definitiveProposalBlock, uncertainDataNote } from "./BillFieldTrace";
 import { CTE_SEARCH_STEPS, cteCountText, endStep, failRunning, finished, newSteps, startStep, totalMs, type OperationStep } from "../lib/ui/operation-steps";
 import { durationText } from "../lib/ui/bill-analysis-steps";
 import { requestBillDelete, approvedBillEntry, archiveLoadError, canDeleteBills, deleteConfirmText, deleteReportText, deleteSelectedBills, deleteSummaryText, pendingBillEntry, type ArchiveList, type BillArchiveEntry, type BillDeleteReport } from "../lib/ui/bill-archive";
@@ -1457,7 +1457,8 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
       {/* Tony (25/11/2026, attività 01): the checks of the reading by field, with what stops a definitive proposal; bills shown
           without the trace keep the stored list. */}
       {draft.fieldTrace ? <BillFieldIssues trace={draft.fieldTrace} /> : readBill?.structuredBill?.readingChecks?.length ? <div className="warning-text" role="status"><strong>Da controllare sulla bolletta</strong><ul>{readBill.structuredBill.readingChecks.map((check) => <li key={check}>{check}</li>)}</ul></div> : null}
-      {draft.fieldTrace ? <BillFieldTable trace={draft.fieldTrace} /> : null}
+      {/* Tony (3/12/2026, grafica «Dati letti»): «Provenienza e affidabilità dei dati letti» is no longer shown; the trace stays
+          on the bill (sources, pages, reliability) and its blocking issues are said just above. */}
       {readBill ? <BillReadDetails sections={billReadSections(readBill)} calculated={calculatedFacts(readBill)} /> : null}
       {/* Tony (3/12/2026, "PASSO 2 — DATI LETTI"): the screen shows the data read, without the operational sections «Correggi i dati
           letti», «Rileggi le voci della bolletta» and «Collega la fattura di dettaglio». What says how reliable the reading is stays
