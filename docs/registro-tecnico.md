@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **21** · aggiornato il 3/12/2026 (indicatore di elaborazione con nome, tempo e avviso di attesa senza risposta; dicitura «Dati da fonti ufficiali GME» solo per PUN verificati, §7.19; restyling della schermata «Dati letti»: quattro riquadri moderni con tutti i dati in vista, senza avvisi secondari, provenienza e legenda, §7.18; schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **22** · aggiornato il 3/12/2026 (modulo Clienti, passi 1 e 2: schermata Clienti con ricerca, elenco, scheda, POD e bollette; riquadro «Cliente» in «Dati letti» con collegamento o creazione solo dopo conferma; limite di 500 bollette da correggere prima del rilascio commerciale, §7.20; indicatore di elaborazione con nome, tempo e avviso di attesa senza risposta; dicitura «Dati da fonti ufficiali GME» solo per PUN verificati, §7.19; restyling della schermata «Dati letti»: quattro riquadri moderni con tutti i dati in vista, senza avvisi secondari, provenienza e legenda, §7.18; schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -141,7 +141,8 @@ L'Atlante del 2–3/11 prevale.
 | Commit | Contenuto |
 |---|---|
 | `4949ba5` | `main`, Production |
-| Indicatore e PUN GME | Indicatore di elaborazione e diciture PUN GME (§7.19; un commit e un solo push su `feature/access-management-v1` sopra `99c7e33`) |
+| Modulo Clienti 1–2 | Schermata Clienti e riquadro «Cliente» in «Dati letti» (§7.20; un commit e un solo push su `feature/access-management-v1` sopra `de1657a`) |
+| `de1657a` | Indicatore di elaborazione e diciture PUN GME (§7.19; un commit e un solo push su `feature/access-management-v1` sopra `99c7e33`) |
 | `99c7e33` | Quattro riquadri Fornitura, Consumi e potenza, Contratto attuale, Costi della bolletta (§7.18; un commit e un solo push su `feature/access-management-v1` sopra `fbac340`) |
 | `3e5a54a`, `fbac340` | Schermata «Dati letti» e esito del confronto economico (§7.17; due commit pubblicati con un solo push su `feature/access-management-v1` sopra `9fcea0f`) |
 | `8976dd1` | Correzioni del collaudo di `cbbdd72`: periodi a mesi interi, P12 sui formati reali, data finale mostrata come stampata (§7.16; pubblicato su `feature/access-management-v1` insieme a questa riga del registro) |
@@ -1108,6 +1109,28 @@ Controlli: suite 242 OK / 61 FAIL, con gli stessi 61 di prima; tsc senza errori;
 Nessuna modifica a OCR/AI, motore, CTE, logica PUN, database, servizio dati ufficiali, Vercel o Production.
 
 Limite noto: le richieste non hanno un tempo massimo lato client; l'avviso segnala il ritardo ma non interrompe la richiesta.
+
+### 7.20 Modulo Clienti, passi 1 e 2 (3/12/2026, richiesta di Tony delle 16:57Z, autorizzazione delle 17:06Z)
+
+**Schermata Clienti** (`CustomerRegistryPanel.tsx`, voce «Clienti» del menu per vendita, amministratore e responsabile aziendale).
+- Ricerca per nome, ragione sociale, codice fiscale, partita IVA o POD; schede «Clienti» e «Bollette da collegare»; pulsante «Nuovo cliente».
+- Scheda cliente con quattro riquadri: Anagrafica, Punti di fornitura (POD/PDR, aggiunta e cambio intestatario), Bollette collegate con «Apri per simulare», Simulazioni e proposte; storico delle modifiche.
+- «Apri per simulare» porta alla sezione Simulazione e riapre la bolletta (`openRequest` di `QuickQuoteFlow`).
+
+**Riquadro «Cliente» in «Dati letti»** (`CustomerBillLink.tsx`).
+- Propone solo ciò che il server trova (POD letto, codice fiscale o partita IVA, `suggestedCustomerIds`); collegamento («Collega») o creazione («Crea cliente dai dati letti») solo dopo «Conferma collegamento» / «Conferma creazione».
+- Se il cliente con lo stesso identificativo non ha il POD della bolletta, chiede di aggiungerlo prima dalla scheda cliente. Doppioni rifiutati dal server (`CUSTOMER_ALREADY_REGISTERED`, `SUPPLY_ALREADY_REGISTERED`, `BILL_SUPPLY_MISMATCH`).
+- Facoltativo: la simulazione prosegue senza cliente collegato e anche se l'anagrafica non si legge.
+
+Lato server invariato: `/api/customers`, `registry.ts`, permessi e separazione tra aziende già esistenti; in sola lettura il riquadro e la schermata non mostrano i pulsanti di modifica.
+
+**Limite di scalabilità da correggere prima del rilascio commerciale:** `/api/customers` carica tutte le bollette visibili e oltre `MAX_BILLS` = 500 (`app/api/customers/route.ts`) risponde 503 `CUSTOMER_REGISTRY_TOO_LARGE`; serve paginazione o ricerca lato server. Non affrontato in questo intervento per decisione di Tony.
+
+Da fare: passo 3 (storico con offerta, esito e PDF) e passo 4 (eliminazione della bolletta dalla scheda cliente e rimozione del collegamento orfano, oggi `deleteArchivedBill` non lo toglie). Collaudo in Preview su dati reali.
+
+Controlli: suite 243 OK / 61 FAIL, con gli stessi 61 di prima; tsc senza errori; ESLint invariato (33 segnalazioni); build riuscita; 26 file esclusi intatti.
+
+Nessuna modifica a OCR/AI, motore, CTE, PUN, database, servizio dati ufficiali, Vercel o Production.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

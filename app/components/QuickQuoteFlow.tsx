@@ -7,6 +7,7 @@ import { areraNote, billedMonths, offerScontrino, pairScontrini, type ScontrinoL
 import { technicalScontrino, type TechnicalComponent, type TechnicalScontrinoInput } from "../lib/quote/technical-scontrino";
 import { EmptyState, ErrorState } from "./UiStates";
 import { BillReadDetails, type CalculatedFact } from "./BillReadDetails";
+import { BillCustomerBox } from "./CustomerBillLink";
 import { formatKwh } from "../lib/ui/format";
 import { billComponentLabel } from "../lib/foundation/bill-economic-analysis";
 import { billForReading, billReadSections, printedContractValues } from "../lib/ui/bill-read-details";
@@ -1122,7 +1123,9 @@ function Receipt({ offer: quoted, today, business, context, bill, onPresentation
   </section>;
 }
 
-export default function QuickQuoteFlow({ readonly, showExcluded = false }: { readonly readonly: boolean; readonly showExcluded?: boolean }): ReactNode {
+// Tony (3/12/2026, "MODULO CLIENTI"): openRequest reopens a bill chosen in «Clienti» on its read data, to go on to the
+// simulation and the proposal (the same openBill as the list of loaded bills).
+export default function QuickQuoteFlow({ readonly, showExcluded = false, openRequest = null }: { readonly readonly: boolean; readonly showExcluded?: boolean; readonly openRequest?: { readonly billId: string; readonly at: number } | null }): ReactNode {
   const [step, setStep] = useState<Step>("bill");
   const [pending, setPending] = useState<Pending>();
   const [error, setError] = useState<string>();
@@ -1343,6 +1346,15 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
     } catch (cause) { setError(message(cause)); } finally { setPending(undefined); }
   };
 
+  const openedRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openRequest || openedRequest.current === openRequest.at) return;
+    openedRequest.current = openRequest.at;
+    void openBill(openRequest.billId);
+    // openBill is recreated on every render; the request alone decides when to open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest]);
+
   // Confirms what was read, saves what the user corrected, approves the bill and moves on to the offers.
   const confirm = async () => {
     if (!draft || readonly || pending) return;
@@ -1454,6 +1466,8 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
       {/* Tony (3/12/2026, grafica «Dati letti»): «Provenienza e affidabilità dei dati letti» is no longer shown; the trace stays
           on the bill (sources, pages, reliability) and its blocking issues are said just above. */}
       {readBill ? <BillReadDetails sections={billReadSections(readBill)} calculated={calculatedFacts(readBill)} /> : null}
+      {/* Tony (3/12/2026, "MODULO CLIENTI", passo 2): who the bill belongs to, linked only on the operator's confirmation. */}
+      <BillCustomerBox billId={draft.id} readonly={readonly} />
       {/* Tony (3/12/2026, "PASSO 2 — DATI LETTI"): the screen shows the data read, without the operational sections «Correggi i dati
           letti», «Rileggi le voci della bolletta» and «Collega la fattura di dettaglio». What says how reliable the reading is stays
           in view: the warning of a new reading to verify, the linked detail invoice, and the warning with its own reread button

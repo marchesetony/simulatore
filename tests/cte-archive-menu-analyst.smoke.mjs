@@ -19,12 +19,14 @@ const menu = (role, tenantId = "tenant_x") => tenantId === "tenant_piattaforma" 
 // Tony (20/11/2026, Fase 2): "Archivio bollette" added for every company role (declared change of the expected menus).
 // Tony (24/11/2026, "SEMPLIFICAZIONE ARCHIVIO BOLLETTE", decisione definitiva): one menu entry, «Archivio bollette»; the
 // «Clienti e Forniture» / «Clienti e POD» screens are removed, the customer records stay internal.
-for (const role of ["ADMIN", "ANALYST", "VIEWER"]) assert.ok(!menu(role).includes("customers"), `${role}: nessuna voce clienti`);
-assert.doesNotMatch(shell, /Clienti e Forniture|Clienti e POD|CustomerRegistryPanel/);
+// Tony (3/12/2026, "MODULO CLIENTI"): «Clienti» is back for every company role (expectation changed: removed on 24/11).
+for (const role of ["ADMIN", "ANALYST", "VIEWER"]) assert.ok(menu(role).includes("customers"), `${role}: voce Clienti`);
+assert.doesNotMatch(shell, /Clienti e Forniture|Clienti e POD/, "the 24/11 combined module stays gone");
+assert.match(shell, /<CustomerRegistryPanel /, "«Clienti» is its own screen (3/12/2026)");
 assert.deepEqual(shell.match(/label: "Archivio bollette"/g), ['label: "Archivio bollette"'], "una sola voce Archivio bollette");
-assert.deepEqual(menu("ADMIN"), ["quote", "archive", "proposals", "cte", "market", "chain", "access"], "Amministratore: Archivio bollette in più");
-assert.deepEqual(menu("ANALYST"), ["quote", "archive", "proposals", "cte"], "Direttore/Area Manager: Archivio CTE e Archivio bollette");
-assert.deepEqual(menu("VIEWER"), ["quote", "archive", "proposals"], "Agente: Archivio bollette (solo le sue)");
+assert.deepEqual(menu("ADMIN"), ["quote", "customers", "archive", "proposals", "cte", "market", "chain", "access"], "Amministratore: Archivio bollette in più");
+assert.deepEqual(menu("ANALYST"), ["quote", "customers", "archive", "proposals", "cte"], "Direttore/Area Manager: Archivio CTE e Archivio bollette");
+assert.deepEqual(menu("VIEWER"), ["quote", "customers", "archive", "proposals"], "Agente: Archivio bollette (solo le sue)");
 assert.deepEqual(menu("ADMIN", "tenant_piattaforma"), ["dashboard", "access", "system"], "Piattaforma: invariata");
 for (const role of ["ADMIN", "ANALYST", "VIEWER"]) for (const id of ["quote", "proposals"]) assert.ok(menu(role).includes(id), `${role} conserva ${id}`);
 for (const id of ["market", "chain", "access"]) assert.ok(!menu("ANALYST").includes(id), `ANALYST non vede ${id}`);

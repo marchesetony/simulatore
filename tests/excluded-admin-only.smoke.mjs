@@ -8,6 +8,7 @@ const flow = readFileSync(new URL("../app/components/QuickQuoteFlow.tsx", import
 const shell = readFileSync(new URL("../app/components/OperationalShell.tsx", import.meta.url), "utf8");
 assert.match(flow, /\{showExcluded && receipt\.excluded\?\.length \? <div className="quote-excluded">/);
 assert.match(flow, /^\s*excluded: \[\],$/m);
-assert.match(shell, /<QuickQuoteFlow readonly=\{operateReadonly\} showExcluded=\{companyAdmin\} \/>/);
+// Tony (3/12/2026, "MODULO CLIENTI"): the flow also receives the bill to reopen from «Clienti».
+assert.match(shell, /<QuickQuoteFlow readonly=\{operateReadonly\} showExcluded=\{companyAdmin\} openRequest=\{billToOpen\} \/>/);
 assert.match(shell, /const companyAdmin = context\?\.role === "ADMIN";/);
 console.log("excluded admin only ok");

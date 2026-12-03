@@ -134,3 +134,17 @@ export function searchCustomerViews(views: readonly CustomerView[], query: strin
     return words.every((word) => haystack.includes(word)) || compact.includes(words.join(""));
   });
 }
+
+/**
+ * Tony (24/11/2026, "UNIFICAZIONE MODULI"; restored 3/12/2026, "MODULO CLIENTI"): the same search on the bills still to link,
+ * over what was read on them (intestatario, codice fiscale o partita IVA, POD/PDR, indirizzo).
+ */
+export function searchBillSummaries(bills: readonly BillReadSummary[], query: string): readonly BillReadSummary[] {
+  const words = query.toLocaleLowerCase("it").split(/\s+/).filter(Boolean);
+  if (!words.length) return bills;
+  return bills.filter((bill) => {
+    const haystack = [bill.customerName ?? "", bill.taxIdentifier ?? "", bill.supplyReference ?? "", bill.supplyAddress ?? ""].join(" ").toLocaleLowerCase("it");
+    const compact = haystack.replace(/\s+/g, "");
+    return words.every((word) => haystack.includes(word)) || compact.includes(words.join(""));
+  });
+}
