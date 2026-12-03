@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **16** · aggiornato il 3/12/2026 (chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **17** · aggiornato il 3/12/2026 (consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -975,6 +975,24 @@ Modifica locale sopra la fase 1 (§7.11), non committata, non pubblicata. Nessun
 4. **Comando di collaudo** (§7.13): solo locale, non committato, non instradato.
 5. **Test PostgreSQL** non ripetuto (strato database non toccato).
 6. Questo registro è aggiornato solo in locale su `controlroom/dati-ufficiali`: il commit del registro non rientra nell'autorizzazione del 3/12.
+
+### 7.15 Consolidamento del codice in un unico ramo Preview (3/12/2026, autorizzazione di Tony delle 13:08Z, passi 1–5)
+**Ramo di destinazione**: `feature/access-management-v1` (Preview dell'app, PR #23), da `66fd2e4`. Lavoro nel worktree della linea locale, mai nel checkout principale (fermo a `454f8e1` con i 26 file esclusi, verificati intatti con gli SHA prima e dopo). Proposta: `/mnt/project-files/audit/consolidamento/proposta-consolidamento-2026-12-03.md`.
+
+**Commit integrati, storico conservato (nessun commit riscritto)**
+1. Linea locale sopra `66fd2e4`, in avanzamento lineare: `cb205f6`, `ad7c37d`, `311169c`, `003c19f`, `17fd1a9` (quota potenza BTA6 mese per mese e correzione alla radice di P12), `6839599`.
+2. `56b9e47`: registro v14–v16.
+3. `1202236`: merge di `servizio/dati-ufficiali-preview` a `2f63542` (servizio dati ufficiali e 8 commit di Tony dell'1/12). Unico conflitto `services/dati-ufficiali/vercel.json`: tenuta la build del servizio, con `git.deploymentEnabled` a `false` per `feature/access-management-v1` e `main`. Il branch di Production del servizio (`servizio/dati-ufficiali`, `84081d5`) non cambia.
+4. `d84332e`: correzione «PUN solo dall'archivio ufficiale GME» approvata il 20/11 e mai committata (3 file più il test `bill-pun-gme-display`). Solo visualizzazione; sostituzione PUN invariata (spenta).
+
+**Verifiche prima del push**
+- tsc: 0 errori.
+- ESLint su `app`: 5 errori e 28 avvisi, identici alla linea locale. Progetto intero: un avviso in più (`no-unused-vars` in `tests/official-data-service.postgres.mjs`), già presente nel branch del servizio.
+- Suite completa: 239 PASS e 61 FAIL. Rispetto alla prova di unione (238 PASS / 61 FAIL) c'è un PASS in più, il test PUN; i 61 falliti sono gli stessi, con le stesse cause (ambiente, `var/`, fixture mancanti). Nessuna regressione.
+- `next build`: riuscita, con l'avviso preesistente su `next.config.ts`.
+- Vercel: il progetto dell'app distribuisce questo branch solo in Preview (Production è `main`; le cron valgono solo in Production). Il progetto del servizio è escluso da `services/dati-ufficiali/vercel.json`. Il `vercel.json` di root arriva da Tony (`1c28aa4`: controllo regolatorio il giorno 8, solo Production; `2aa6070`: Preview dell'app anche per `servizio/dati-ufficiali-preview`).
+
+**Restano fuori**: i 26 file esclusi (motore V3, Passo 1), `services/dati-ufficiali/src/collaudo.ts` e le bozze superate del checkout principale. P12 resta **MITIGATO NON RISOLTO** finché la correzione alla radice non è collaudata in Preview. Da riconciliare all'integrazione del Passo 1: `tests/official-monitor.smoke.mjs`, uno dei 26 esclusi, cambiato dal servizio dopo la base.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 
