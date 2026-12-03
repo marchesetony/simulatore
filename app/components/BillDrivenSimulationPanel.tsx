@@ -5,7 +5,7 @@ import { romeToday } from "../lib/market/operational-window";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { EmptyState, ErrorState, LoadingState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
-import { formatKwh } from "../lib/ui/format";
+import { billDisplayEnd, formatKwh } from "../lib/ui/format";
 import type { ApprovedBillSummaryModel, BillDocumentModel, CalculationModel, ComparisonModel, CteApprovedArchiveSummaryModel, SimulationDraft } from "../lib/ui/models";
 
 type BillLoadState = "loading" | "ready" | "error";
@@ -201,7 +201,7 @@ function BillSummary({ bill, draft, context }: { readonly bill: BillDocumentMode
     {supplyAddress ? <div className="data-line"><span>Indirizzo di fornitura</span><strong>{supplyAddress}</strong></div> : null}
     {supplyReference ? <div className="data-line"><span>{supplyReferenceLabel}</span><strong>{supplyReference}</strong></div> : null}
     <div className="data-line"><span>Utenza</span><strong>{energyLabelFor(context.vector)} {UI_SEPARATOR} {classificationLabelFor(context.classification.regulatoryCustomerScope)}</strong></div>
-    <div className="data-line"><span>Periodo bolletta</span><strong>{formatItalianDate(context.billingPeriod.periodStart)} {UI_RANGE_SEPARATOR} {formatItalianDate(new Date(Date.parse(`${context.billingPeriod.periodEnd.slice(0, 10)}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10))}</strong></div>
+    <div className="data-line"><span>Periodo bolletta</span><strong>{formatItalianDate(context.billingPeriod.periodStart)} {UI_RANGE_SEPARATOR} {formatItalianDate(billDisplayEnd(context.billingPeriod.periodStart, context.billingPeriod.periodEnd.slice(0, 10)) ?? context.billingPeriod.periodEnd)}</strong></div>
     <div className="data-line"><span>Fornitore</span><strong>{supplier ?? "Non rilevato"}</strong></div>
     {offer ? <div className="data-line"><span>Offerta attuale</span><strong>{offer}</strong></div> : null}
     {pricing ? <div className="data-line"><span>Tipo prezzo</span><strong>{pricing}</strong></div> : null}

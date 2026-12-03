@@ -4,7 +4,7 @@ import type { BillArchiveRow, BillBulkResult } from "../ui/bill-archive-month";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { toPublicApprovedDocument, toPublicDocument } from "./real-bill.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { competenceMonths, documentKindOf, monthOf } from "../ui/bill-archive-month.ts";
+import { archiveMonthOf, competenceMonths, documentKindOf } from "../ui/bill-archive-month.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { supplyPeriodAdmission } from "../calculation/quote-window.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -59,7 +59,7 @@ export function billArchiveRow(document: BillDocument, linkedProposals: number, 
     invoiceNumber: text(view?.analystReview?.receipt?.invoiceNumber?.value ?? null),
     periodStart,
     periodEnd,
-    archiveMonth: monthOf(periodEnd),
+    archiveMonth: archiveMonthOf(periodStart, periodEnd),
     competenceMonths: competenceMonths(periodStart, periodEnd),
     totalAmount: text(view?.fields.totalAmount?.value),
     readingState: document.currentApprovedVersionId ? "APPROVED" : failed ? "READ_FAILED" : "TO_COMPLETE",

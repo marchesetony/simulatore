@@ -58,9 +58,25 @@ function isoDate(value: string | null | undefined): string | null {
 
 export function monthOf(date: string | null | undefined): string | null { const iso = isoDate(date); return iso ? iso.slice(0, 7) : null; }
 
-/** Months from the start's to the end's, both included; only the end's month when the start is missing or after the end. */
+/**
+ * Tony (3/12/2026, collaudo di cbbdd72, problema 1): the last billed day of the stored period. A period read from month names
+ * is stored with the next month's first day as end («Agosto 2026» → 2026-08-01, 2026-09-01): an end on the 1st after a later
+ * start is that exclusive form, and the bill is August's, not September's too. Printed day dates keep their last day. Same rule
+ * as ingestion/bta6-power-basis.ts (lastBilledDay), repeated here because this module has no imports.
+ */
+export function lastBilledDay(periodStart: string | null | undefined, periodEnd: string | null | undefined): string | null {
+  const end = isoDate(periodEnd);
+  const start = isoDate(periodStart);
+  if (!end || !start || !end.endsWith("-01") || start >= end) return end;
+  const [year, month] = end.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, 0)).toISOString().slice(0, 10);
+}
+/** "YYYY-MM" of the month the bill is filed under: the month of its last billed day. */
+export function archiveMonthOf(periodStart: string | null | undefined, periodEnd: string | null | undefined): string | null { return monthOf(lastBilledDay(periodStart, periodEnd)); }
+
+/** Months from the start's to the last billed day's, both included; only the end's month when the start is missing or after the end. */
 export function competenceMonths(periodStart: string | null | undefined, periodEnd: string | null | undefined): readonly string[] {
-  const end = monthOf(periodEnd);
+  const end = monthOf(lastBilledDay(periodStart, periodEnd));
   if (!end) return [];
   const start = monthOf(periodStart);
   if (!start || start > end) return [end];

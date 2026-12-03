@@ -1,7 +1,7 @@
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { completeSupplyProfile } from "../ingestion/supply-profile-completion.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { bta6PowerBasis, monthsBetween, singlePowerKw } from "../ingestion/bta6-power-basis.ts";
+import { bta6PowerBasis, billedMonths, singlePowerKw } from "../ingestion/bta6-power-basis.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { resolveAnnualConsumption, type AnnualConsumption } from "./annual-consumption.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -354,7 +354,7 @@ function buildContext(document: BillDocument, version: BillVersion): BillDrivenS
       contractedPowerKw,
       availablePowerKw: profile ? parsePower(profile.powerAvailable) : null,
       maximumDrawnPowerKw: profile ? parsePower(profile.powerMaximumDrawn) : null,
-      ...(supplyContext?.bta6PowerEvidence ? { powerQuotaKw: singlePowerKw(bta6PowerBasis(supplyContext.bta6PowerEvidence, monthsBetween(period.periodStart, period.periodEnd))) } : {}),
+      ...(supplyContext?.bta6PowerEvidence ? { powerQuotaKw: singlePowerKw(bta6PowerBasis(supplyContext.bta6PowerEvidence, billedMonths(period.periodStart, period.periodEnd))) } : {}),
     },
     billingPeriod: period,
     consumption: {

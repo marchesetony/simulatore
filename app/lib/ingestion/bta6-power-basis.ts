@@ -56,7 +56,7 @@ export interface Bta6PowerBasis {
   readonly checks: readonly Bta6PowerCheck[];
 }
 
-export interface Bta6PowerLine { readonly unit: string; readonly quantity: string; readonly periodRaw?: string | null }
+export interface Bta6PowerLine { readonly unit: string; readonly quantity: string; readonly periodRaw?: string | null; readonly unitPrice?: string | null; readonly amount?: string | null }
 export interface Bta6PowerEvidence {
   /** The €/kW lines of the bill (any charge line: only those billed per kW are used). */
   readonly lines: readonly Bta6PowerLine[];
@@ -81,7 +81,63 @@ export function plainKw(text: string | null | undefined): number | null {
 }
 export function isKwLine(line: { readonly unit?: string | null }): boolean { return /\bkw\b/i.test(line.unit ?? "") && !/kwh/i.test(line.unit ?? ""); }
 
+/**
+ * Tony (3/12/2026, collaudo di cbbdd72, problema 2): real bills print the kW of a monthly power charge with its month count,
+ * «14,5000000 kW x 1,0000000 mese» (Mercuri, July 2026) or «9,26 / 1» (Pappalardo, September 2026). Both are one power for one
+ * month and were blocked as ambiguous. They are read only where nothing else is possible:
+ *   - «N kW x|per M mese/mesi»: the kW are written and the month count is exactly 1 (any zeros after the comma); another count
+ *     («per 0 mesi», «x 2») stays ambiguous;
+ *   - «N / 1»: no unit is written in the quantity, so it is read only when the line's own unit is per kW per month (€/kW/mese)
+ *     and the line itself confirms one month: its printed period is one calendar month (a period of several months contradicts
+ *     it), or, when it prints no period, quantity × unit price gives the amount printed on the line. Otherwise it stays ambiguous: a number followed by «/ 1» is never presumed to be a power.
+ * Everything else that is not a plain kW quantity stays not interpretable (P12).
+ */
+const KW_PER_MONTHS = /^(\d+(?:[.,]\d+)?)\s*kW\s*(?:x|×|per)\s*(\d+(?:[.,]\d+)?)\s*mes[ei]$/i;
+const KW_SLASH_MONTHS = /^(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)$/;
+const PER_KW_PER_MONTH = /\bkw\b[^/]*\/\s*mese\b|\/\s*kw\s*\/\s*mese\b|\bkw\/mese\b/i;
+const italian = (text: string | null | undefined): number | null => {
+  const cleaned = (text ?? "").replace(/€|eur(?:o)?/gi, "").trim();
+  if (!/^-?\d{1,3}(?:\.\d{3})*(?:,\d+)?$|^-?\d+(?:[.,]\d+)?$/.test(cleaned)) return null;
+  const value = Number(/,/.test(cleaned) ? cleaned.replace(/\./g, "").replace(",", ".") : cleaned);
+  return Number.isFinite(value) ? value : null;
+};
+const isOne = (text: string) => Number(text.replace(",", ".")) === 1;
+/** The kW of a charge line billed per kW: a plain quantity, or one of the documented one-month forms above; otherwise null. */
+export function lineKw(line: Bta6PowerLine): number | null {
+  const quantity = (line.quantity ?? "").trim();
+  const plain = plainKw(quantity);
+  if (plain !== null) return plain;
+  const perMonths = KW_PER_MONTHS.exec(quantity);
+  if (perMonths) return isOne(perMonths[2]) ? Number(perMonths[1].replace(",", ".")) : null;
+  const slash = KW_SLASH_MONTHS.exec(quantity);
+  if (!slash || !isOne(slash[2]) || !PER_KW_PER_MONTH.test(line.unit ?? "")) return null;
+  const kw = Number(slash[1].replace(",", "."));
+  // A printed period decides: one month confirms «/ 1», several months contradict it. Without a period, the amount must confirm it.
+  const months = lineMonths(line.periodRaw);
+  if (months) return months.length === 1 ? kw : null;
+  const price = italian(line.unitPrice), amount = italian(line.amount);
+  return price !== null && amount !== null && Math.abs(Math.round(kw * price * 100) / 100 - amount) <= 0.01 ? kw : null;
+}
+
 function monthKey(year: number, month: number): string { return `${year}-${String(month).padStart(2, "0")}`; }
+/**
+ * Tony (3/12/2026, collaudo di cbbdd72, problema 1): the last billed day of a stored bill period. Stored periods keep two
+ * forms (billing-period.ts): printed day dates keep the printed last day («01/08/2026 - 31/08/2026» → 2026-08-31), month
+ * names end on the next month's first day («Agosto 2026» → 2026-09-01, exclusive). An end on the 1st after a later start is
+ * the exclusive form: the last billed day is the day before. Same reading as the calculation (calculation/bill-driven.ts,
+ * simulationPeriodOf). Partial periods («15/07/2026 - 14/08/2026») and printed multi-month ends are unchanged.
+ */
+export function lastBilledDay(from: string | null | undefined, to: string | null | undefined): string | null {
+  const end = /^(\d{4})-(\d{2})-(\d{2})/.exec(to ?? "");
+  if (!end) return to ?? null;
+  const start = /^\d{4}-\d{2}-\d{2}/.exec(from ?? "")?.[0] ?? null;
+  if (end[3] !== "01" || start === null || start >= end[0]) return end[0];
+  return new Date(Date.UTC(Number(end[1]), Number(end[2]) - 1, 0)).toISOString().slice(0, 10);
+}
+/** The calendar months a stored bill period covers, from its start to its last billed day ("YYYY-MM"). */
+export function billedMonths(from: string | null | undefined, to: string | null | undefined): string[] | null {
+  return monthsBetween(from, lastBilledDay(from, to));
+}
 /** The calendar months from the month of `from` to the month of `to`, both included ("YYYY-MM"). */
 export function monthsBetween(from: string | null | undefined, to: string | null | undefined): string[] | null {
   const a = /^(\d{4})-(\d{2})/.exec(from ?? ""), b = /^(\d{4})-(\d{2})/.exec(to ?? "");
@@ -123,7 +179,7 @@ export function printedMaximumOf(text: string, months: readonly string[]): { rea
 
 export function bta6PowerBasis(evidence: Bta6PowerEvidence, months: readonly string[] | null): Bta6PowerBasis {
   const kwLines = evidence.lines.filter((line) => isKwLine(line) && (line.quantity ?? "").trim());
-  const ambiguous = kwLines.filter((line) => plainKw(line.quantity) === null).map((line) => line.quantity.trim());
+  const ambiguous = kwLines.filter((line) => lineKw(line) === null).map((line) => line.quantity.trim());
   const printedText = (evidence.printedMaximum ?? "").trim();
   const printed = printedText ? printedMaximumOf(printedText, months ?? []) : null;
   const printedMaximumKw = printed?.kw ?? null;
@@ -133,7 +189,7 @@ export function bta6PowerBasis(evidence: Bta6PowerEvidence, months: readonly str
   if (printedText && (printed === null || printed.kw <= 0)) return { ...empty, undetermined: (months ?? []).map((month) => ({ month, reason: "MAXIMUM_AMBIGUOUS" as const })), blocked: { reason: "MAXIMUM_AMBIGUOUS", texts: [printedText] } };
   if (!months || !months.length) return { ...empty, undetermined: [], blocked: { reason: "PERIOD_UNKNOWN", texts: [] } };
   // A zero kW line bills nothing on power: it documents no basis.
-  const billed = kwLines.map((line) => ({ kw: plainKw(line.quantity) as number, months: lineMonths(line.periodRaw) })).filter((line) => line.kw > 0);
+  const billed = kwLines.map((line) => ({ kw: lineKw(line) as number, months: lineMonths(line.periodRaw) })).filter((line) => line.kw > 0);
   // The limiter is documented by the stated basis only; kW lines on another power, or a printed maximum above the committed
   // power, contradict it (the basis would then be the drawn power), and it never exists above 30 kW.
   const limiter = evidence.statedBasis === "CONTRACTUAL_COMMITTED" && evidence.committedKw > 0 && evidence.committedKw <= LIMITER_MAX_KW && billed.every((line) => Math.abs(line.kw - evidence.committedKw) < TOLERANCE) && (printedMaximumKw === null || printedMaximumKw <= evidence.committedKw + TOLERANCE);

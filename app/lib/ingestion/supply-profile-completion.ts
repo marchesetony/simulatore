@@ -3,7 +3,7 @@ import type { StructuredBillExtraction } from "./structured-bill.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { customerTypeOf } from "./customer-type.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { isKwLine, plainKw } from "./bta6-power-basis.ts";
+import { isKwLine, lineKw } from "./bta6-power-basis.ts";
 
 type Evidence = Pick<StructuredBillExtraction, "customerType" | "customerTaxIdentifier" | "extendedFacts" | "economicChargeLines" | "powerKw">;
 const found = <T extends string>(rawValue: string, normalizedValue: T) => ({ rawValue, normalizedValue, status: "FOUND" as const });
@@ -43,11 +43,11 @@ export function completeSupplyProfile(profile: BillSupplyProfile, extraction: Ev
   // values (several months) are not one maximum either: the highest is no longer spread over the bill; the power of each
   // month is decided by ingestion/bta6-power-basis.ts from the lines themselves.
   const kwLines = lines.filter((line) => isKwLine(line) && (line.quantity ?? "").trim());
-  const ambiguous = kwLines.filter((line) => plainKw(line.quantity) === null).map((line) => line.quantity.trim());
+  const ambiguous = kwLines.filter((line) => lineKw(line) === null).map((line) => line.quantity.trim());
   if (ambiguous.length) {
     next = { ...next, powerBillingBasis: { rawValue: `Quantità in kW non interpretabili: ${ambiguous.map((text) => `«${text}»`).join(", ")}`, normalizedValue: "UNKNOWN", status: "NEEDS_REVIEW" } };
   }
-  const billedKw = ambiguous.length ? [] : [...new Set(kwLines.map((line) => plainKw(line.quantity) as number).filter((value) => value > 0))];
+  const billedKw = ambiguous.length ? [] : [...new Set(kwLines.map((line) => lineKw(line) as number).filter((value) => value > 0))];
   const drawnKw = billedKw.length === 1 ? billedKw[0] : null;
   if (drawnKw !== null && Number.isFinite(committedKw) && drawnKw < committedKw) {
     const text = `${String(drawnKw).replace(".", ",")} kW`;

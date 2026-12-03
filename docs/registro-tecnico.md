@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **17** · aggiornato il 3/12/2026 (consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **18** · aggiornato il 3/12/2026 (correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -997,6 +997,36 @@ Modifica locale sopra la fase 1 (§7.11), non committata, non pubblicata. Nessun
 - i branch del servizio usano il proprio `vercel.json`, senza blocco: `84081d5`, `9aba49c`, `59f1128`, `15232ff`, `2f63542` hanno tutti `Vercel – servizio-dati-ufficiali` riuscito. Vercel legge la configurazione dal commit distribuito, quindi questo file non tocca i branch del servizio.
 
 **Restano fuori**: i 26 file esclusi (motore V3, Passo 1), `services/dati-ufficiali/src/collaudo.ts` e le bozze superate del checkout principale. P12 resta **MITIGATO NON RISOLTO** finché la correzione alla radice non è collaudata in Preview. Da riconciliare all'integrazione del Passo 1: `tests/official-monitor.smoke.mjs`, uno dei 26 esclusi, cambiato dal servizio dopo la base.
+
+### 7.16 Correzioni del collaudo di `cbbdd72`: periodi, BTA6 e P12 (3/12/2026, autorizzazioni di Tony delle 13:53Z e 14:04Z)
+**Origine**: collaudo del percorso commerciale sulla Preview `cbbdd72` (`/mnt/project-files/audit/collaudi/2026-12-03/collaudo-percorso-cbbdd72.md`), problemi 1 e 2, più il difetto grafico della data finale. Rapporto della correzione locale: `/mnt/project-files/audit/collaudi/2026-12-03/correzione-periodi-p12.md`.
+
+**Semantica dei periodi (invariata)**: il periodo salvato ha due forme. Le date stampate tengono l'ultimo giorno fatturato, incluso («01/08/2026 - 31/08/2026» → `2026-08-31`). I nomi di mese finiscono il primo giorno del mese dopo, escluso («Agosto 2026» → `2026-08-01`, `2026-09-01`). Il motore (`simulationPeriodOf`) leggeva già bene entrambe le forme e non cambia.
+
+**1. Periodi di fatturazione e BTA6.** `lastBilledDay` e `billedMonths` in `bta6-power-basis.ts`: una fine al giorno 1, dopo un inizio precedente, è la forma esclusiva, e l'ultimo giorno fatturato è il giorno prima. È la stessa lettura del motore, verificata da un test su tutte le forme. La usano:
+- la quota potenza BTA6 nella lettura (`bill-field-trace.ts`) e nel contesto della simulazione (`bill-driven.ts`);
+- l'archivio bollette, cioè mese di archivio e mesi di competenza (`bill-archive-month.ts`, `bill-archive.ts`).
+
+Prima una bolletta «Agosto 2026» contava anche settembre: per francesco (`f47d8208`, 22 kW) settembre risultava non determinabile e la bolletta era archiviata a settembre. Periodi parziali e plurimensili restano invariati, e le bollette salvate sono corrette senza rilettura.
+
+**2. P12.** `lineKw` in `bta6-power-basis.ts` è usata dalla regola BTA6, dal completamento del profilo e dal controllo della lettura. Oltre al numero semplice legge due forme:
+- «N kW x/per M mese/mesi» solo con M = 1;
+- «N / 1» solo se l'unità della riga è €/kW/mese e la riga conferma un mese, con un periodo stampato di un solo mese oppure, senza periodo, con kW × prezzo = importo. Un periodo di più mesi la contraddice.
+
+Restano bloccati «per 0 mesi» (`3aafa4a1`), «x 2», «/ 2» e le letture illeggibili («1l,4», «3l5»), e una sola riga ambigua blocca tutta la bolletta. Mercuri (`3475a6bf`) e Pappalardo (`5f6b29bb`) passano da bloccati a 14,5 kW e 9,26 kW. Smile 070789E è invariato.
+
+**3. Data finale mostrata.** `billDisplayEnd` e `formatBillDisplayPeriod` in `ui/format.ts`: si toglie un giorno solo dalla forma esclusiva. Prima la schermata della bolletta e il pannello di simulazione (`BillDrivenSimulationPanel.tsx`) mostravano «31/08» come «30/08». Il flusso di simulazione rapida (`QuickQuoteFlow`), che rende prima esclusiva ogni fine, e la proposta, che usa il periodo di simulazione, erano già corretti e non cambiano.
+
+**Test**: nuovi `tests/bta6-real-formats-periods.smoke.mjs` (periodi, francesco, Mercuri, Pappalardo, formati ambigui) e `tests/bill-period-end-display.smoke.mjs` (data finale mostrata).
+- tsc: 0 errori.
+- ESLint su `app`: 5 errori e 28 avvisi, identici.
+- Suite: 241 PASS e 61 FAIL, cioè gli stessi 61 di `cbbdd72` con gli stessi messaggi; i 2 PASS in più sono i test nuovi.
+- `next build`: riuscita.
+- Prima e dopo sulle 30 bollette archiviate, con righe e periodi letti con sole SELECT: 9 cambiano come descritto, 21 restano identiche.
+
+Nessuna modifica a motore, CTE, PUN, servizio dati ufficiali, database o Vercel. I 26 file esclusi sono intatti.
+
+**Stato**: P12 resta **MITIGATO NON RISOLTO** finché la correzione non è collaudata in Preview. Il commit è indicato al §6.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

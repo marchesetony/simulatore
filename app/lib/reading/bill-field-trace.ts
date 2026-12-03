@@ -4,7 +4,7 @@ import { customerTypeOf } from "../ingestion/customer-type.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { completeSupplyProfile } from "../ingestion/supply-profile-completion.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { bta6PowerBasis, describeBta6PowerBasis, monthsBetween, plainKw } from "../ingestion/bta6-power-basis.ts";
+import { billedMonths, bta6PowerBasis, describeBta6PowerBasis, lineKw } from "../ingestion/bta6-power-basis.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { ANNUAL_ESTIMATE_LABEL, resolveAnnualConsumption } from "../calculation/annual-consumption.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -169,7 +169,8 @@ function kwGroups(lines: readonly StructuredBillExtraction["economicChargeLines"
   const dated = lines.filter((line) => (line.periodRaw ?? "").trim());
   for (const line of [...dated, ...lines.filter((item) => !dated.includes(item))]) {
     const source = kwSource(line);
-    const number = italianNumber(source.text.replace(/\s*kW$/i, ""));
+    // Tony (3/12/2026, problema 2): the same reading of the kW as the power rule (lineKw), «9,26 / 1» and «14,5 kW x 1 mese» too.
+    const number = lineKw(line);
     if (number === null) continue;
     // A row without a period joins the same number whatever its period; a dated row joins only the same number and period.
     const group = groups.find((item) => item.number === number && (!source.period || item.period === source.period));
@@ -178,6 +179,8 @@ function kwGroups(lines: readonly StructuredBillExtraction["economicChargeLines"
   }
   return groups;
 }
+/** The kW of a group as printed when it is a plain quantity («3,0 kW»), otherwise its number («14,5 kW» for «14,5000000 kW x 1,0000000 mese»). */
+function kwText(group: KwGroup): string { const printed = group.sources[0].text.replace(/\s*kW$/i, ""); return /^\d+(?:[.,]\d+)?$/.test(printed) ? `${printed} kW` : `${String(group.number).replace(".", ",")} kW`; }
 function sourceText(source: TraceSource): string {
   return `«${source.text}» ${source.origin === "SCONTRINO" ? "scontrino" : "dettaglio"}${source.page ? ` pag. ${source.page}` : ""}${source.period ? ` (${source.period})` : ""}: ${source.row}`;
 }
@@ -308,7 +311,7 @@ function bta6PowerChecks(context: Context, bill: StructuredBillExtraction, power
     statedBasis: profile.powerBillingBasis.status === "FOUND" ? profile.powerBillingBasis.normalizedValue : "UNKNOWN",
     committedKw: committed ?? 0,
     availableKw: power.availableKw,
-  }, monthsBetween(power.from, power.to));
+  }, billedMonths(power.from, power.to));
   const described = describeBta6PowerBasis(basis);
   // Tony (28/11/2026, decisione A): the checks of the same rule. Informative ones never block; the blocking one (kW billed above
   // the maximum of the same month) leaves that month NON DETERMINABILE, below.
@@ -493,16 +496,16 @@ export function traceBillFields(input: BillFieldTraceInput): BillFieldTrace {
     // reads (unit kW, not kWh) are checked here: a quantity that is not a plain number ("1l,4", "3l5", "13,4 x 2") is not
     // interpretable, its text is kept and a definitive proposal is stopped. A plain number, zero included, is accepted.
     const kwLines = (bill!.economicChargeLines ?? []).filter((line) => /\bkw\b/i.test(line.unit ?? "") && !/kwh/i.test(line.unit ?? "") && (line.quantity ?? "").trim());
-    const ambiguousKw = kwLines.filter((line) => plainKw(line.quantity) === null);
+    const ambiguousKw = kwLines.filter((line) => lineKw(line) === null);
     for (const line of ambiguousKw) issue(context, "POWER_QUANTITY_AMBIGUOUS", "BLOCCANTE", "potenzaFatturata", `Quantità in kW «${line.quantity.trim()}» della riga «${line.rawDescription ?? line.description}» non interpretabile: può alterare la potenza su cui si calcola la quota potenza. Rileggi la bolletta.`);
     if (kwLines.length) {
       const groups = ambiguousKw.length ? [] : kwGroups(kwLines);
       const numbers = new Set(groups.map((group) => group.number));
       const dated = new Set(groups.map((group) => group.period)).size > 1;
-      if (numbers.size > 1) issue(context, "POWER_QUANTITIES_DIFFER", "AVVISO", "potenzaFatturata", `Le righe in kW riportano potenze diverse (${groups.map((group) => `${group.sources[0].text.replace(/\s*kW$/i, "")} kW${group.period ? ` per ${group.period}` : ""}`).join(", ")}): controlla sulla bolletta se si riferiscono a periodi o grandezze diverse.`);
+      if (numbers.size > 1) issue(context, "POWER_QUANTITIES_DIFFER", "AVVISO", "potenzaFatturata", `Le righe in kW riportano potenze diverse (${groups.map((group) => `${kwText(group)}${group.period ? ` per ${group.period}` : ""}`).join(", ")}): controlla sulla bolletta se si riferiscono a periodi o grandezze diverse.`);
       const billedRaw: Raw = ambiguousKw.length
         ? { present: false, value: "", number: null, unreadable: true, corrected: false }
-        : { present: true, value: groups.map((group) => `${group.sources[0].text.replace(/\s*kW$/i, "")} kW${dated && group.period ? ` (${group.period})` : ""}`).join(", "), number: numbers.size === 1 ? groups[0].number : null, unreadable: false, corrected: false };
+        : { present: true, value: groups.map((group) => `${kwText(group)}${dated && group.period ? ` (${group.period})` : ""}`).join(", "), number: numbers.size === 1 ? groups[0].number : null, unreadable: false, corrected: false };
       const sources = kwLines.map(kwSource);
       const field = traced(context, { key: "potenzaFatturata", label: "Potenza fatturata nelle righe in kW", names: [], indispensable: false }, billedRaw, { note: ambiguousKw.length ? `stampato ma non interpretabile: ${ambiguousKw.map((line) => `«${line.quantity.trim()}»`).join(", ")}` : `righe: ${sources.map(sourceText).join("; ")}` });
       out.push({ ...field, page: field.page ?? sources.find((source) => source.page !== null)?.page ?? null, sources });

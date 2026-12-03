@@ -52,7 +52,17 @@ export function formatInclusivePeriodEnd(endExclusive: string | null | undefined
   return date.toISOString().slice(0, 10);
 }
 
-export function formatBillDisplayPeriod(start: string | null | undefined, endExclusive: string | null | undefined): string {
-  const inclusiveEnd = formatInclusivePeriodEnd(endExclusive);
+/**
+ * Tony (3/12/2026): «se il documento indica 31/08, l'interfaccia deve visualizzare 31/08, non 30/08». A stored period end is
+ * exclusive only in the form read from month names («Agosto 2026» → 2026-08-01, 2026-09-01): an end on the 1st after a later
+ * start. Printed day dates keep their last day and are shown as printed. Same rule as ingestion/bta6-power-basis.ts
+ * (lastBilledDay) and the calculation (simulationPeriodOf).
+ */
+export function billDisplayEnd(start: string | null | undefined, end: string | null | undefined): string | null {
+  const exclusive = Boolean(start && end && /^\d{4}-\d{2}-01$/.test(end) && start < end);
+  return exclusive ? formatInclusivePeriodEnd(end) : end || null;
+}
+export function formatBillDisplayPeriod(start: string | null | undefined, end: string | null | undefined): string {
+  const inclusiveEnd = billDisplayEnd(start, end);
   return start && inclusiveEnd ? `${formatDisplayDate(start)} – ${formatDisplayDate(inclusiveEnd)}` : "";
 }
