@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **13** · aggiornato il 29/11/2026 (Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **16** · aggiornato il 3/12/2026 (chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -859,6 +859,122 @@ Modifica locale sopra la fase 1 (§7.11), non committata, non pubblicata. Nessun
 - La protezione Vercel e il token di bypass dipendono dalle impostazioni del piano: da verificare nel progetto.
 
 **Stato**: preparato in locale, in attesa di autorizzazione. Fase 2 non avviata. Sostituzione PUN spenta.
+
+**Commit locali (29/11/2026, autorizzazione di Tony delle 17:59Z, nessun push)**
+- Servizio: `90a3a308b9f667fbf309a70b817aa56b6b69c160` sul nuovo branch locale `servizio/dati-ufficiali-preview`, sopra `84081d5`. Il diff del commit coincide con `preview-cumulativo-da-84081d5.diff` (SHA `06bd96df…b628e`). `servizio/dati-ufficiali` resta a `84081d5`.
+- Registro: `6839599e5c8f023d872e0f24c3fffcb2958c415a` su `controlroom/dati-ufficiali` (locale), con diff uguale a `registro-7.7-7.12.diff` (SHA `e31a2f46…6ffec`).
+- **Integrazione da autorizzare** (`preview-integrazione.diff`, SHA `450eff60b4f7906aa4ba46667164e1da9be1d8891fd5b394eefe7ac0c8355a61`, non committata):
+  - `vercel.json` alla radice: aggiunge `servizio/dati-ufficiali-preview: false`. Senza questa riga, un push del nuovo branch creerebbe anche un Preview dell'**app commerciale**, con le sue variabili Preview e quindi l'accesso al database condiviso;
+  - un test che legge TIT e PDF 343 attraverso l'handler in Preview senza database (cella I15, SHA, conferma 343) e controlla che il segreto non compaia nel rapporto: PASS.
+
+**Integrazione di sicurezza committata (29/11/2026, autorizzazione di Tony delle 18:04Z, nessun push)**
+- Rischio individuato: il progetto Vercel dell'app commerciale legge il `vercel.json` alla radice, che escludeva solo `servizio/dati-ufficiali`. Un push di `servizio/dati-ufficiali-preview` avrebbe creato anche un Preview dell'app commerciale, con le sue variabili Preview e l'accesso al database condiviso.
+- Correzione: `"servizio/dati-ufficiali-preview": false` in `git.deploymentEnabled` del `vercel.json` alla radice. Commit locale `59f11283455f7b9273633463c1d1e668d7840030` sopra `90a3a308`, diff uguale a `preview-integrazione.diff` (SHA `450eff60…55a61`). `feature/access-management-v1` ha il proprio `vercel.json` e non cambia.
+- Il meccanismo è applicato davvero dal progetto commerciale. Stati dei commit su GitHub:
+  - commit di `servizio/dati-ufficiali` (`84081d5`, `9aba49c`): solo «Vercel – servizio-dati-ufficiali», nessun «Vercel – simulatore»;
+  - commit di `feature/access-management-v1` dopo `d0c0f18` (es. `66fd2e4`): solo «Vercel – simulatore».
+  La nuova esclusione usa la stessa chiave. La conferma per il nuovo branch arriverà al primo push: il commit non dovrà avere lo stato «Vercel – simulatore».
+- Test: `official-data-service-arera-trace` (4 gruppi), `official-data-service-dry-run` (10 gruppi), `official-data-service`, `market-refresh` e `regulatory-refresh` (che leggono il `vercel.json`) PASS; tsc 0; build del servizio OK; 26 file esclusi intatti.
+- Impostazioni Vercel ancora da verificare prima del push (elenco completo in `/mnt/project-files/audit/lettura/preview-commit-e-vercel.md`):
+  - variabili del database solo su Production;
+  - nessun `SUPABASE_*` residuo;
+  - branch di produzione `servizio/dati-ufficiali`;
+  - nessun Ignored Build Step che blocchi il nuovo branch;
+  - protezione dei Preview attiva;
+  - `CRON_SECRET` di Preview e token di bypass da creare.
+
+### 7.13 Comando di collaudo della sola Preview (30/11/2026, Tony 16:23Z, solo modifiche locali e test)
+**Stato**: implementato in locale, **non instradato** e non committato. Nessun push e nessun deploy. Production invariata (`servizio/dati-ufficiali` a `84081d5`, `main` a `4949ba5`). Sostituzione PUN spenta.
+
+**Blocco sull'identità del chiamante (segnalato prima di esporre la rotta)**
+- Vercel Authentication limita l'accesso ai membri del team, ma non passa alla funzione un'identità verificabile. La documentazione Vercel descrive come identità verificabile per funzione solo Vercel Passport (JWT firmato in `x-vercel-oidc-passport-token`), disponibile sul piano Enterprise e con un provider d'identità: sarebbe un meccanismo nuovo.
+- Il solo controllo applicativo disponibile senza segreti nuovi è il `CRON_SECRET` della Preview, verificato lato server. Il browser però non può presentarlo senza esporlo.
+- Per questo `build.mjs` e `vercel-entry.ts` **non** sono modificati: il comando non è raggiungibile online. La rotta va decisa da Tony.
+
+**Implementazione** (`services/dati-ufficiali/src/collaudo.ts`, nuovo; `handler.ts` invariato)
+- `handleCollaudo`, `POST` soltanto. Esegue nell'ordine ARERA (`regulatory&scope=arera`), GME (`gme`) e Terna (`regulatory&scope=terna`) richiamando `handle()` esistente con il segreto dell'ambiente, solo lato server. Stessi parser e stesso DRY RUN, nessuna duplicazione.
+- Controlli in ordine:
+  1. ambiente a runtime: fuori da `VERCEL_ENV=preview` risponde 404;
+  2. metodo: risponde 405 se non è POST;
+  3. chiamante: risponde 401 se manca il `CRON_SECRET` o è diverso;
+  4. coerenza: risponde 500 se il branch è `servizio/dati-ufficiali`, se `VERCEL_TARGET_ENV` è diverso da `preview`, se ci sono variabili di database, publish o interruttori PUN (`previewConfigurationError`);
+  5. concorrenza: un solo collaudo per istanza, altrimenti 409.
+- Limiti: 270 s in tutto e 120 s per verifica (la funzione ha 300 s). Una verifica non conclusa diventa `TIMEOUT`, le successive `NON_ESEGUITO`.
+- Rapporto unico con `esito`:
+  - `PRONTO` se tutte le verifiche sono OK;
+  - `ANOMALIE` se ci sono download falliti, errori, valori NON_VERIFICATO, timeout o verifiche non eseguite;
+  - `BLOCCATO` se manca un'invariante: PREVIEW, database NONE, DRY_RUN, nulla persistito, sostituzione PUN spenta. Le verifiche successive non vengono eseguite.
+  Per ogni verifica riporta HTTP, durata, invarianti, documenti, download falliti, errori, conteggi `areraTrace` e risposta completa del servizio.
+- Se il rapporto contenesse il segreto, il comando risponde 500 `COLLAUDO_REPORT_CONTAINS_SECRET`, senza rapporto. Il test lo dimostra: un errore di rete con il segreto nel messaggio arriverebbe altrimenti nel rapporto.
+
+**Test locali (30/11/2026)**
+- `tests/official-data-service-collaudo.smoke.mjs`, nuovo, 10 gruppi PASS: solo Preview; coerenza a runtime; solo POST; autorizzazione; tre verifiche senza scritture; errori; timeout e risultati parziali; nessuna esecuzione contemporanea; invarianti; rotta non instradata.
+- Prova a rovescio: tolto a turno ciascun controllo (ambiente, branch, POST, concorrenza, scansione del segreto), un test fallisce ogni volta.
+- `official-data-service-dry-run` (10), `official-data-service-arera-trace` (4) e `official-data-service`: PASS.
+- tsc 0, ESLint 0 sui file nuovi, build del servizio OK (rotte invariate), 26 file esclusi intatti.
+- Diff: `collaudo-preview-comando.diff`, SHA `b38f63f2329597d5c5543eef97f08fdefc83a70e8c520f82c37fc8a6bbe6c25f`.
+
+**Verifiche online**: nessuna. Il comando non è pubblicato, e il primo DRY RUN online della Preview (§7.12, intervento 3) non è stato ancora eseguito.
+
+### 7.14 Chiusura della fase dati ufficiali (3/12/2026, Tony 12:45Z e 12:52Z)
+**Stato**: CHIUSA lato codice e SOSPESA (Tony 12:52Z: nessuna nuova attività sui dati ufficiali, si torna all'applicazione principale). Correzioni nel commit `2f63542` sul branch `servizio/dati-ufficiali-preview`, pushato il 3/12/2026 (`15232ff..2f63542`, push riuscito). Production invariata e verificata sul remoto dopo il push: `servizio/dati-ufficiali` a `84081d5`, `main` a `4949ba5`. Logica commerciale e sostituzione PUN invariate (sostituzione spenta).
+
+**Autorizzazione di Tony (3/12/2026 12:52Z)**: solo commit e push delle correzioni su `servizio/dati-ufficiali-preview`, dopo la verifica che il diff contenga solo le modifiche dichiarate. **Non autorizzati**: merge su `servizio/dati-ufficiali`, modifiche alla Production, `OFFICIAL_DATA_SERVICE_MODE=publish`. Vincolo: **lo storico della Control Room non va interrotto**.
+
+**Allineamento ai commit di Tony dell'1/12/2026.** Al momento del commit il branch remoto era a `15232ff` (8 commit di Tony sopra `59f1128`), tra cui `92a0289`, che sostituisce `NON_IN_ARCHIVIO` con `FONTE_VERIFICATA` e non confronta l'archivio nella Preview (`compareArchive`). Le correzioni sono state riapplicate sopra `15232ff` adottando il modello di Tony:
+- `FONTE_VERIFICATA` con archivio confrontato e nessun valore archiviato dà `aggiornamento: NUOVO`;
+- quando il confronto non è previsto (Preview) o l'archivio non è leggibile, il valore resta `FONTE_VERIFICATA` con `aggiornamento: null`: la fonte è verificata, ma nulla si dice sull'archivio;
+- il gruppo 5 del test ARERA è stato adeguato di conseguenza.
+
+**Diff del commit `2f63542`** (verificato prima del commit): 4 file, +210/−14, solo quelli dichiarati sotto; `git diff --check` pulito. Le righe di `gme/job.ts` coincidono con quelle del diff locale `3ac06bdd…`. Restano fuori dal commit, solo locali: `src/collaudo.ts` e il suo test (§7.13, non autorizzati).
+
+**Decisioni definitive di Tony (3/12/2026)**
+- **ARERA**: il documento ufficiale è la fonte autorevole. Il confronto con l'archivio serve solo a dire se un dato è nuovo, invariato o da aggiornare. `NON_IN_ARCHIVIO` non è un errore normativo.
+- **GME**: dal giorno 10 si cercano i documenti del mese precedente. Se non sono pubblicati, la ricerca si ripete ogni giorno, distinguendo attesa di pubblicazione, errore tecnico e documento disponibile.
+- **Terna**: invariata.
+- Acquisizione, verifica, archiviazione e pubblicazione restano separate. Nessuna pubblicazione di valori non letti correttamente o non applicabili. Tracciabilità delle fonti con SHA-256, validità e storico.
+
+**Modifiche**
+- `services/dati-ufficiali/src/regulatory/arera-trace.ts`:
+  - nuovo campo `aggiornamento` per ogni valore: `NUOVO` (da `FONTE_VERIFICATA` senza valore archiviato), `INVARIATO`, `DA_AGGIORNARE`, `NON_PUBBLICABILE` (da `NON_VERIFICATO`); `null` se il confronto non è eseguito;
+  - verifica della conversione: c€ → € divide per 100, unità attesa. Altrimenti `CONVERSIONE_NON_COERENTE` e il valore non è pubblicabile.
+  - Lettura della cella, categoria BTA6, decorrenza e delibere successive di conferma erano già verificate (§7.9) e restano invariate.
+- `services/dati-ufficiali/src/gme/job.ts`:
+  - prima del giorno 10, ora italiana, il mese precedente non viene cercato: `INCOMPLETE` con `GME_RICERCA_DAL_GIORNO_10`;
+  - ogni mese riporta `publication` con lo stato di fasce e mensile: `DOCUMENTO_DISPONIBILE`, `ATTESA_PUBBLICAZIONE`, `ERRORE_TECNICO`, `DOCUMENTO_NON_CONFORME`;
+  - corretti due casi in cui un errore tecnico veniva scambiato per «non ancora pubblicato»:
+    - pagina GME delle fasce irraggiungibile, ora `GME_BANDS_PAGE_UNREACHABLE`;
+    - errore di rete o del server nella ricerca della newsletter, ora `GME_NEWSLETTER_DOWNLOAD`.
+  - La ripetizione automatica è il cron giornaliero già esistente: nessun nuovo servizio.
+- Nessuna modifica a Terna, al motore, alle CTE, all'app commerciale, al database o alla sostituzione PUN.
+- Diff locale su base `59f1128` (superato dal commit): `chiusura-dati-ufficiali.diff`, SHA `3ac06bdd34b4ff9d5d342bf70992b0626bcefb5596f069d5371aa2f17a9bd0ef`.
+
+**Test locali (3/12/2026)**
+- Nuovo `official-data-service-gme-pubblicazione.smoke.mjs`, 6 gruppi PASS:
+  - ricerca solo dal giorno 10;
+  - attesa di pubblicazione;
+  - errore tecnico distinto;
+  - documento non conforme;
+  - ripetizione fino a documento disponibile, con SHA;
+  - classificazione.
+- Prova a rovescio: tolte a turno la regola del 10, la correzione della newsletter e quella della pagina fasce, il test fallisce ogni volta.
+- `official-data-service-arera-trace`: 5 gruppi PASS, compreso il nuovo «aggiornamento e conversione».
+- `official-data-service`, `-dry-run`, `-collaudo`, `-newsletter-pdf`, `-punop`, `-regulatory-values`: PASS.
+- tsc 0, ESLint 0 sui file toccati, build del servizio OK con rotte invariate, 26 file esclusi intatti.
+- `official-data-service.postgres.mjs` non ripetuto: richiede un PostgreSQL locale e lo strato database non è stato toccato. L'ultimo esito era 14 PASS.
+- **Ripetuti dopo l'allineamento a `15232ff`** (il codice è cambiato): `-arera-trace` 5 gruppi, `-gme-pubblicazione` 6 gruppi, `official-data-service`, `-dry-run`, `-newsletter-pdf`, `-punop`, `-regulatory-values`: PASS. tsc 0 (app e servizio), ESLint 0 sui file toccati, build del servizio OK (rotta solo `^/api/run$`, cron regolatorio `40 3 8 * *` di Tony), 26 file esclusi intatti. `-collaudo` non ripetuto: riguarda un file non committato e non toccato.
+
+**Verifiche online**: collaudo browser della Preview dichiarato superato da Tony il 3/12/2026. I file JSON non sono stati allegati al thread, quindi il confronto in sola lettura con l'archivio non è stato eseguito qui.
+
+**Esito del push**: riuscito. Vercel ha creato due deployment Preview del commit, entrambi completati: `servizio-dati-ufficiali` e `simulatore`. Il secondo esiste perché il commit di Tony `2aa6070` ha riattivato in `vercel.json` la Preview dell'app commerciale per questo branch; non è un effetto delle correzioni.
+
+**Limitazioni aperte (fase sospesa)**
+1. **Rilascio in Production del servizio non autorizzato e bloccato**. Il merge su `servizio/dati-ufficiali` porterebbe la fase 1, con cui i cron in prova non scrivono più lo storico delle esecuzioni: interromperebbe lo storico della Control Room, che Tony ha vietato. Prerequisito: la modalità CONTROLLO (intervento 2, solo progettata). Fino ad allora la Production del servizio resta a `84081d5`, con le regole GME e ARERA precedenti.
+2. **Archiviazione automatica non attiva**: richiede `OFFICIAL_DATA_SERVICE_MODE=publish` in Production, non autorizzato. Il servizio è in prova e non archivia nulla.
+3. **Collaudo browser**: dichiarato superato da Tony; i JSON non sono stati allegati, quindi il confronto con l'archivio non è stato eseguito.
+4. **Comando di collaudo** (§7.13): solo locale, non committato, non instradato.
+5. **Test PostgreSQL** non ripetuto (strato database non toccato).
+6. Questo registro è aggiornato solo in locale su `controlroom/dati-ufficiali`: il commit del registro non rientra nell'autorizzazione del 3/12.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 
