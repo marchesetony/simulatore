@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
 import { durationText } from "../lib/ui/bill-analysis-steps";
-import type { OperationStep } from "../lib/ui/operation-steps";
+import { slowWaitText, type OperationStep } from "../lib/ui/operation-steps";
 
 // Tony (24/11/2026, "PROGRESSIONE DELLE OPERAZIONI", B e C): operations made of several requests show each request as a
 // step that is done, running, failed or not needed, with the time measured by the browser. No percentage: none of these
@@ -20,13 +20,15 @@ export function useNow(active: boolean): number {
   return now;
 }
 
-/** A short wait: a moving mark, what is happening and, after 3 seconds, how long it has been going on (counted from when
- *  the wait appears on screen, which is when the request starts). */
+/** A short wait: a moving mark, what is happening and how long it has been going on (counted from when the wait appears on
+ *  screen, which is when the request starts; the clock is the shared useNow). Tony (3/12/2026): the time shows from the first
+ *  second, and a wait with no answer after LONG_WAIT_MS is said as such, without calling it an error. */
 export function ActivityIndicator({ label }: { readonly label: string }): ReactNode {
   const [startedAt] = useState(() => Date.now());
   const now = useNow(true);
   const elapsed = now - startedAt;
-  return <p className="activity-indicator" role="status" aria-live="polite"><span className="activity-spinner" aria-hidden="true" /><span>{label}</span>{elapsed >= 3000 ? <small>da {durationText(elapsed)}</small> : null}</p>;
+  const slow = slowWaitText(elapsed);
+  return <div className={`activity-indicator${slow ? " slow" : ""}`} role="status" aria-live="polite"><span className="activity-spinner" aria-hidden="true" /><span className="activity-label">{label}</span>{elapsed >= 1000 ? <small>da {durationText(elapsed)}</small> : null}{slow ? <small className="activity-slow">{slow}</small> : null}</div>;
 }
 
 const MARK: Record<OperationStep["status"], string> = { done: "✓", current: "", todo: "", failed: "✕", skipped: "–" };
@@ -43,6 +45,7 @@ export function OperationSteps({ title, steps }: { readonly title: string; reado
       <span className="op-step-body">
         <span className="op-step-label">{step.label}<span className="visually-hidden">: {STATE_TEXT[step.status]}</span></span>
         {step.status === "current" && step.startedAt !== undefined ? <small className="op-step-time">in corso, da {durationText(now - step.startedAt)}</small> : null}
+        {step.status === "current" && step.startedAt !== undefined && slowWaitText(now - step.startedAt) ? <small className="op-step-detail slow">{slowWaitText(now - step.startedAt)}</small> : null}
         {step.status === "done" && step.durationMs !== undefined ? <small className="op-step-time">{durationText(step.durationMs)}</small> : null}
         {step.detail ? <small className={step.status === "failed" ? "op-step-detail failure" : "op-step-detail"} role={step.status === "failed" ? "alert" : undefined}>{step.detail}</small> : null}
       </span>

@@ -2,6 +2,15 @@
 // A step becomes "done" only when its request has answered, "failed" when it answered with an error, "skipped" when it is
 // not needed; the times are measured by the browser. No percentage.
 
+import { LONG_WAIT_MS } from "./bill-analysis-steps";
+
+/** Tony (3/12/2026, "INDICATORE DI ELABORAZIONE"): a request still waiting for its answer after the same threshold as the
+ *  bill analysis (LONG_WAIT_MS) is said to be slow, never failed: time alone is not an error (Tony 24/11/2026, vincolo 4).
+ *  A real error comes only from the answer, and is shown as such. */
+export function slowWaitText(elapsedMs: number): string | null {
+  return elapsedMs >= LONG_WAIT_MS ? "Nessuna risposta finora: sta richiedendo più tempo del solito ma la richiesta è ancora in attesa. Se non si conclude, puoi riprovare." : null;
+}
+
 export type OperationStepStatus = "done" | "current" | "todo" | "failed" | "skipped";
 export interface OperationStep { readonly key: string; readonly label: string; readonly status: OperationStepStatus; readonly startedAt?: number; readonly durationMs?: number; readonly detail?: string }
 

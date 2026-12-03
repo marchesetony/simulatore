@@ -761,6 +761,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .op-steps-done { margin:0; padding:10px 14px; border:1px solid #b9ddd8; border-radius:10px; color:#155b57; background:var(--teal-soft); font-size:13px; }
 .activity-indicator { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0; padding:10px 14px; border:1px solid var(--line); border-radius:10px; color:var(--brand-ink); background:var(--surface-soft); font-size:13px; }
 .activity-indicator small { color:var(--muted); font-variant-numeric:tabular-nums; }
+/* Tony (3/12/2026): a wait with no answer after the long-wait threshold says so on its own line, in amber, never as an error. */
+.activity-indicator small.activity-slow, .op-step-detail.slow { flex-basis:100%; color:var(--amber); font-weight:600; }
+.activity-indicator.slow { border-color:#e8d3ad; background:var(--amber-soft); }
 .activity-spinner { width:16px; height:16px; border:2px solid var(--brand-accent-soft); border-top-color:var(--brand-accent); border-radius:50%; animation:activity-spin .9s linear infinite; }
 @keyframes activity-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .op-step.current .op-step-dot::after,.activity-spinner { animation:none; } }

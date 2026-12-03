@@ -351,4 +351,12 @@ assert.match(component, /state: "CALCULATED", note: fact\.note, secondary: fact\
 assert.match(component, /className="bill-read-tag"[^>]*> calcolato</, "the calculated segment is still said calculated");
 assert.match(component, /review && !note \? <small className="bill-read-note">da verificare<\/small>/, "an uncertain value still says so");
 
+// Tony (3/12/2026, "DICITURE PUN GME"): under the official PUN rows only «Dati da fonti ufficiali GME», and only for a value of
+// the verified archive; a month not in the archive keeps saying so; the fallback row keeps its own source note.
+assert.match(flow, /const OFFICIAL = "Dati da fonti ufficiali GME";/);
+assert.match(flow, /note: spread\.referenceMonthly == null \? NOT_IN_ARCHIVE : OFFICIAL/);
+assert.match(flow, /note: bands === null \? NOT_IN_ARCHIVE : OFFICIAL/);
+assert.match(flow, /if \(!spread \|\| !spread\.months\.length \|\| !spread\.referenceSources\?\.length\) return \[missing\];/, "the official wording only with verified sources");
+assert.match(flow, /label: "PUN GME del mese di riferimento", value: referencePun\(bill\), note: "Dall'archivio GME, non dalla fattura"/);
+assert.doesNotMatch(flow, /Archivio ufficiale GME, dato approvato/);
 console.log("bill-read-details OK");

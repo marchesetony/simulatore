@@ -142,5 +142,26 @@ console.log("UPLOAD=PASS");
   assert.doesNotMatch(steps, /%|<progress|aria-valuenow/);
   assert.match(flow, /Whether the reader\s+\/\/ read the bill a second time is not sent to the screen, so it is not said\./);
 }
+// Tony (3/12/2026, "INDICATORE DI ELABORAZIONE"): opening the bill and the economic comparison show the animated indicator
+// with the operation's name and the elapsed time (no static «…»); a wait with no answer past the shared long-wait threshold is
+// said as slow, never as failed; no percentage and no simulated progress.
+{
+  const flow = await readFile("app/components/QuickQuoteFlow.tsx", "utf8");
+  assert.match(flow, /pending === "open" \? <ActivityIndicator label="Apertura della bolletta in corso" \/>/);
+  assert.match(flow, /search \? null : <ActivityIndicator label="Calcolo del confronto economico per questa bolletta" \/>/);
+  assert.doesNotMatch(flow, /<LoadingState /, "no static loader left in the quote flow");
+  const { slowWaitText } = await import("../app/lib/ui/operation-steps.ts");
+  const { LONG_WAIT_MS } = await import("../app/lib/ui/bill-analysis-steps.ts");
+  assert.equal(slowWaitText(LONG_WAIT_MS - 1), null);
+  assert.match(slowWaitText(LONG_WAIT_MS), /^Nessuna risposta finora: .*ancora in attesa/);
+  assert.doesNotMatch(slowWaitText(LONG_WAIT_MS), /errore|non riuscit/i, "time alone is never an error");
+  const steps = await readFile("app/components/OperationSteps.tsx", "utf8");
+  assert.match(steps, /const now = useNow\(true\);/, "the indicator uses the shared clock");
+  assert.equal((steps.match(/setInterval\(/g) ?? []).length, 1, "one clock only (useNow)");
+  assert.match(steps, /elapsed >= 1000 \? <small>da \{durationText\(elapsed\)\}<\/small>/);
+  assert.match(steps, /step\.status === "current" && step\.startedAt !== undefined && slowWaitText\(now - step\.startedAt\)/);
+  assert.doesNotMatch(steps, /%|<progress|aria-valuenow/);
+}
+console.log("WAIT_INDICATORS=PASS");
 console.log("SCREENS=PASS");
 console.log("operation-progress: ok");

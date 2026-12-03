@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **20** · aggiornato il 3/12/2026 (restyling della schermata «Dati letti»: quattro riquadri moderni con tutti i dati in vista, senza avvisi secondari, provenienza e legenda, §7.18; schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **21** · aggiornato il 3/12/2026 (indicatore di elaborazione con nome, tempo e avviso di attesa senza risposta; dicitura «Dati da fonti ufficiali GME» solo per PUN verificati, §7.19; restyling della schermata «Dati letti»: quattro riquadri moderni con tutti i dati in vista, senza avvisi secondari, provenienza e legenda, §7.18; schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -141,7 +141,8 @@ L'Atlante del 2–3/11 prevale.
 | Commit | Contenuto |
 |---|---|
 | `4949ba5` | `main`, Production |
-| Restyling «Dati letti» | Quattro riquadri Fornitura, Consumi e potenza, Contratto attuale, Costi della bolletta (§7.18; un commit e un solo push su `feature/access-management-v1` sopra `fbac340`) |
+| Indicatore e PUN GME | Indicatore di elaborazione e diciture PUN GME (§7.19; un commit e un solo push su `feature/access-management-v1` sopra `99c7e33`) |
+| `99c7e33` | Quattro riquadri Fornitura, Consumi e potenza, Contratto attuale, Costi della bolletta (§7.18; un commit e un solo push su `feature/access-management-v1` sopra `fbac340`) |
 | `3e5a54a`, `fbac340` | Schermata «Dati letti» e esito del confronto economico (§7.17; due commit pubblicati con un solo push su `feature/access-management-v1` sopra `9fcea0f`) |
 | `8976dd1` | Correzioni del collaudo di `cbbdd72`: periodi a mesi interi, P12 sui formati reali, data finale mostrata come stampata (§7.16; pubblicato su `feature/access-management-v1` insieme a questa riga del registro) |
 | `66fd2e4` | Versace Elios: potenze equivalenti una volta con le fonti, unità non ripetute (Preview attuale, deploy Vercel riuscito il 27/11/2026) |
@@ -1086,6 +1087,27 @@ Controlli:
 Nessuna modifica a lettura AI/OCR, motore, CTE, database, dati ufficiali, Vercel o Production.
 
 Limite noto: gli errori bloccanti non sono collegati al singolo campo, perché la traccia e i riquadri usano nomi di campo diversi.
+
+### 7.19 Indicatore di elaborazione e diciture PUN GME (3/12/2026, richiesta di Tony delle 16:18Z, autorizzazione delle 16:24Z)
+
+**Indicatore di elaborazione.** Riusa `ActivityIndicator`, `OperationSteps` e l'orologio condiviso `useNow`, senza nuovi timer.
+- «Apertura della bolletta in corso» e «Calcolo del confronto economico per questa bolletta» sostituiscono i puntini fissi con l'indicatore animato e il tempo trascorso.
+- Il tempo compare dal primo secondo.
+- Caricamento, estrazione e controlli: invariati, perché già con fasi, spunte, tempi, errori e «non risponde».
+- Senza risposta oltre `LONG_WAIT_MS` (90 s, la stessa soglia dell'analisi bolletta), `slowWaitText` mostra in ambra che la richiesta è ancora in attesa e si può riprovare. Il tempo da solo non è mai un errore (Tony 24/11, vincolo 4); gli errori veri restano dalla risposta.
+- Nessuna percentuale e nessun avanzamento simulato. I processi sottostanti sono invariati.
+
+**Diciture PUN GME** («Contratto attuale»).
+- «PUN GME mensile (monorario)» e «PUN GME per fasce» riportano solo «Dati da fonti ufficiali GME», e solo quando ogni mese della bolletta ha il dato ufficiale verificato (`currentSpread.referenceSources`).
+- Un mese assente dice «Non presente nell'archivio ufficiale GME». La riga di riserva «PUN GME del mese di riferimento» è invariata.
+- Restano valori, unità, mesi ed etichetta «calcolato». Fonti, versioni e PUN dichiarato restano nei dati della bolletta.
+- Tolto dalla nota il confronto con il PUN del venditore (`declaredPunComparison`); il PUN del venditore resta sulla sua riga.
+
+Controlli: suite 242 OK / 61 FAIL, con gli stessi 61 di prima; tsc senza errori; ESLint invariato; build riuscita; 26 file esclusi intatti.
+
+Nessuna modifica a OCR/AI, motore, CTE, logica PUN, database, servizio dati ufficiali, Vercel o Production.
+
+Limite noto: le richieste non hanno un tempo massimo lato client; l'avviso segnala il ritardo ma non interrompe la richiesta.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

@@ -5,7 +5,7 @@ import { isValidElement, useCallback, useEffect, useRef, useState, type ReactNod
 import type { ProposalPresentation } from "../lib/proposal/presentation";
 import { areraNote, billedMonths, offerScontrino, pairScontrini, type ScontrinoLine, type ScontrinoPairRow } from "../lib/quote/offer-scontrino";
 import { technicalScontrino, type TechnicalComponent, type TechnicalScontrinoInput } from "../lib/quote/technical-scontrino";
-import { EmptyState, ErrorState, LoadingState } from "./UiStates";
+import { EmptyState, ErrorState } from "./UiStates";
 import { BillReadDetails, type CalculatedFact } from "./BillReadDetails";
 import { formatKwh } from "../lib/ui/format";
 import { billComponentLabel } from "../lib/foundation/bill-economic-analysis";
@@ -360,23 +360,17 @@ function officialPunFacts(bill: BillDocumentModel): readonly CalculatedFact[] {
   const missing = { section: "CONTRACT" as const, secondary: true, label: "PUN GME del mese di riferimento", value: referencePun(bill), note: "Dall'archivio GME, non dalla fattura" };
   if (!spread || !spread.months.length || !spread.referenceSources?.length) return [missing];
   const months = spread.months.map((month) => MONTH_NAME.format(new Date(`${month}-01T00:00:00Z`))).join(", ");
-  const source = spread.referenceSources.map((item) => `${item.name || item.sourceId || "GME"}${item.version ? `, versione ${item.version}` : ""}`).filter((item, index, all) => all.indexOf(item) === index).join("; ");
-  const note = `Archivio ufficiale GME, dato approvato: ${source}. Non dalla fattura${declaredPunComparison(bill)}`;
   const bands = spread.referenceBands?.length ? spread.referenceBands.map((item) => `${item.band} ${PUN.format(item.pun)}`).join(" · ") : null;
+  // Tony (3/12/2026, "DICITURE PUN GME"): under the two official rows only «Dati da fonti ufficiali GME», and only when the row
+  // shows a value of the verified official archive (referenceSources is set only when every month of the bill has an official
+  // record, bill-spread.ts). A value not in the archive keeps saying so. Sources, versions and the comparison with the seller's
+  // PUN stay in the bill's data (currentSpread.referenceSources, declaredPun); the seller's PUN keeps its own row.
+  const OFFICIAL = "Dati da fonti ufficiali GME";
+  const NOT_IN_ARCHIVE = "Non presente nell'archivio ufficiale GME";
   return [
-    { section: "CONTRACT" as const, secondary: true, label: "PUN GME mensile (monorario)", value: spread.referenceMonthly == null ? `${months}: non presente in archivio` : <>{PUN.format(spread.referenceMonthly)} €/kWh <small className="quote-spread-detail">{months}</small></>, note },
-    { section: "CONTRACT" as const, secondary: true, label: "PUN GME per fasce", value: bands === null ? `${months}: non presente in archivio` : <>{bands} €/kWh <small className="quote-spread-detail">{months}</small></>, note },
+    { section: "CONTRACT" as const, secondary: true, label: "PUN GME mensile (monorario)", value: spread.referenceMonthly == null ? `${months}: non presente in archivio` : <>{PUN.format(spread.referenceMonthly)} €/kWh <small className="quote-spread-detail">{months}</small></>, note: spread.referenceMonthly == null ? NOT_IN_ARCHIVE : OFFICIAL },
+    { section: "CONTRACT" as const, secondary: true, label: "PUN GME per fasce", value: bands === null ? `${months}: non presente in archivio` : <>{bands} €/kWh <small className="quote-spread-detail">{months}</small></>, note: bands === null ? NOT_IN_ARCHIVE : OFFICIAL },
   ];
-}
-// The seller's PUN is shown as read in "Dati letti"; here only whether it matches the official value.
-function declaredPunComparison(bill: BillDocumentModel): string {
-  const declared = bill.currentSpread?.declaredPun ?? [];
-  if (!declared.length) return "";
-  const official = new Map<string, number>((bill.currentSpread?.referenceBands ?? []).map((item) => [item.band, item.pun]));
-  if (bill.currentSpread?.referenceMonthly != null) official.set("F0", bill.currentSpread.referenceMonthly);
-  if (!declared.every((item) => official.has(item.band))) return "";
-  const differences = declared.flatMap((item) => { const gme = official.get(item.band) as number; return Math.abs(item.pun - gme) < 0.000005 ? [] : [`${item.band === "F0" ? "mensile" : item.band} ${item.pun > gme ? "+" : ""}${PUN.format(item.pun - gme)}`]; });
-  return differences.length ? `. PUN dichiarato dal venditore diverso (${differences.join(" · ")} €/kWh)` : ". PUN dichiarato dal venditore uguale";
 }
 const STRUCTURE_LABEL: Record<string, string> = { MONO: "Monorario", F1_F2_F3: "A fasce (F1, F2, F3)", F1_F23: "Biorario (F1 e F23)", HOURLY: "PUN orario (consumi letti in F1, F2, F3)" };
 // How the index is applied over time: one price, three bands, F1/F23, peak and off-peak, or hourly.
@@ -1423,7 +1417,7 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
     <Steps step={step} />
     {step === "bill" ? <section className="ui-card quote-upload">
       <BillAnalysisControl readonly={readonly} disabled={Boolean(pending) && pending !== "upload"} onBusy={analysisBusy} onRead={analysisRead} />
-      {pending === "upload" ? null : pending === "open" ? <LoadingState label="Apertura della bolletta" /> : <>
+      {pending === "upload" ? null : pending === "open" ? <ActivityIndicator label="Apertura della bolletta in corso" /> : <>
         {/* Tony (10/11/2026): "Bollette archiviate" is a collapsible section, closed when the page opens. */}
         <details className="form-field bill-archive-panel"><summary className="form-label">Bollette archiviate{archivedCount !== null ? ` (${archivedCount})` : ""}</summary>
           <p className="muted">Riprendi una bolletta già caricata senza ripetere il caricamento del PDF.</p>
@@ -1482,7 +1476,7 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
     </section> : null}
     {step === "offers" && search && (pending === "offers" || search.some((item) => item.status === "failed")) ? <OperationSteps title={pending === "offers" ? "Ricerca delle CTE in corso" : "Ricerca delle CTE non completata"} steps={search} /> : null}
     {step === "offers" && pending !== "offers" && search && finished(search) ? <p className="op-steps-done" role="status"><span aria-hidden="true">✓</span> Ricerca completata in {durationText(totalMs(search))}{search.find((item) => item.key === "cte")?.detail ? `: ${search.find((item) => item.key === "cte")?.detail}` : ""}.</p> : null}
-    {step === "offers" ? pending === "offers" ? search ? null : <LoadingState label="Calcolo delle offerte per questa bolletta" /> : quote ? <>
+    {step === "offers" ? pending === "offers" ? search ? null : <ActivityIndicator label="Calcolo del confronto economico per questa bolletta" /> : quote ? <>
       {analystRetry(quote.bill, quote.offers.length > 0 && quote.offers.every((item) => item.receipt.status !== "COMPLETE"))}
       <BillSummary context={quote.context} bill={quote.bill} />
       {uncertainDataNote(quote.bill.fieldTrace) ? <p className="warning-text" role="status">{uncertainDataNote(quote.bill.fieldTrace)}</p> : null}
