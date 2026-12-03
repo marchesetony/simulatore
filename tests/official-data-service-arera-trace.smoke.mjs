@@ -250,4 +250,37 @@ const ARIM = workbook([1, 2, 3, 4, 5].map((n) => ({ name: `Tabella ${n}`, cells:
     console.log("ARERA_TRACE_PREVIEW_WITHOUT_DATABASE=PASS");
   }
 }
+// 5. Tony 3/12/2026 (decisione definitiva ARERA): the document is the authoritative source; the archive comparison only classifies
+// what the archive needs: NUOVO (verified source not archived yet, not an error), INVARIATO, DA_AGGIORNARE, NON_PUBBLICABILE; no
+// classification when the comparison is not performed (Preview, archive not readable). The conversion
+// c€ -> € (divide by 100) is checked: a value converted wrongly is never publishable.
+{
+  const tit = parseArera575Bta6DistributionXlsx({ body: TIT, retrievedAt: NOW, requiredYear: 2026, sourceReference: ARERA_575_TIT_TABLES_URL, officialIdentifier: "ARERA_TIT_ATTACHMENT:575-2025-R-eel-TABELLE_TIT.xlsx" });
+  const trace = await withAreraCellTrace(async () => parseArera575Bta6DistributionXlsx({ body: TIT, retrievedAt: NOW, requiredYear: 2026 }));
+  const power = (report) => report.values.find((item) => item.domain === "NETWORK_POWER|NON_DOMESTIC_BT_BTA6|EUR/KW/YEAR");
+  const build = (candidates, archive, compareArchive) => buildAreraTraceReport({ tenantId: "tenant_test", year: 2026, candidates, cells: trace.cells, confirmations: [], readerErrors: [], archive, compareArchive });
+  const record = tit.find((item) => item.componentCode === "NETWORK_POWER");
+  assert.ok(Math.abs(record.normalizedValue - record.originalValue / 100) < 1e-12, "the reader converts c€ to € by dividing by 100");
+  const archivedAs = (value, extra = {}) => [{ recordId: "rv_power", payload: { ...record, originalValue: value, ...extra } }];
+  // NUOVO: read correctly, nothing archived with the same validity.
+  const fresh = power(build(tit, []));
+  assert.deepEqual([fresh.outcome, fresh.aggiornamento], ["FONTE_VERIFICATA", "NUOVO"]);
+  assert.ok(!fresh.reasons.some((reason) => /CONVERSIONE|CELLA/.test(reason)), "a new value is not an anomaly");
+  // No comparison (Preview, or archive not readable): the source is verified, nothing is said about the archive.
+  for (const report of [build(tit, archivedAs(record.originalValue), false), build(tit, null)]) assert.deepEqual([power(report).outcome, power(report).aggiornamento], ["FONTE_VERIFICATA", null]);
+  // INVARIATO and DA_AGGIORNARE.
+  assert.deepEqual([power(build(tit, archivedAs(record.originalValue))).aggiornamento], ["INVARIATO"]);
+  assert.deepEqual([power(build(tit, archivedAs(record.originalValue + 1))).aggiornamento], ["DA_AGGIORNARE"]);
+  assert.deepEqual([power(build(tit, archivedAs(record.originalValue, { effectiveTo: null }))).aggiornamento], ["DA_AGGIORNARE"], "a different validity needs an update");
+  // Wrong conversion (value or unit): NON_VERIFICATO, never publishable, whatever the archive holds.
+  for (const wrong of [{ normalizedValue: record.originalValue }, { normalizedValue: record.normalizedValue * 10 }, { normalizedUnit: "CENT_EUR/KW/YEAR" }]) {
+    const bad = power(build(tit.map((item) => item === record ? { ...item, ...wrong } : item), archivedAs(record.originalValue)));
+    assert.equal(bad.outcome, "NON_VERIFICATO", JSON.stringify(wrong)); assert.equal(bad.aggiornamento, "NON_PUBBLICABILE");
+    assert.ok(bad.reasons.some((reason) => reason.startsWith("CONVERSIONE_NON_COERENTE")), JSON.stringify(bad.reasons));
+  }
+  // Every value carries its classification; values not read are not publishable.
+  const unread = build(null, []);
+  assert.ok(unread.values.every((item) => item.aggiornamento === "NON_PUBBLICABILE"));
+}
+console.log("ARERA_ARCHIVE_UPDATE_AND_CONVERSION=PASS");
 console.log("official-data-service-arera-trace: OK");

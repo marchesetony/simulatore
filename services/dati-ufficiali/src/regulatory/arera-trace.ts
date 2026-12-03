@@ -18,6 +18,15 @@ export const ARERA_TRACE_REQUIRED_DOMAINS: readonly { readonly componentCode: st
 const SCOPE = "NON_DOMESTIC_BT_BTA6";
 
 export type AreraTraceOutcome = "FONTE_VERIFICATA" | "CONFORME" | "DIFFERENZA" | "NON_VERIFICATO";
+/**
+ * Tony (3/12/2026, decisione definitiva ARERA): the official document is the authoritative source; the archive comparison only
+ * says what the archive would need. NUOVO (verified source, no archived value with the same validity: not an error), INVARIATO
+ * (same value and validity), DA_AGGIORNARE (the document differs from the archive), NON_PUBBLICABILE (not correctly read, converted
+ * or traced: never published). null when the comparison is not performed (Preview, or archive not readable): the source is still
+ * verified (FONTE_VERIFICATA), but nothing is said about the archive.
+ */
+export type AreraArchiveUpdate = "NUOVO" | "INVARIATO" | "DA_AGGIORNARE" | "NON_PUBBLICABILE";
+export const ARERA_ARCHIVE_UPDATE: Readonly<Record<AreraTraceOutcome, AreraArchiveUpdate>> = { FONTE_VERIFICATA: "NUOVO", CONFORME: "INVARIATO", DIFFERENZA: "DA_AGGIORNARE", NON_VERIFICATO: "NON_PUBBLICABILE" };
 export interface AreraArchivedValue { readonly recordId: string; readonly value: number; readonly unit: string; readonly effectiveFrom: string; readonly effectiveTo: string | null; readonly sha256: string | null; readonly source: string | null }
 export interface AreraTraceValue {
   readonly domain: string;
@@ -44,6 +53,8 @@ export interface AreraTraceValue {
   /** Read minus archived, in the original unit; null when either is missing. */
   readonly difference: number | null;
   readonly outcome: AreraTraceOutcome;
+  /** What the archive would need (Tony 3/12/2026): derived from the outcome, never an error by itself; null when not compared. */
+  readonly aggiornamento: AreraArchiveUpdate | null;
   readonly reasons: readonly string[];
 }
 export interface AreraQuarterCoverage {
@@ -76,6 +87,7 @@ export interface AreraTraceReport {
   readonly archiveComparison: "NON_PREVISTO" | "NON_DISPONIBILE" | "DISPONIBILE";
 }
 
+const withUpdate = (value: Omit<AreraTraceValue, "aggiornamento">, compared = true): AreraTraceValue => ({ ...value, aggiornamento: value.outcome === "NON_VERIFICATO" ? "NON_PUBBLICABILE" : compared ? ARERA_ARCHIVE_UPDATE[value.outcome] : null });
 const domainKey = (componentCode: string, normalizedUnit: string, regulatoryVariant?: string | null) => regulatoryVariant ? `${componentCode}|${SCOPE}|${normalizedUnit}|${regulatoryVariant}` : `${componentCode}|${SCOPE}|${normalizedUnit}`;
 const sameNumber = (left: number, right: number) => Math.abs(left - right) <= 1e-9 * Math.max(1, Math.abs(left), Math.abs(right));
 const cellNumber = (text: string): number | null => { const value = text.trim(); if (!value) return null; const parsed = Number(value.replace(/,/g, ".")); return Number.isFinite(parsed) ? parsed : null; };
@@ -112,7 +124,7 @@ export function buildAreraTraceReport(input: {
     const domain = domainKey(wanted.componentCode, wanted.normalizedUnit, wanted.regulatoryVariant);
     const matches = candidates.filter((record) => record.componentCode === wanted.componentCode && record.originalUnit === wanted.originalUnit && (record.regulatoryVariant ?? null) === (wanted.regulatoryVariant ?? null));
     const empty = { domain, componentCode: wanted.componentCode, regulatoryVariant: wanted.regulatoryVariant ?? null, delibera: null, officialIdentifier: null, url: null, fileName: null, sha256: null, sheetName: null, sheetPath: null, cell: null, context: [], originalText: null, originalValue: null, originalUnit: wanted.originalUnit, normalizedValue: null, normalizedUnit: wanted.normalizedUnit, effectiveFrom: null, effectiveTo: null, archived: null, difference: null };
-    if (matches.length === 0) { values.push({ ...empty, outcome: "NON_VERIFICATO", reasons: [input.candidates === null ? "FONTI_ARERA_NON_LETTE" : "VALORE_NON_LETTO", ...input.readerErrors.slice(0, 3)] }); continue; }
+    if (matches.length === 0) { values.push(withUpdate({ ...empty, outcome: "NON_VERIFICATO", reasons: [input.candidates === null ? "FONTI_ARERA_NON_LETTE" : "VALORE_NON_LETTO", ...input.readerErrors.slice(0, 3)] })); continue; }
     for (const record of matches) {
       const reasons: string[] = [];
       // The cells this parser read for this very record: same file, component, unit and class.
@@ -123,20 +135,23 @@ export function buildAreraTraceReport(input: {
       if (distinct.length > 1) reasons.push(`CELLE_AMBIGUE:${distinct.map((item) => `${item.sheetName ?? item.sheetPath}!${item.cell}`).join(",")}`);
       const cellValue = entry ? cellNumber(entry.rawValue) : null;
       if (entry && (cellValue === null || !sameNumber(cellValue, record.originalValue))) reasons.push("CELLA_DIVERSA_DAL_VALORE_LETTO");
+      // Tony 3/12/2026: the conversion is checked too: c€ to € divides by 100, nothing else changes the value or the unit.
+      const expected = wanted.originalUnit.startsWith("CENT_") ? record.originalValue / 100 : record.originalValue;
+      if (record.normalizedUnit !== wanted.normalizedUnit || !sameNumber(record.normalizedValue, expected)) reasons.push(`CONVERSIONE_NON_COERENTE:${record.normalizedValue} ${record.normalizedUnit}`);
       const base = { ...empty, delibera: delibera(record.officialIdentifier, record.sourceReference), officialIdentifier: record.officialIdentifier, url: record.sourceReference, fileName: fileName(record.sourceReference), sha256: record.sourceSha256, sheetName: entry?.sheetName ?? null, sheetPath: entry?.sheetPath ?? null, cell: entry?.cell ?? null, context: entry?.context ?? [], originalText: entry?.rawValue ?? null, originalValue: record.originalValue, normalizedValue: record.normalizedValue, effectiveFrom: record.effectiveFrom, effectiveTo: record.effectiveTo };
-      if (reasons.length) { values.push({ ...base, outcome: "NON_VERIFICATO", reasons }); continue; }
-      if (input.compareArchive === false || input.archive === null) { values.push({ ...base, outcome: "FONTE_VERIFICATA", reasons: [] }); continue; }
+      if (reasons.length) { values.push(withUpdate({ ...base, outcome: "NON_VERIFICATO", reasons })); continue; }
+      if (input.compareArchive === false || input.archive === null) { values.push(withUpdate({ ...base, outcome: "FONTE_VERIFICATA", reasons: [] }, false)); continue; }
       const archived = input.archive.filter(({ payload }) => payload.componentCode === record.componentCode && payload.customerScope === SCOPE && payload.originalUnit === record.originalUnit && (text(payload.regulatoryVariant) ?? null) === (record.regulatoryVariant ?? null) && payload.effectiveFrom === record.effectiveFrom && typeof payload.originalValue === "number")
         .map(({ recordId, payload }): AreraArchivedValue => ({ recordId, value: payload.originalValue as number, unit: String(payload.originalUnit), effectiveFrom: String(payload.effectiveFrom), effectiveTo: text(payload.effectiveTo), sha256: text(payload.sourceSha256), source: text(payload.sourceReference) }));
-      if (archived.length === 0) { values.push({ ...base, outcome: "FONTE_VERIFICATA", reasons: [] }); continue; }
-      if (new Set(archived.map((item) => item.value)).size > 1) { values.push({ ...base, archived: archived[0], outcome: "NON_VERIFICATO", reasons: [`ARCHIVIO_AMBIGUO:${archived.map((item) => item.value).join(",")}`] }); continue; }
+      if (archived.length === 0) { values.push(withUpdate({ ...base, outcome: "FONTE_VERIFICATA", reasons: [] })); continue; }
+      if (new Set(archived.map((item) => item.value)).size > 1) { values.push(withUpdate({ ...base, archived: archived[0], outcome: "NON_VERIFICATO", reasons: [`ARCHIVIO_AMBIGUO:${archived.map((item) => item.value).join(",")}`] })); continue; }
       const stored = archived[0];
       const difference = sameNumber(record.originalValue, stored.value) ? 0 : record.originalValue - stored.value;
       if (difference !== 0) reasons.push("VALORE_DIVERSO");
       if (stored.effectiveTo !== record.effectiveTo) reasons.push(`SCADENZA_DIVERSA:${stored.effectiveTo ?? "aperta"}`);
       if (stored.sha256 !== record.sourceSha256) reasons.push("DOCUMENTO_DIVERSO");
       const outcome: AreraTraceOutcome = reasons.some((reason) => reason !== "DOCUMENTO_DIVERSO") ? "DIFFERENZA" : "CONFORME";
-      values.push({ ...base, archived: stored, difference, outcome, reasons });
+      values.push(withUpdate({ ...base, archived: stored, difference, outcome, reasons }));
     }
   }
   const confirmed = input.confirmations.filter((item) => item.outcome === "CONFIRMED" && item.effectiveFrom !== null);

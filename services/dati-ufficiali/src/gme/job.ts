@@ -60,6 +60,35 @@ export interface MonthResult {
   readonly errors: readonly string[];
   /** Parametro art. 5.2 delib. ARERA 300/05: its own series, never written into the PUN archive and never a PUN substitute. */
   readonly punop?: PunopResult;
+  /** Tony 3/12/2026: where the GME documents of the month stand (see gmePublicationOf). */
+  readonly publication?: GmePublication;
+}
+/**
+ * Tony (3/12/2026, decisione definitiva GME): from the 10th of each month the documents of the previous month are searched; while
+ * they are not published the daily run searches again. Each document is DOCUMENTO_DISPONIBILE (read and checked),
+ * ATTESA_PUBBLICAZIONE (not yet on the GME site, or before the 10th), ERRORE_TECNICO (site or download failure: the next run
+ * retries) or DOCUMENTO_NON_CONFORME (downloaded, but its checks failed: never published).
+ */
+export type GmeDocumentStatus = "DOCUMENTO_DISPONIBILE" | "ATTESA_PUBBLICAZIONE" | "ERRORE_TECNICO" | "DOCUMENTO_NON_CONFORME";
+export interface GmePublication { readonly status: GmeDocumentStatus; readonly bands: GmeDocumentStatus; readonly monthly: GmeDocumentStatus }
+/** Day of the month (Italian date) from which the documents of the previous month are searched. */
+export const GME_SEARCH_FROM_DAY = 10;
+export const GME_BEFORE_SEARCH_DAY = "GME_RICERCA_DAL_GIORNO_10";
+const TECHNICAL = /DOWNLOAD|UNREACHABLE|OFFICIAL_HTTP|OFFICIAL_HOST|OFFICIAL_URL|TOO_LARGE|TIMEOUT|ABORT|fetch failed|GME_JOB_FAILED/i;
+const WAITING = /NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND|GME_NEWSLETTER_MONTH_NOT_PUBLISHED|GME_RICERCA_DAL_GIORNO_10/;
+function documentStatus(present: boolean, errors: readonly string[]): GmeDocumentStatus {
+  if (present) return "DOCUMENTO_DISPONIBILE";
+  if (errors.some((error) => TECHNICAL.test(error))) return "ERRORE_TECNICO";
+  if (errors.length && errors.every((error) => WAITING.test(error))) return "ATTESA_PUBBLICAZIONE";
+  return errors.length ? "DOCUMENTO_NON_CONFORME" : "ATTESA_PUBBLICAZIONE";
+}
+/** The status of the month's two documents from what the run found: values read and checked, or the errors met. */
+export function gmePublicationOf(result: Pick<MonthResult, "bands" | "monthly" | "errors">): GmePublication {
+  const general = result.errors.filter((error) => !/^GME_(BANDS|NEWSLETTER|MONTHLY)_/.test(error));
+  const bands = documentStatus(result.bands !== null, [...result.errors.filter((error) => /^GME_BANDS_/.test(error)), ...general]);
+  const monthly = documentStatus(result.monthly !== null, [...result.errors.filter((error) => /^GME_(NEWSLETTER|MONTHLY)_/.test(error)), ...general]);
+  const order: readonly GmeDocumentStatus[] = ["ERRORE_TECNICO", "DOCUMENTO_NON_CONFORME", "ATTESA_PUBBLICAZIONE", "DOCUMENTO_DISPONIBILE"];
+  return { status: order.find((status) => status === bands || status === monthly)!, bands, monthly };
 }
 /** What an approved version not written by the service holds, for comparison only: values and the source it declares. */
 export interface ArchivedValues { readonly f1: number | null; readonly f2: number | null; readonly f3: number | null; readonly monthly: number | null; readonly sourceId: string | null; readonly sourceUrl: string | null }
@@ -128,13 +157,16 @@ function replacementDifferences(archived: ArchivedValues, bands: NonNullable<Mon
 /** Finds and reads the bands PDF of the month: the link on the GME page, or the exact file known in the catalog. */
 async function acquireBands(fetcher: OfficialFetch, recorded: readonly FetchedDocument[], month: string, now: string): Promise<{ document: FetchedDocument; reading: ReturnType<typeof readGmeBandsPdf> } | { error: string }> {
   let url: string | null = null;
-  try {
-    const page = await fetchDocument(fetcher, GME_PUN_BANDS_PUBLICATIONS_PAGE, recorded);
-    url = findGmeMonthlyBandsPdf(new TextDecoder().decode(page.bytes), month);
-  } catch { /* the catalog link below is the fallback */ }
+  let pageError: string | null = null;
+  let html: string | null = null;
+  try { html = new TextDecoder().decode((await fetchDocument(fetcher, GME_PUN_BANDS_PUBLICATIONS_PAGE, recorded)).bytes); }
+  catch (error) { pageError = error instanceof Error ? error.message : "errore"; /* the catalog link below is the fallback */ }
+  // A page read without a link for the month means "not published yet", never a technical error.
+  if (html !== null) try { url = findGmeMonthlyBandsPdf(html, month); } catch { url = null; }
   const known = officialLinkFor(catalogEntry("GME_PUN_BANDS_DOCUMENT"), month);
   if (!url && /\.pdf$/i.test(known)) url = known;
-  if (!url) return { error: "GME_BANDS_PDF_NOT_FOUND" };
+  // Tony 3/12/2026: a GME page that cannot be reached is a technical error (retried by the next run), not a document not yet published.
+  if (!url) return { error: pageError ? `GME_BANDS_PAGE_UNREACHABLE:${pageError}` : "GME_BANDS_PDF_NOT_FOUND" };
   try {
     const document = await fetchDocument(fetcher, url, recorded);
     return { document, reading: readGmeBandsPdf(document.bytes, month, now) };
@@ -144,8 +176,9 @@ async function acquireBands(fetcher: OfficialFetch, recorded: readonly FetchedDo
 /** The month's newsletter by the shared criterion (resolveMonthNewsletter), on the GME hosts only. */
 async function acquireNewsletter(fetcher: OfficialFetch, recorded: readonly FetchedDocument[], month: string, known: string | null) {
   return resolveMonthNewsletter({ month, known, fetchPdf: async (url) => {
-    let response: Response;
-    try { response = await fetcher(url, { method: "HEAD" }); } catch { return null; }
+    // Tony 3/12/2026: only a missing file (404, not a PDF) means "not published"; a network or server failure throws and is
+    // reported as GME_NEWSLETTER_DOWNLOAD (technical error, retried by the next run).
+    const response = await fetcher(url, { method: "HEAD" });
     if (!response.ok || !/pdf/i.test(response.headers.get("content-type") ?? "")) return null;
     return fetchDocument(fetcher, url, recorded);
   } });
@@ -209,6 +242,7 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
   const market = input.store.market();
   const months = input.months ?? operationalMarketMonths(romeToday(new Date(input.now)));
   const window = operationalMarketMonths(romeToday(new Date(input.now)));
+  const beforeSearchDay = Number(romeToday(new Date(input.now)).slice(8, 10)) < GME_SEARCH_FROM_DAY;
   const results: MonthResult[] = [];
   let punopPage: Promise<string | null> | null = null;
   const pageHtml = () => (punopPage ??= fetchDocument(input.fetcher, GME_PUNOP_300_PAGE, input.recorded).then((page) => new TextDecoder().decode(page.bytes)).catch(() => null));
@@ -219,6 +253,11 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
     const punop = window.includes(month) ? await acquirePunop({ store: input.store, fetcher: input.fetcher, recorded: input.recorded, month, mode: input.mode, pageHtml }).catch((error): PunopResult => ({ seriesId: GME_PUNOP_300_SERIES_ID, meaning: GME_PUNOP_300_MEANING, value: null, unit: "EUR_PER_MWH", label: null, url: null, sha256: null, conserved: null, errors: [`GME_PUNOP_FAILED:${error instanceof Error ? error.message : "errore"}`] })) : undefined;
     try {
       if (!window.includes(month)) { results.push({ month, state: "FAILED", bands: null, monthly: null, tenants: [], errors: ["OFFICIAL_PUBLISH_OUTSIDE_WINDOW"] }); continue; }
+      // Tony 3/12/2026: the documents of the previous month are searched from the 10th; before then nothing is downloaded.
+      if (month === window[0] && beforeSearchDay) {
+        if (input.mode === "PUBLISH") await recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: "COVERED", detail: `documenti GME del mese cercati dal giorno ${GME_SEARCH_FROM_DAY}`, nextCheckAt: input.nextCheckAt, alertId: null });
+        results.push({ month, state: "INCOMPLETE", bands: null, monthly: null, tenants: [], errors: [GME_BEFORE_SEARCH_DAY] }); continue;
+      }
       const currents = await Promise.all(input.tenants.map(async (tenantId) => {
         const list = (await market.list(tenantId)).filter((record) => record.vector === "EE" && record.index === "PUN" && record.month === month);
         // A version prepared by the service and not yet approved: an interrupted replacement to take up.
@@ -329,7 +368,7 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
       if (punop && results.length > before) results[results.length - 1] = { ...results[results.length - 1], punop };
     }
   }
-  return results;
+  return results.map((result) => ({ ...result, publication: gmePublicationOf(result) }));
 }
 
 /**
