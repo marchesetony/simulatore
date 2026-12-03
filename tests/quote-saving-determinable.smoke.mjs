@@ -82,7 +82,8 @@ assert.equal(annualProjection({ receipt: partial, discount: null }, context), nu
 
 // The screen: undetermined saving said as such, no "La più conveniente", no proposal PDF; the scontrino in three columns.
 const flow = readFileSync(new URL("../app/components/QuickQuoteFlow.tsx", import.meta.url), "utf8");
-assert.match(flow, /Risparmio non determinabile/);
+// Tony 3/12/2026: the undetermined outcome is «Confronto non determinabile», from the shared outcome labels.
+assert.match(flow, /\{OUTCOME_LABEL\.UNDETERMINED\}/);
 assert.match(flow, /index === 0 && savingDetermined\(offer\.receipt\)/);
 assert.match(flow, /Proposta non disponibile: il risparmio non è determinabile \(mancano/);
 assert.match(flow, /const costs = determined && !same/);

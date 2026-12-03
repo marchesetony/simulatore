@@ -23,6 +23,7 @@ import { buildQuoteReceipt, comparisonAnalysis, effectiveBillSpread, isSameOffer
 import { annualSaving, annualSavingUnderDiscount, quoteCostSummary, type AnnualProjection, type QuoteCostSummary } from "../lib/quote/annual-saving";
 import { customerTypeOf } from "../lib/ingestion/customer-type";
 import { exclusionRank } from "../lib/quote/exclusion-order";
+import { economicOutcome, OUTCOME_LABEL, outcomeTitle, quoteCostTable, type EconomicOutcome } from "../lib/quote/economic-outcome";
 import { ANNUAL_ESTIMATE_LABEL, resolveAnnualConsumption, type AnnualConsumption } from "../lib/calculation/annual-consumption";
 import { annualConsumptionLine, annualEstimateOrigin, billAnnualConsumption, quantityText } from "../lib/ui/annual-consumption";
 import { reviewSubmission } from "../lib/ui/bill-review-submission";
@@ -242,6 +243,8 @@ export function annualProjection(offer: Offer, context: Context): AnnualProjecti
  */
 function annualGapNote(offer: Offer, context: Context, saving: number, annual: number, basis: { readonly annual: number; readonly billed: number }): string {
   if (annual >= saving - 0.005) return "";
+  // Tony (3/12/2026, intervento 2): the sentence names what is lower or higher; a maggior costo is never called a risparmio.
+  const billOutcome = economicOutcome(saving); const annualOutcome = economicOutcome(annual);
   const months = billedMonthsOf(context);
   const share = Math.round(basis.billed / basis.annual * 100);
   const fixedQuota = offer.receipt.quotas.find((quota) => quota.key === "FIXED");
@@ -250,7 +253,9 @@ function annualGapNote(offer: Offer, context: Context, saving: number, annual: n
   const unit = context.vector === "EE" ? "kWh" : "Smc";
   const consumption = `il consumo di questa bolletta (${amount(basis.billed, unit)}) è il ${share}% di quello annuo`;
   const fixed = billPcv !== null && offerPcv > billPcv + 0.005 ? `, mentre la quota fissa di vendita dell'offerta (${euro(offerPcv)} al mese contro ${euro(billPcv)} della bolletta) si paga per 12 mesi` : "";
-  return `Il risparmio annuo è più basso di quello sulla bolletta perché ${consumption}${fixed}`;
+  if (billOutcome === "SAVING" && annualOutcome === "SAVING") return `Il risparmio annuo è più basso di quello sulla bolletta perché ${consumption}${fixed}`;
+  if (billOutcome === "SAVING") return `Su base annua l'offerta non costa meno, anche se costa meno su questa bolletta, perché ${consumption}${fixed}`;
+  return `Il maggior costo annuo è più alto di quello sulla bolletta perché ${consumption}${fixed}`;
 }
 /** The company discount applied to this quote (net of VAT, positive), or null. */
 function discountOf(offer: Offer): number | null {
@@ -516,7 +521,7 @@ const OVERRIDE_REASON_LIMIT = 256;
 function AuthorizeCte({ onAuthorize }: { readonly onAuthorize: (reason: string) => Promise<void> }): ReactNode {
   const [open, setOpen] = useState(false); const [reason, setReason] = useState(""); const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>();
   if (!open) return <button className="button secondary compact" type="button" onClick={() => setOpen(true)}>Autorizza per questa bolletta</button>;
-  return <span className="quote-authorize"><input aria-label="Motivo dell'autorizzazione" placeholder="Motivo (es. contratto già firmato con questa offerta)" value={reason} onChange={(event) => setReason(event.target.value)} disabled={busy} /><button className="button primary compact" type="button" disabled={busy || !reason.trim() || reason.trim().length > OVERRIDE_REASON_LIMIT} onClick={() => { setBusy(true); setFailure(undefined); void onAuthorize(reason.trim()).catch((cause) => { setFailure(message(cause)); setBusy(false); }); }}>{busy ? "Autorizzazione" : "Conferma"}</button><button className="button secondary compact" type="button" disabled={busy} onClick={() => setOpen(false)}>Annulla</button>{/* Tony (20/11/2026): never cut a reason; say it is too long and how much. */}<small className={reason.trim().length > OVERRIDE_REASON_LIMIT ? "negative" : "muted"}>{reason.trim().length > OVERRIDE_REASON_LIMIT ? `Motivo troppo lungo: ${reason.trim().length} caratteri su ${OVERRIDE_REASON_LIMIT}. Accorcialo per confermare.` : `${reason.trim().length}/${OVERRIDE_REASON_LIMIT}`}</small>{failure ? <small className="negative">{failure}</small> : null}</span>;
+  return <span className="quote-authorize"><textarea rows={2} aria-label="Motivo dell'autorizzazione" placeholder="Motivo (es. contratto già firmato con questa offerta)" value={reason} onChange={(event) => setReason(event.target.value)} disabled={busy} /><button className="button primary compact" type="button" disabled={busy || !reason.trim() || reason.trim().length > OVERRIDE_REASON_LIMIT} onClick={() => { setBusy(true); setFailure(undefined); void onAuthorize(reason.trim()).catch((cause) => { setFailure(message(cause)); setBusy(false); }); }}>{busy ? "Autorizzazione" : "Conferma"}</button><button className="button secondary compact" type="button" disabled={busy} onClick={() => setOpen(false)}>Annulla</button>{/* Tony (20/11/2026): never cut a reason; say it is too long and how much. */}<small className={reason.trim().length > OVERRIDE_REASON_LIMIT ? "negative" : "muted"}>{reason.trim().length > OVERRIDE_REASON_LIMIT ? `Motivo troppo lungo: ${reason.trim().length} caratteri su ${OVERRIDE_REASON_LIMIT}. Accorcialo per confermare.` : `${reason.trim().length}/${OVERRIDE_REASON_LIMIT}`}</small>{failure ? <small className="negative">{failure}</small> : null}</span>;
 }
 
 /** The CTEs the agent can calculate with when the automatic choice failed, one button each (Tony, 31/10). */
@@ -556,10 +561,11 @@ function costlierThanBill(offer: Offer, context: Context, bill: BillDocumentMode
   return !isSameOffer({ billSupplier: context.currentSupplier, billOffer: billOfferName(bill, context), offerSupplier: offer.supplier, offerCode: offer.calculation.sourceCte.offerCode, offerName: offer.offerName });
 }
 
+// Tony (3/12/2026, intervento 1): the reason is a two-line field that wraps, so the typed text is always readable in full.
 function ChooseWithReason({ onChoose }: { readonly onChoose: (reason: string) => void }): ReactNode {
   const [open, setOpen] = useState(false); const [reason, setReason] = useState("");
   if (!open) return <button className="button secondary compact" type="button" onClick={() => setOpen(true)}>Mostra con motivazione</button>;
-  return <span className="quote-authorize"><input aria-label="Motivo della scelta" placeholder="Motivo (es. il cliente vuole questa offerta)" value={reason} maxLength={300} onChange={(event) => setReason(event.target.value)} /><button className="button primary compact" type="button" disabled={!reason.trim()} onClick={() => onChoose(reason.trim())}>Mostra</button><button className="button secondary compact" type="button" onClick={() => setOpen(false)}>Annulla</button></span>;
+  return <span className="quote-authorize"><textarea rows={2} aria-label="Motivo della scelta" placeholder="Motivo (es. il cliente vuole questa offerta)" value={reason} maxLength={300} onChange={(event) => setReason(event.target.value)} /><button className="button primary compact" type="button" disabled={!reason.trim()} onClick={() => onChoose(reason.trim())}>Mostra</button><button className="button secondary compact" type="button" onClick={() => setOpen(false)}>Annulla</button></span>;
 }
 
 function NoOfferReasons({ quote, shown = [], onAuthorize, onTechnical }: { readonly quote: Quote; readonly shown?: readonly string[]; readonly onAuthorize?: (archiveId: string, reason: string) => Promise<void>; readonly onTechnical?: (archiveId: string) => void }): ReactNode {
@@ -979,18 +985,22 @@ function ScontrinoTable({ title, lines, empty }: { readonly title: string; reado
     </table> : <p className="inline-warning">{empty}</p>}
   </div>;
 }
-/** Tony (16/11/2026): the one-off initial cost apart from the recurring cost, then the comparable month and the year. */
+/** Tony (16/11/2026): the one-off initial cost apart from the recurring cost, then the comparable month and the year.
+ *  Tony (3/12/2026, intervento 2): the last column is named by the outcome (economic-outcome.ts), «Differenza economica» when
+ *  the rows differ, each row then saying its own; amounts always positive, one euro sign. */
 export function QuoteCosts({ costs, taxesIncluded }: { readonly costs: QuoteCostSummary; readonly taxesIncluded: boolean }): ReactNode {
   const taxes = taxesIncluded ? "imposte comprese" : "imposte escluse";
+  const table = quoteCostTable(costs, (value) => euro(value));
+  const row = (key: string) => table.rows.find((item) => item.key === key)?.difference ?? "—";
   return <div className="quote-costs" role="group" aria-label="Costi una tantum, ricorrenti e annui">
     <div className="responsive-table"><table>
-      <thead><tr><th scope="col">Confronto ({taxes})</th><th scope="col">Bolletta attuale</th><th scope="col">Nuova offerta</th><th scope="col">Risparmio</th></tr></thead>
+      <thead><tr><th scope="col">Confronto ({taxes})</th><th scope="col">Bolletta attuale</th><th scope="col">Nuova offerta</th><th scope="col">{table.heading}</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Costo simulato del periodo{costs.oneOff ? " (prima bolletta)" : ""}</th><td>{euro(costs.periodCurrent)}</td><td>{euro(costs.periodOffer)}</td><td>{euro(costs.periodSaving)}</td></tr>
-        {costs.oneOff ? <tr><th scope="row">di cui costo iniziale una tantum<small>{EURO.format(costs.oneOff.net)} € {taxesIncluded ? `+ IVA ${EURO.format(costs.oneOff.taxes)} €, ` : ""}dovuto una sola volta, sulla prima bolletta della nuova fornitura</small></th><td>—</td><td>{euro(costs.oneOff.total)}</td><td>—</td></tr> : null}
-        {costs.oneOff ? <tr><th scope="row">Costo ricorrente del periodo</th><td>{euro(costs.periodCurrent)}</td><td>{euro(costs.periodOfferRecurring)}</td><td>{euro(costs.periodRecurringSaving)}</td></tr> : null}
-        <tr><th scope="row">Costo mensile ricorrente confrontabile<small>{costs.monthly.basis === "ANNUAL_AVERAGE" ? "media mensile della spesa annua, senza una tantum" : "costo ricorrente del periodo per mese, senza una tantum"}</small></th><td>{euro(costs.monthly.current)}</td><td>{euro(costs.monthly.offer)}</td><td>{euro(costs.monthly.saving)}</td></tr>
-        {costs.annual ? <tr><th scope="row">Spesa annua prevista<small>{costs.annual.oneOff ? `ricorrente ${EURO.format(costs.annual.offerRecurring)} € + una tantum ${EURO.format(costs.annual.oneOff)} € una sola volta` : "nessun costo una tantum"}</small></th><td>{euro(costs.annual.current)}</td><td>{euro(costs.annual.offer)}</td><td>{euro(costs.annual.saving)}</td></tr> : null}
+        <tr><th scope="row">Costo simulato del periodo{costs.oneOff ? " (prima bolletta)" : ""}</th><td>{euro(costs.periodCurrent)}</td><td>{euro(costs.periodOffer)}</td><td>{row("period")}</td></tr>
+        {costs.oneOff ? <tr><th scope="row">di cui costo iniziale una tantum<small>{euro(costs.oneOff.net)} {taxesIncluded ? `+ IVA ${euro(costs.oneOff.taxes)}, ` : ""}dovuto una sola volta, sulla prima bolletta della nuova fornitura</small></th><td>—</td><td>{euro(costs.oneOff.total)}</td><td>—</td></tr> : null}
+        {costs.oneOff ? <tr><th scope="row">Costo ricorrente del periodo</th><td>{euro(costs.periodCurrent)}</td><td>{euro(costs.periodOfferRecurring)}</td><td>{row("recurring")}</td></tr> : null}
+        <tr><th scope="row">Costo mensile ricorrente confrontabile<small>{costs.monthly.basis === "ANNUAL_AVERAGE" ? "media mensile della spesa annua, senza una tantum" : "costo ricorrente del periodo per mese, senza una tantum"}</small></th><td>{euro(costs.monthly.current)}</td><td>{euro(costs.monthly.offer)}</td><td>{row("monthly")}</td></tr>
+        {costs.annual ? <tr><th scope="row">Spesa annua prevista<small>{costs.annual.oneOff ? `ricorrente ${euro(costs.annual.offerRecurring)} + una tantum ${euro(costs.annual.oneOff)} una sola volta` : "nessun costo una tantum"}</small></th><td>{euro(costs.annual.current)}</td><td>{euro(costs.annual.offer)}</td><td>{row("annual")}</td></tr> : null}
       </tbody>
     </table></div>
   </div>;
@@ -1023,10 +1033,11 @@ function Receipt({ offer: quoted, today, business, context, bill, onPresentation
   // the gap is what the bill charges beyond (or below) its own CTE.
   const same = isSameOffer({ billSupplier: context.currentSupplier, billOffer: currentOffer, offerSupplier: offer.supplier, offerCode: offer.calculation.sourceCte.offerCode, offerName: offer.offerName });
   // Tony (16/11/2026): with the same CTE the gap is a recalculation gap, never by itself "the bill charges more than due".
-  const headline = same ? sameCteHeadline(receipt.savingsPercent) : saving >= 0 ? "Risparmio sulla bolletta caricata" : "Costo in più sulla bolletta caricata";
+  const billOutcome: EconomicOutcome = economicOutcome(saving);
+  const headline = same ? sameCteHeadline(receipt.savingsPercent) : outcomeTitle(billOutcome, "sulla bolletta caricata");
   const note = basis && annualSaving !== null && !same ? annualGapNote(offer, context, saving, annualSaving, basis) : "";
   // Tony (12/11/2026, regola 10): an annual saving on an estimated consumption says so, here and in the proposal.
-  const basisText = basis ? basis.estimated ? `Risparmio annuo calcolato su consumi stimati: ${quantityText(basis.annual, unit)}, ${ANNUAL_ESTIMATE_LABEL}, ${annualEstimateOrigin(basis.detail, unit)}` : `Simulato su 12 mesi con ${quantityText(basis.annual, unit)} di consumo annuo dichiarato in bolletta` : "";
+  const basisText = basis ? basis.estimated ? `Confronto annuo calcolato su consumi stimati: ${quantityText(basis.annual, unit)}, ${ANNUAL_ESTIMATE_LABEL}, ${annualEstimateOrigin(basis.detail, unit)}` : `Simulato su 12 mesi con ${quantityText(basis.annual, unit)} di consumo annuo dichiarato in bolletta` : "";
   const basisLabel = basis ? `${basisText}${note ? `. ${note}` : ""}` : "";
   const scontrino = offerScontrino({ quotas: receipt.quotas, offerTotal: receipt.status === "COMPLETE" ? receipt.offerTotal : null, taxesIncluded: receipt.taxesIncluded, vector: context.vector, quantity: periodQuantity, months: billedMonths(context.billingPeriod.periodStart, context.billingPeriod.periodEnd), powerKw: powerQuotaKw(context), discount: receipt.rows.find((row) => row.key === "ENERGY")?.details?.find((item) => item.key === "COMPANY_DISCOUNT")?.offer ?? null });
   // Tony (2/11, "siamo sicuri che quelli di hera siano uguali a bpower, sono stati verificati con la delibera arera del
@@ -1046,19 +1057,19 @@ function Receipt({ offer: quoted, today, business, context, bill, onPresentation
   return <section className="ui-card quote-receipt" aria-label="Scontrino dell'energia">
     <p className="eyebrow">SCONTRINO DELL&apos;ENERGIA</p>
     <h3>{offer.supplier} · {offer.offerName}</h3>
-    {receipt.status === "COMPLETE" && (determined || same) ? <div className={saving >= 0 ? "quote-saving" : "quote-saving negative"}>
+    {receipt.status === "COMPLETE" && (determined || same) ? <div className={same ? saving >= 0 ? "quote-saving" : "quote-saving negative" : billOutcome === "SAVING" ? "quote-saving" : billOutcome === "EXTRA_COST" ? "quote-saving negative" : "quote-saving equal"}>
       <span>{headline}</span>
-      <strong>{euro(Math.abs(saving))}{receipt.savingsPercent !== null ? ` (${PERCENT.format(Math.abs(receipt.savingsPercent))}%)` : ""}</strong>
+      {same || billOutcome !== "EQUAL" ? <strong>{euro(Math.abs(saving))}{receipt.savingsPercent !== null ? ` (${PERCENT.format(Math.abs(receipt.savingsPercent))}%)` : ""}</strong> : null}
     </div> : null}
     {receipt.status === "COMPLETE" && !determined && !same ? <div className="quote-saving undetermined" role="status" data-testid="saving-undetermined">
-      <span>Risparmio non determinabile<small>Mancano: {missingComponents(receipt).join("; ")}. Il totale dell&apos;offerta le esclude, la bolletta le comprende{billUndetermined !== null ? ` (${euro(billUndetermined)})` : ""}: la differenza parziale di {euro(Math.abs(saving))} {saving >= 0 ? "a favore dell'offerta" : "a sfavore dell'offerta"} non è un risparmio e non va proposta al cliente.</small></span>
+      <span>{OUTCOME_LABEL.UNDETERMINED}<small>Mancano: {missingComponents(receipt).join("; ")}. Il totale dell&apos;offerta le esclude, la bolletta le comprende{billUndetermined !== null ? ` (${euro(billUndetermined)})` : ""}: la differenza parziale di {euro(Math.abs(saving))} {saving >= 0 ? "a favore dell'offerta" : "a sfavore dell'offerta"} non è un risparmio e non va proposta al cliente.</small></span>
     </div> : null}
     {base ? <p className="muted quote-base" data-testid="comparison-base">{base}</p> : null}
-    {annualSaving !== null && basis && !same ? <div className={annualSaving >= 0 ? "quote-saving annual" : "quote-saving annual negative"}>
-      <span>{annualSaving >= 0 ? "Risparmio annuo previsto" : "Costo in più annuo previsto"}<small>{basisLabel}</small>
+    {annualSaving !== null && basis && !same ? <div className={`quote-saving annual${economicOutcome(annualSaving) === "EXTRA_COST" ? " negative" : economicOutcome(annualSaving) === "EQUAL" ? " equal" : ""}`}>
+      <span>{outcomeTitle(economicOutcome(annualSaving), "annuo previsto", "annua prevista")}<small>{basisLabel}</small>
         {/* Annual saving in euro and in percent with both annual costs, as the scheda sintetica's spesa annua (Codice art. 19; Tony, 29/10). */}
         {annualCurrent ? <small>Spesa annua attuale {euro(annualCurrent)} · con la nuova offerta {euro(annualCurrent - annualSaving)}{receipt.taxesIncluded ? " (imposte comprese)" : " (imposte escluse)"}</small> : null}</span>
-      <strong>{euro(Math.abs(annualSaving))}{annualCurrent ? ` (${PERCENT.format(Math.abs(annualSaving / annualCurrent * 100))}%)` : ""}</strong>
+      {economicOutcome(annualSaving) === "EQUAL" ? null : <strong>{euro(Math.abs(annualSaving))}{annualCurrent ? ` (${PERCENT.format(Math.abs(annualSaving / annualCurrent * 100))}%)` : ""}</strong>}
     </div> : null}
     {costs ? <QuoteCosts costs={costs} taxesIncluded={receipt.taxesIncluded} /> : null}
     {receipt.status === "COMPLETE" ? null : <p className="inline-warning" role="status">La bolletta non riporta la spesa per la vendita di energia: mostriamo solo il costo della nuova offerta.</p>}
@@ -1475,8 +1486,8 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
       <BillSummary context={quote.context} bill={quote.bill} />
       {uncertainDataNote(quote.bill.fieldTrace) ? <p className="warning-text" role="status">{uncertainDataNote(quote.bill.fieldTrace)}</p> : null}
       <section className="ui-card"><h3>Offerte utilizzabili per {quote.context.vector === "EE" ? "questa fornitura di luce" : "questa fornitura di gas"}</h3>
-        {visibleOffers.length ? <div className="quote-offers">{visibleOffers.map((offer, index) => <button key={offer.calculation.calculationId} type="button" className={`quote-offer${offer.calculation.calculationId === selectedId ? " selected" : ""}${index === 0 ? " best" : ""}`} onClick={() => { setSelectedId(offer.calculation.calculationId); setProposal(null); }} aria-pressed={offer.calculation.calculationId === selectedId}>
-          {index === 0 && savingDetermined(offer.receipt) ? <span className="status-badge positive">La più conveniente</span> : null}
+        {visibleOffers.length ? <div className="quote-offers">{visibleOffers.map((offer, index) => <button key={offer.calculation.calculationId} type="button" className={`quote-offer${offer.calculation.calculationId === selectedId ? " selected" : ""}${index === 0 && savingDetermined(offer.receipt) && economicOutcome(offer.receipt.savings) === "SAVING" ? " best" : ""}`} onClick={() => { setSelectedId(offer.calculation.calculationId); setProposal(null); }} aria-pressed={offer.calculation.calculationId === selectedId}>
+          {index === 0 && savingDetermined(offer.receipt) && economicOutcome(offer.receipt.savings) === "SAVING" ? <span className="status-badge positive">La più conveniente</span> : null}
           {/* Tony (20/11/2026): a forced offer states the conditions actually applied, never who authorized it. */}
           {offer.candidate.finalStatus === "ELIGIBLE_BY_OVERRIDE" ? <><span className="status-badge">{SPECIAL_CONDITIONS_TITLE}</span><small className="quote-offer-scope">{specialConditionsSentence(offer.candidate.reasonCodes)}</small></> : null}
           {chosen[offer.calculation.calculationId] ? <small className="quote-offer-scope">Scelta con motivazione: {chosen[offer.calculation.calculationId]}</small> : null}
@@ -1490,16 +1501,16 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false }: { rea
           {offer.receipt.undetermined?.length ? <small className="quote-offer-scope negative">Totale provvisorio: non determinabili {offer.receipt.undetermined.join(", ").toLowerCase()}</small> : null}
           {/* Tony (1/11): two quotes at the same discounted price still say which one costs more before the discount. */}
           {(() => { const off = discountOf(offer); if (off === null || offer.receipt.offerTotal === null) return null; const gross = offer.receipt.offerTotal + off * (offer.receipt.taxesIncluded ? 1 + (offer.receipt.vatRate ?? 0) : 1); return <small className="quote-offer-scope">Prezzo pieno {euro(Math.round(gross * 100) / 100)}, con sconto commerciale aziendale</small>; })()}
-          {offer.receipt.savingsPercent !== null && savingDetermined(offer.receipt) ? <small className={offer.receipt.savingsPercent >= 0 ? "positive" : "negative"}>{offer.receipt.savingsPercent >= 0 ? "Risparmio" : "Più cara"} {PERCENT.format(Math.abs(offer.receipt.savingsPercent))}%</small> : null}
-          {offer.receipt.status === "COMPLETE" && !savingDetermined(offer.receipt) ? <small className="negative">Risparmio non determinabile</small> : null}
-          {(() => { if (isSameOffer({ billSupplier: quote.context.currentSupplier, billOffer: billOfferName(quote.bill, quote.context), offerSupplier: offer.supplier, offerCode: offer.calculation.sourceCte.offerCode, offerName: offer.offerName })) return <small>Stessa CTE della bolletta: verifica di fatturazione</small>; const projection = annualProjection(offer, quote.context); return projection ? <small className={projection.saving >= 0 ? "positive" : "negative"}>{projection.saving >= 0 ? "Risparmio annuo previsto" : "Costo in più annuo"} {euro(Math.abs(projection.saving))}</small> : null; })()}
+          {offer.receipt.savingsPercent !== null && savingDetermined(offer.receipt) ? (() => { const outcome = economicOutcome(offer.receipt.savings); return <small className={outcome === "SAVING" ? "positive" : outcome === "EXTRA_COST" ? "negative" : undefined}>{OUTCOME_LABEL[outcome]}{outcome === "SAVING" || outcome === "EXTRA_COST" ? ` ${PERCENT.format(Math.abs(offer.receipt.savingsPercent))}%` : ""}</small>; })() : null}
+          {offer.receipt.status === "COMPLETE" && !savingDetermined(offer.receipt) ? <small className="negative">{OUTCOME_LABEL.UNDETERMINED}</small> : null}
+          {(() => { if (isSameOffer({ billSupplier: quote.context.currentSupplier, billOffer: billOfferName(quote.bill, quote.context), offerSupplier: offer.supplier, offerCode: offer.calculation.sourceCte.offerCode, offerName: offer.offerName })) return <small>Stessa CTE della bolletta: verifica di fatturazione</small>; const projection = annualProjection(offer, quote.context); if (!projection || !savingDetermined(offer.receipt)) return null; const outcome = economicOutcome(projection.saving); return <small className={outcome === "SAVING" ? "positive" : outcome === "EXTRA_COST" ? "negative" : undefined}>{outcomeTitle(outcome, "annuo previsto", "annua prevista")}{outcome === "SAVING" || outcome === "EXTRA_COST" ? ` ${euro(Math.abs(projection.saving))}` : ""}</small>; })()}
           <small>Valida fino al {date(offer.receipt.validUntil)}</small>
         </button>)}</div> : null}
         {showExcluded && incoherentOffers(quote.offers).length ? <div className="quote-check open" role="alert"><strong>Verifica di coerenza non superata</strong><ul>{incoherentOffers(quote.offers).map((issue) => <li key={issue}>{issue}</li>)}</ul></div> : null}
         {quote.offers.length && !visibleOffers.length ? <p className="muted">Nessuna CTE costa meno della bolletta attuale.</p> : null}
         {hiddenOffers.length ? <details className="quote-cost-detail"><summary>Offerte più care della bolletta ({hiddenOffers.length})</summary>
           <p className="muted">Non sono proposte al cliente. Per mostrarne una scrivi il motivo della scelta.</p>
-          <ul>{hiddenOffers.map((offer) => <li key={offer.calculation.calculationId}><strong>{offer.supplier} · {offer.offerName}</strong>{offer.receipt.savingsPercent !== null ? <>: più cara del {PERCENT.format(Math.abs(offer.receipt.savingsPercent))}%</> : null}{readonly ? null : <> <ChooseWithReason onChoose={(reason) => { setChosen((current) => ({ ...current, [offer.calculation.calculationId]: reason })); setSelectedId(offer.calculation.calculationId); setProposal(null); }} /></>}</li>)}</ul>
+          <ul>{hiddenOffers.map((offer) => <li key={offer.calculation.calculationId}><strong>{offer.supplier} · {offer.offerName}</strong>{offer.receipt.savingsPercent !== null ? <>: maggior costo del {PERCENT.format(Math.abs(offer.receipt.savingsPercent))}%</> : null}{readonly ? null : <> <ChooseWithReason onChoose={(reason) => { setChosen((current) => ({ ...current, [offer.calculation.calculationId]: reason })); setSelectedId(offer.calculation.calculationId); setProposal(null); }} /></>}</li>)}</ul>
         </details> : null}
         {quote.offers.length ? <NoOfferReasons quote={quote} shown={quote.offers.map((offer) => offer.candidate.archiveId)} onAuthorize={readonly ? undefined : authorizeCte} onTechnical={readonly ? undefined : (archiveId) => void runTechnical(archiveId)} /> : null}
         {quote.failure ? <CtePicker quote={quote} onPick={(archiveId) => void pickCte(archiveId)} disabled={readonly || Boolean(pending)} /> : null}

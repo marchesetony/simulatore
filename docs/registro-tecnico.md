@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **18** · aggiornato il 3/12/2026 (correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
+Versione registro: **19** · aggiornato il 3/12/2026 (schermata «Dati letti» con tutti i dati in vista e senza le tre sezioni operative; campo della motivazione leggibile; esito del confronto economico in parole, mai un maggior costo come risparmio, §7.17; correzioni del collaudo di `cbbdd72`: periodi di fatturazione a mesi interi senza mese in più, P12 sui formati reali «N kW x 1 mese» e «N / 1», data finale della bolletta mostrata come stampata, §7.16; consolidamento del codice in un unico ramo Preview `feature/access-management-v1`: linee locali BTA6/P12, servizio dati ufficiali con i commit di Tony dell'1/12 e correzione PUN del 20/11, §7.15; chiusura della fase dati ufficiali: correzioni ARERA e GME pubblicate solo sul branch Preview del servizio con `2f63542`, merge e Production non autorizzati, fase sospesa, §7.14; comando di collaudo della sola Preview implementato in locale e non instradato, §7.13; Preview isolato del servizio dati proposto e preparato in locale, §7.12; fase 1: DRY RUN del servizio dati senza alcuna scrittura sul database, solo locale, §7.11; tracciabilità di foglio e cella nel servizio ARERA in DRY_RUN, solo locale, §7.9; decisione A e proposta di lettura automatica XLSX/PDF, §7.9.1–7.10; correzione Versace pubblicata in Preview con `66fd2e4` su `feature/access-management-v1`; commit locali non pubblicati fino a `17fd1a9`; attività 06 nel commit locale `17fd1a9` (§7.6–7.6.1), non pubblicata, DA COLLAUDARE; verifica dei parametri tariffari BTA6 §7.7–7.8; attività 01 DA COLLAUDARE; P12 corretto alla radice nel commit locale `17fd1a9`, stato ufficiale MITIGATO, NON RISOLTO finché non è pubblicato e collaudato; Production invariata a `4949ba5`) · versione 1 del 24/11/2026 (backlog e regola permanente approvati da Tony) · codice di riferimento: commit `e3201ff` su `feature/access-management-v1`
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -141,6 +141,7 @@ L'Atlante del 2–3/11 prevale.
 | Commit | Contenuto |
 |---|---|
 | `4949ba5` | `main`, Production |
+| Passo 2 e confronto | Schermata «Dati letti» e esito del confronto economico (§7.17; due commit pubblicati con un solo push su `feature/access-management-v1` sopra `9fcea0f`) |
 | `8976dd1` | Correzioni del collaudo di `cbbdd72`: periodi a mesi interi, P12 sui formati reali, data finale mostrata come stampata (§7.16; pubblicato su `feature/access-management-v1` insieme a questa riga del registro) |
 | `66fd2e4` | Versace Elios: potenze equivalenti una volta con le fonti, unità non ripetute (Preview attuale, deploy Vercel riuscito il 27/11/2026) |
 | `ae67ae5` | Registro: pubblicazione Preview `7a05bdc` (Preview) |
@@ -1030,6 +1031,26 @@ Nessuna modifica a motore, CTE, PUN, servizio dati ufficiali, database o Vercel.
 **Commit**: `8976dd1` (codice, test e registro), più il commit di questa riga; un solo push su `feature/access-management-v1` da `cbbdd72`.
 
 **Stato**: P12 resta **MITIGATO NON RISOLTO** finché la correzione non è collaudata in Preview.
+
+### 7.17 Schermata «Dati letti» ed esito del confronto economico (3/12/2026, autorizzazione di Tony delle 14:53Z)
+
+**A. Passo 2 — Dati letti** (richiesta delle 14:36Z):
+- tutti i valori letti sono visibili subito nei quattro riquadri; il blocco «Altri dettagli» non è più ripiegato;
+- tolte dalla schermata le sezioni «Correggi i dati letti», «Rileggi le voci della bolletta» e «Collega la fattura di dettaglio»;
+- restano visibili l'avviso di una nuova lettura da verificare, la fattura di dettaglio collegata, gli avvisi di affidabilità e il riquadro «Completa i dati mancanti», che compare solo quando manca un dato necessario a «Cerca le CTE utilizzabili».
+
+**B. Interfaccia e confronto economico** (richiesta delle 14:41Z):
+- il campo della motivazione accanto a «Mostra»/«Autorizza» e «Annulla» è un'area di testo che va a capo e non è mai coperta dai pulsanti, anche su telefono;
+- `app/lib/quote/economic-outcome.ts` è l'unica regola dell'esito: «Risparmio», «Maggior costo», «Nessuna differenza» (sotto mezzo centesimo) e «Confronto non determinabile»;
+- la regola vale per la tabella dei costi, le schede, le percentuali, il badge «La più conveniente» (solo con un risparmio reale), le offerte nascoste e la proposta PDF;
+- con esiti diversi nelle righe l'intestazione è «Differenza economica» e ogni riga dice il proprio esito; importi sempre positivi; tolti i € doppi;
+- le formule non cambiano: risparmio = attuale − offerta.
+
+Caso reale ELIOS EE20365/2026: maggior costo di 4,14 € sul periodo, 2,49 € sul ricorrente, 0,97 € sulla media mensile e 13,34 € sull'annuale, mai indicato come risparmio. Test nuovo: `tests/economic-outcome-labels.smoke.mjs`.
+
+Suite: 242 OK / 61 FAIL, con gli stessi 61 di prima; tsc senza errori; ESLint invariato (33 problemi); build riuscita. Nessuna modifica a lettura AI/OCR, motore, CTE, PUN, database, servizio dati ufficiali, Vercel o Production. I 26 file esclusi sono intatti.
+
+**Commit**: uno per la schermata «Dati letti» e uno per interfaccia, confronto e registro; un solo push su `feature/access-management-v1` da `9fcea0f`.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

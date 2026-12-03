@@ -5,6 +5,8 @@ import { pdfBytes, pdfText, type PdfImage, type PdfPage } from "./pdf.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { jpegSize } from "../company/profile.ts";
 import { SAME_CTE_TOLERANCE_PERCENT } from "../quote/receipt";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { economicOutcome, OUTCOME_LABEL, outcomeAmount, outcomeTitle } from "../quote/economic-outcome.ts";
 import type { CompanyProfile } from "../company/profile";
 import type { ProposalPresentation } from "../proposal/presentation";
 import type { ProposalCanonicalSnapshot } from "../proposal/types";
@@ -47,6 +49,11 @@ function textWidth(value: string, size: number, bold = false): number { let tota
 
 const EURO = new Intl.NumberFormat("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true });
 const PERCENT = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 1 });
+/** «Risparmio ricorrente 1,00 €», «maggior costo ricorrente 2,49 €» or «nessuna differenza ricorrente» (Tony, 3/12/2026). */
+function recurringText(saving: number): string {
+  const outcome = economicOutcome(saving);
+  return outcome === "EQUAL" ? "nessuna differenza ricorrente" : `${OUTCOME_LABEL[outcome].toLowerCase()} ricorrente ${euro(Math.abs(saving))}`;
+}
 function euro(value: number | null): string { return value === null ? "—" : `${EURO.format(value)} €`; }
 function signed(value: number | null): string { return value === null ? "—" : Math.abs(value) < 0.005 ? "=" : `${value > 0 ? "+" : "-"}${EURO.format(Math.abs(value))} €`; }
 function italianDate(value: string | null): string { return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8, 10)}/${value.slice(5, 7)}/${value.slice(0, 4)}` : "non indicata"; }
@@ -178,19 +185,23 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
   const annual = presentation.annualSaving;
   const annualPercent = annual !== null && presentation.annualCurrent ? annual / presentation.annualCurrent * 100 : null;
   const saving = presentation.savings;
-  const positive = (annual ?? saving ?? 0) >= 0;
+  // Tony (3/12/2026, intervento 2): the box says the outcome (economic-outcome.ts): green only for a real saving, red for a
+  // maggior costo, neutral for no difference or a comparison that is not determinable.
+  const leading = economicOutcome(annual ?? saving);
+  const positive = leading === "SAVING";
+  const neutral = leading === "EQUAL" || leading === "UNDETERMINED";
   const savingsHeight = 74;
   sheet.need(savingsHeight + 10);
   const sTop = sheet.y;
-  sheet.rect(L, sTop - savingsHeight, R - L, savingsHeight, positive ? TEAL_SOFT : RED_SOFT);
-  const tone = positive ? TEAL : RED;
+  sheet.rect(L, sTop - savingsHeight, R - L, savingsHeight, neutral ? PANEL : positive ? TEAL_SOFT : RED_SOFT);
+  const tone = neutral ? MUTED : positive ? TEAL : RED;
   const third = (R - L) / 3;
   const cell = (index: number, title: string, value: string, sub: string) => {
     const x = L + third * index + 14;
     sheet.text(title.toUpperCase(), x, sTop - 18, 7.5, { bold: true, color: tone });
     sheet.text(value, x, sTop - 42, 19, { bold: true, color: tone });
     sheet.text(sub, x, sTop - 58, 7.5, { color: MUTED });
-    if (index) sheet.line(L + third * index, sTop - savingsHeight + 10, L + third * index, sTop - 10, positive ? "0.70 0.86 0.84" : "0.92 0.75 0.75");
+    if (index) sheet.line(L + third * index, sTop - savingsHeight + 10, L + third * index, sTop - 10, neutral ? "0.85 0.87 0.90" : positive ? "0.70 0.86 0.84" : "0.92 0.75 0.75");
   };
   if (presentation.sameOffer) {
     sheet.text("STESSA OFFERTA DELLA BOLLETTA", L + 14, sTop - 18, 7.5, { bold: true, color: tone });
@@ -198,13 +209,15 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     sheet.text(`${presentation.savingsPercent !== null && Math.abs(presentation.savingsPercent) <= SAME_CTE_TOLERANCE_PERCENT ? "Scostamento di ricalcolo entro tolleranza" : "Scostamento da verificare voce per voce"}: ${euro(saving === null ? null : Math.abs(saving))}`, L + 14, sTop - 42, 12, { bold: true, color: tone });
     sheet.text("Verifica voce per voce nello scontrino qui sotto.", L + 14, sTop - 58, 7.5, { color: MUTED });
   } else {
-    const word = (value: number | null) => value !== null && value < 0 ? "Costo in più" : "Risparmio";
-    cell(0, `${word(annual)} annuo`, annual === null ? "—" : euro(Math.abs(annual)), annualPercent === null ? presentation.annualBasisLabel || "su 12 mesi" : `${PERCENT.format(Math.abs(annualPercent))}% della spesa annua`);
+    const title = (value: number | null, masculine: string, feminine: string) => { const outcome = economicOutcome(value); return outcome === "UNDETERMINED" ? OUTCOME_LABEL.UNDETERMINED : outcomeTitle(outcome, masculine, feminine); };
+    const shown = (value: number | null) => { const amount = outcomeAmount(value); return amount === null ? value === null ? "—" : euro(0) : euro(amount); };
+    const percent = (value: number | null, share: number | null, text: string) => share === null || outcomeAmount(value) === null ? null : `${PERCENT.format(Math.abs(share))}% ${text}`;
+    cell(0, title(annual, "annuo", "annua"), shown(annual), percent(annual, annualPercent, "della spesa annua") ?? (presentation.annualBasisLabel || "su 12 mesi"));
     // Tony (16/11/2026, "costi una tantum"): the monthly saving is the comparable recurring month, never the one-off spread
     // over 12 months; without the costs summary (older screens) it stays the annual average.
     const monthly = presentation.costs ? presentation.costs.monthly.saving : annual === null ? null : annual / 12;
-    cell(1, `${word(monthly)} mensile`, monthly === null ? "—" : euro(Math.abs(monthly)), presentation.costs ? (presentation.costs.monthly.basis === "ANNUAL_AVERAGE" ? "media mensile, senza una tantum" : "costo ricorrente del periodo") : "media su 12 mesi");
-    cell(2, `${word(saving)} sulla bolletta`, saving === null ? "—" : euro(Math.abs(saving)), presentation.savingsPercent === null ? "sulla bolletta simulata" : `${PERCENT.format(Math.abs(presentation.savingsPercent))}% della bolletta simulata`);
+    cell(1, title(monthly, "mensile", "mensile"), shown(monthly), presentation.costs ? (presentation.costs.monthly.basis === "ANNUAL_AVERAGE" ? "media mensile, senza una tantum" : "costo ricorrente del periodo") : "media su 12 mesi");
+    cell(2, title(saving, "sulla bolletta", "sulla bolletta"), shown(saving), percent(saving, presentation.savingsPercent, "della bolletta simulata") ?? "sulla bolletta simulata");
   }
   sheet.y = sTop - savingsHeight - 4;
   if (presentation.annualBasisLabel && !presentation.sameOffer) { sheet.y -= 4; sheet.paragraph(presentation.annualBasisLabel, L, R - L, 7.5, { color: MUTED }); }
@@ -212,7 +225,7 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
   const costs = presentation.sameOffer ? undefined : presentation.costs;
   if (costs) {
     const parts = [
-      costs.oneOff ? `Costo iniziale una tantum ${euro(costs.oneOff.total)} (${euro(costs.oneOff.net)}${presentation.taxesIncluded ? ` + IVA ${euro(costs.oneOff.taxes)}` : ""}), dovuto una sola volta sulla prima bolletta: la bolletta simulata costa ${euro(costs.periodOffer)}, le successive ${euro(costs.periodOfferRecurring)} (risparmio ricorrente ${euro(costs.periodRecurringSaving)}).` : "",
+      costs.oneOff ? `Costo iniziale una tantum ${euro(costs.oneOff.total)} (${euro(costs.oneOff.net)}${presentation.taxesIncluded ? ` + IVA ${euro(costs.oneOff.taxes)}` : ""}), dovuto una sola volta sulla prima bolletta: la bolletta simulata costa ${euro(costs.periodOffer)}, le successive ${euro(costs.periodOfferRecurring)} (${recurringText(costs.periodRecurringSaving)}).` : "",
       `Costo mensile ricorrente confrontabile: bolletta attuale ${euro(costs.monthly.current)}, nuova offerta ${euro(costs.monthly.offer)}.`,
       costs.annual ? `Spesa annua prevista: attuale ${euro(costs.annual.current)}, nuova offerta ${euro(costs.annual.offer)}${costs.annual.oneOff ? ` (ricorrente ${euro(costs.annual.offerRecurring)} + una tantum ${euro(costs.annual.oneOff)} una sola volta)` : ""}.` : "",
     ].filter(Boolean);

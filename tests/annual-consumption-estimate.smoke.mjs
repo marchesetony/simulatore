@@ -118,7 +118,8 @@ try {
 const flow = await readFile("app/components/QuickQuoteFlow.tsx", "utf8");
 assert.doesNotMatch(flow, /values\.annualConsumption = /, "the estimate is never put in the declared field");
 assert.doesNotMatch(flow, /estimatedAnnual\(/);
-assert.match(flow, /Risparmio annuo calcolato su consumi stimati: \$\{quantityText\(basis\.annual, unit\)\}, \$\{ANNUAL_ESTIMATE_LABEL\}, \$\{annualEstimateOrigin\(basis\.detail, unit\)\}/);
+// Tony 3/12/2026: «Confronto annuo», since the annual outcome may be a maggior costo.
+assert.match(flow, /Confronto annuo calcolato su consumi stimati: \$\{quantityText\(basis\.annual, unit\)\}, \$\{ANNUAL_ESTIMATE_LABEL\}, \$\{annualEstimateOrigin\(basis\.detail, unit\)\}/);
 assert.match(flow, /<small>\{basisLabel\}<\/small>/, "screen and proposal share the label");
 assert.match(flow, /annualConsumptionLine\(annual, quote\.context\.vector === "EE" \? "kWh" : "Smc"\)/, "the CTE threshold says where the annual comes from");
 console.log("SCREENS=PASS");
