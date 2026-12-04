@@ -4,11 +4,12 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ErrorState, LoadingState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
 import { PasswordInput } from "./PasswordInput";
+import { SUBSCRIPTION_LABEL, type CompanyManagementSummary } from "../lib/access/company-subscription";
 
 type Level = "AMMINISTRATORE" | "DIRETTORE" | "AREA_MANAGER" | "AGENTE" | "SUB_AGENTE";
 type ChainLevel = "AZIENDA" | "DIRETTORE" | "AREA_MANAGER" | "AGENTE" | "SUB_AGENTE";
 type Account = { readonly userId: string; readonly tenantId: string; readonly email: string; readonly displayName: string; readonly level: Level; readonly status: "ACTIVE" | "SUSPENDED"; readonly version?: number; readonly chainLevel?: ChainLevel | null; readonly parentUserId?: string | null; readonly manageable?: boolean };
-type Company = { readonly tenantId: string; readonly name: string; readonly createdAt: string; readonly accounts: readonly Account[] };
+type Company = { readonly tenantId: string; readonly name: string; readonly createdAt: string; readonly accounts: readonly Account[]; readonly management?: CompanyManagementSummary };
 type Scope = "COMPANY" | "BRANCH";
 type Capabilities = { readonly userId: string; readonly platformOwner: boolean; readonly teamManager: boolean; readonly teamScope?: Scope | null; readonly manageableLevels?: readonly Level[] };
 /** What the form may offer: the levels the server lets this person assign, and who is "directly under" by default. */
@@ -138,12 +139,48 @@ function Companies() {
       {companies === null ? <LoadingState label="Caricamento aziende" /> : companies.length === 0 ? <p className="muted">Nessuna azienda ancora. Creane una qui sopra.</p> : <ul className="chain-list">{companies.map((company) => <li key={company.tenantId}>
         <div className="chain-row"><strong>{company.name}</strong><span className="muted">{company.accounts.length} {company.accounts.length === 1 ? "accesso" : "accessi"}</span><button className="button secondary compact" type="button" onClick={() => { const next = open === company.tenantId ? null : company.tenantId; setOpen(next); if (next) void loadTeam(next); }}>{open === company.tenantId ? "Chiudi" : "Gestisci"}</button></div>
         {open === company.tenantId ? <div className="content-stack" style={{ padding: "8px 0 8px 12px" }}>
+          {company.management ? <CompanyManagement summary={company.management} /> : null}
           <AccountList accounts={teams[company.tenantId] ?? company.accounts} tenantId={company.tenantId} onChanged={() => { void loadTeam(company.tenantId); void load(); }} />
           <NewAccountForm title={`Nuovo accesso per ${company.name}`} tenantId={company.tenantId} team={teams[company.tenantId] ?? []} onCreated={() => { void loadTeam(company.tenantId); void load(); }} />
         </div> : null}
       </li>)}</ul>}
     </section>
   </>;
+}
+
+const NOT_AVAILABLE = "Non disponibile";
+const itDate = (value: string | null | undefined) => value ? value.slice(0, 10).split("-").reverse().join("/") : NOT_AVAILABLE;
+
+/**
+ * Tony (4/12/2026, "CONTROL ROOM — SOSPENSIONE AZIENDE"): subscription, dates, limits and operational state of a client company,
+ * for the platform owner only. Read only in this phase: what is not recorded yet says so; «Sospendi azienda» and «Riattiva
+ * azienda» stay disabled until the server-side block is authorised (no state is changed, no access is blocked).
+ */
+function CompanyManagement({ summary }: { readonly summary: CompanyManagementSummary }) {
+  const subscription = summary.subscription;
+  const limit = (item: CompanyManagementSummary["agents"]) => `${item.active} attivi · limite ${item.limit === null ? "non definito" : item.limit}${item.overLimit ? " · oltre il limite" : ""}`;
+  const suspended = summary.operational.status === "SUSPENDED";
+  return <section className="company-management" aria-label={`Abbonamento e stato di ${summary.name}`}>
+    <div className="company-management-head">
+      <h4>Abbonamento e stato</h4>
+      <span className={suspended ? "status-pill suspended" : "status-pill active"}>{suspended ? "Sospesa" : "Attiva"}</span>
+    </div>
+    <dl className="company-management-grid">
+      <div><dt>Stato abbonamento</dt><dd>{subscription?.status ? SUBSCRIPTION_LABEL[subscription.status] : NOT_AVAILABLE}</dd></div>
+      <div><dt>Decorrenza</dt><dd>{itDate(subscription?.startsOn)}</dd></div>
+      <div><dt>Rinnovo</dt><dd>{itDate(subscription?.renewsOn)}</dd></div>
+      <div><dt>Scadenza</dt><dd>{itDate(subscription?.expiresOn)}</dd></div>
+      <div><dt>Agenti</dt><dd>{limit(summary.agents)}</dd></div>
+      <div><dt>Subagenti</dt><dd>{limit(summary.subAgents)}</dd></div>
+      <div><dt>Amministratori</dt><dd>{summary.administrators.length ? summary.administrators.map((admin) => `${admin.displayName}${admin.status === "ACTIVE" ? "" : " (sospeso)"}`).join(", ") : "Nessuno"}</dd></div>
+      <div><dt>Stato operativo</dt><dd>{suspended ? "Sospesa" : "Attiva"}{summary.operational.source === "NOT_RECORDED" ? " (nessuno stato registrato)" : ""}</dd></div>
+    </dl>
+    <div className="button-row">
+      <button className="button secondary compact" type="button" disabled>Sospendi azienda</button>
+      <button className="button secondary compact" type="button" disabled>Riattiva azienda</button>
+    </div>
+    <p className="muted">{subscription ? "" : "Abbonamento, date e limiti non sono ancora registrati. "}Sospensione e riattivazione si abiliteranno con il blocco lato server autorizzato; la sospensione automatica per mancato pagamento, rinnovo o scadenza è prevista ma spenta.</p>
+  </section>;
 }
 
 function Team({ selfUserId, authority }: { readonly selfUserId: string; readonly authority: Authority }) {

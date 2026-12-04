@@ -4,6 +4,7 @@ import { recordMutationAudit } from "../auth/mutation-audit";
 import { runtimeRepositories } from "../persistence/adapter";
 import { changeAccountLevel, changeOwnPassword, createAccount, createCompany, isPlatformOwner, listCompanies, listTeam, setAccountStatus, teamAuthority } from "./service";
 import type { AccessStores } from "./types";
+import { companyManagementSummary } from "./company-subscription";
 
 const HEADERS = { "cache-control": "no-store, private", "vary": "Cookie, Authorization", "x-content-type-options": "nosniff" };
 
@@ -20,7 +21,9 @@ export async function accessCapabilitiesResponse(principal: AuthenticatedPrincip
 }
 
 export async function companiesResponse(principal: AuthenticatedPrincipal): Promise<Response> {
-  return Response.json({ companies: await listCompanies(stores(), principal) }, { headers: HEADERS });
+  // Tony (4/12/2026, "CONTROL ROOM — SOSPENSIONE AZIENDE"): each company also carries its management summary (read only).
+  const companies = await listCompanies(stores(), principal);
+  return Response.json({ companies: companies.map((company) => ({ ...company, management: companyManagementSummary(company, company.accounts) })) }, { headers: HEADERS });
 }
 
 export async function createCompanyResponse(principal: AuthenticatedPrincipal, body: Record<string, unknown>): Promise<Response> {

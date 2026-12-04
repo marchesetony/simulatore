@@ -854,3 +854,14 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .customer-exception { margin: 0 0 8px; padding: 8px 10px; border-left: 3px solid var(--amber); background: var(--amber-soft); color: var(--ink); border-radius: 8px; font-size: 0.92rem; }
 .customer-ready h4 { margin: 0 0 4px; }
 .customer-ready .customer-line { gap: 12px; }
+
+/* Tony (4/12/2026, "CONTROL ROOM — SOSPENSIONE AZIENDE"): subscription and state of a client company. */
+.company-management { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--surface-soft); }
+.company-management-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.company-management-head h4 { margin: 0; }
+.company-management-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; margin: 0 0 10px; }
+.company-management-grid dt { font-size: 0.78rem; color: var(--muted); }
+.company-management-grid dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.status-pill { font-size: 0.78rem; font-weight: 600; padding: 2px 10px; border-radius: 999px; }
+.status-pill.active { background: var(--teal-soft); color: var(--teal); }
+.status-pill.suspended { background: var(--amber-soft); color: var(--amber); }
