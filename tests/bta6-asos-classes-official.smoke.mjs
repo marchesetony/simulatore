@@ -20,7 +20,7 @@ const rates = [
 const makeRecord = ({ componentCode, normalizedUnit, value, regulatoryVariant }) => createRegulatoryValue({ tenantId, sourceType: "OFFICIAL_ATTACHMENT", sourceReference, officialIdentifier: "227/2026/R/com", publicationDate: "2026-06-25", retrievedAt: "2026-09-07T00:00:00Z", effectiveFrom: "2026-07-01", effectiveTo: null, componentCode, customerScope: scope, ...(regulatoryVariant === undefined ? {} : { regulatoryVariant }), originalValue: value, originalUnit: normalizedUnit, applicationBasis: "ARERA 227/2026/R/com Tabella ASOS; BTA6 official fixture", sourceSha256 });
 const baseRecords = rates.map(([componentCode, normalizedUnit, value]) => makeRecord({ componentCode, normalizedUnit, value }));
 const request = { schemaVersion: 1, tenantId, calculationDate: "2026-09-07", supplyPeriod: { periodStart: "2026-07-01", periodEnd: "2026-08-01" }, customerCategory: "NON_RESIDENTIAL", currency: "EUR", taxTreatment: "EXCLUDED", vector: "EE", voltageLevel: "LV", consumption: { basis: "PERIOD", unit: "KWH", f1: 1000, f2: 0, f3: 0 } };
-const context = (asosClass, powerBasisKind = "CONTRACTUAL_COMMITTED", powerBasisKw = 20) => ({ vector: "EE", contractedPowerKw: 20, availablePowerKw: 30, supplyUseCategory: "OTHER_USE", domesticResidenceStatus: "NOT_APPLICABLE", voltageLevel: "LV", regulatoryCustomerScope: scope, regulatoryPowerBasisKind: powerBasisKind, regulatoryPowerBasisKw: powerBasisKw, asosClass, energyIntensiveStatus: asosClass === "ASOS_CLASS_0" ? "NOT_ENERGY_INTENSIVE" : asosClass === "UNKNOWN" ? "UNKNOWN" : "ENERGY_INTENSIVE", asosClassTemporalStatus: "VALID" });
+const context = (asosClass, powerBasisKind = "CONTRACTUAL_COMMITTED", powerBasisKw = 20) => ({ vector: "EE", contractedPowerKw: 20, availablePowerKw: 30, supplyUseCategory: "OTHER_USE", domesticResidenceStatus: "NOT_APPLICABLE", voltageLevel: "LV", regulatoryCustomerScope: scope, bta6PowerEvidence: { lines: [], printedMaximum: powerBasisKind === "MONTHLY_MAX_DRAWN" ? `${powerBasisKw} kW` : null, statedBasis: powerBasisKind, committedKw: 20 }, asosClass, energyIntensiveStatus: asosClass === "ASOS_CLASS_0" ? "NOT_ENERGY_INTENSIVE" : asosClass === "UNKNOWN" ? "UNKNOWN" : "ENERGY_INTENSIVE", asosClassTemporalStatus: "VALID" });
 const bridge = (records) => ({ list: async (_tenant, query) => records.filter((record) => record.componentCode === query.componentCode && record.customerScope === query.customerScope && record.normalizedUnit === query.normalizedUnit && (query.regulatoryVariant === undefined || record.regulatoryVariant === query.regulatoryVariant)) });
 
 const calculations = {};
@@ -45,10 +45,14 @@ assert.equal(maxResult.components.find((component) => component.formulaId === "R
 assert.equal(maxResult.components.find((component) => component.formulaId === "REGULATED_BTA6_ASOS_POWER_RATE_TIMES_REGULATORY_KW_TIME")?.amount.minorUnits, 2963);
 console.log("BTA6_ASOS_POWER_MAX_DRAWN_USED=PASS");
 
-const unknownResult = await calculateRegulatedEeSubset(request, { trustedElectricityContext: context("UNKNOWN"), regulatoryBridge: bridge(baseRecords) });
-assert.equal(unknownResult.components.some((component) => String(component.componentId).includes("asos")), false);
-assert.equal(unknownResult.partialWarning, "BTA6_ASOS_EXCLUDED_CLASS_UNKNOWN");
-assert.equal(unknownResult.includedComponents.includes("ASOS_FIXED"), false);
+// Tony (30/10, Duferco FLEX BUSINESS BTA6: "secondo me stiamo commettendo errori di applicazione delle tabelle"): oneri
+// 7,78 € against 46,55 € on the bill because ASOS was left out when the bill names no class. A bill silent on the class is a
+// customer without agevolazione: ASOS of classe 0, never no ASOS at all.
+const unknownResult = await calculateRegulatedEeSubset(request, { trustedElectricityContext: context("UNKNOWN"), regulatoryBridge: bridge(maxRecords) });
+assert.equal(unknownResult.components.filter((component) => String(component.componentId).includes("asos")).every((component) => component.formulaInputs.regulatoryVariant === "ASOS_CLASS_0"), true);
+assert.equal(unknownResult.components.filter((component) => String(component.componentId).includes("asos")).length, 3);
+assert.equal(unknownResult.includedComponents.includes("ASOS_FIXED"), true);
+await assert.rejects(calculateRegulatedEeSubset(request, { trustedElectricityContext: context("UNKNOWN"), regulatoryBridge: bridge(baseRecords) }), /REGULATORY_TIMELINE_GAP:ASOS/);
 console.log("UNKNOWN_ASOS_CLASS_OTHER_REGULATED_CONTINUE=PASS");
 console.log("BTA6_ASOS_POWER_USES_REGULATORY_POWER_BASIS=PASS");
 console.log("AVAILABLE_POWER_USED_FOR_ASOS_POWER=NO");
