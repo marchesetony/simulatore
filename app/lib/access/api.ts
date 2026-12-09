@@ -5,12 +5,13 @@ import { runtimeRepositories } from "../persistence/adapter";
 import { changeAccountLevel, changeOwnPassword, createAccount, createCompany, isPlatformOwner, listCompanies, listTeam, setAccountStatus, teamAuthority } from "./service";
 import type { AccessStores } from "./types";
 import { companyManagementSummary } from "./company-subscription";
+import { companyContract, readSubscription, updateCompanySubscription } from "./company-contract";
 
 const HEADERS = { "cache-control": "no-store, private", "vary": "Cookie, Authorization", "x-content-type-options": "nosniff" };
 
 function stores(): AccessStores {
   const repositories = runtimeRepositories();
-  return { companies: repositories.companies, accounts: repositories.accessAccounts, memberships: repositories.foundationMemberships, orgChain: repositories.orgChain, directory: repositories.accessDirectory };
+  return { companies: repositories.companies, accounts: repositories.accessAccounts, memberships: repositories.foundationMemberships, orgChain: repositories.orgChain, directory: repositories.accessDirectory, subscriptions: repositories.companySubscriptions, subscriptionHistory: repositories.companySubscriptionHistory, seatLedger: repositories.companySeatLedger };
 }
 
 /** What the signed-in person may manage: drives which access screens the shell shows. */
@@ -22,8 +23,22 @@ export async function accessCapabilitiesResponse(principal: AuthenticatedPrincip
 
 export async function companiesResponse(principal: AuthenticatedPrincipal): Promise<Response> {
   // Tony (4/12/2026, "CONTROL ROOM — SOSPENSIONE AZIENDE"): each company also carries its management summary (read only).
-  const companies = await listCompanies(stores(), principal);
-  return Response.json({ companies: companies.map((company) => ({ ...company, management: companyManagementSummary(company, company.accounts) })) }, { headers: HEADERS });
+  // Tony (8/12/2026, "GESTIONE ABBONAMENTI"): with the contract recorded by the owner, if any ("Non disponibile" otherwise).
+  const access = stores();
+  const companies = await listCompanies(access, principal);
+  const withContract = await Promise.all(companies.map(async (company) => ({ company, contract: await readSubscription(access, company.tenantId) })));
+  return Response.json({ companies: withContract.map(({ company, contract }) => ({ ...company, subscriptionVersion: contract?.version ?? null, management: companyManagementSummary({ ...company, subscription: contract?.payload ?? null }, company.accounts) })) }, { headers: HEADERS });
+}
+
+/** Tony (8/12/2026, "GESTIONE ABBONAMENTI"): contract, history and its verification of one company, platform owner only. */
+export async function companyContractResponse(principal: AuthenticatedPrincipal, tenantId: string | null): Promise<Response> {
+  return Response.json(await companyContract(stores(), principal, tenantId), { headers: HEADERS });
+}
+
+export async function updateCompanyContractResponse(principal: AuthenticatedPrincipal, body: Record<string, unknown>): Promise<Response> {
+  const result = await updateCompanySubscription(stores(), principal, body);
+  if (result.entry) await recordMutationAudit({ principal, action: "COMPANY_SUBSCRIPTION_CHANGED", resourceType: "COMPANY", resourceId: result.subscription.tenantId, metadata: { subscriptionVersion: result.version, changedFields: result.entry.changedFields.join(","), entryHash: result.entry.entryHash } });
+  return Response.json({ subscription: result.subscription, version: result.version, changed: result.entry !== null }, { headers: HEADERS });
 }
 
 export async function createCompanyResponse(principal: AuthenticatedPrincipal, body: Record<string, unknown>): Promise<Response> {
@@ -66,7 +81,7 @@ export function accessError(error: unknown): Response {
     ? code === "AUTHORIZATION_DENIED" || code === "TENANT_MISMATCH" ? 403 : code.startsWith("AUTH_") ? 503 : 401
     : code === "ACCESS_DENIED" || code === "ACCESS_SELF_EDIT_DENIED" || code === "ACCESS_LEVEL_CHANGE_ADMIN" || code === "ACCESS_SCOPE_DENIED" || code === "ACCESS_LEVEL_NOT_ALLOWED" ? 403
     : code.endsWith("_NOT_FOUND") ? 404
-    : code === "ACCESS_EMAIL_TAKEN" || code === "ACCESS_COMPANY_EXISTS" || code === "PERSISTENCE_VERSION_CONFLICT" ? 409
-    : code === "ACCESS_DIRECTORY_UNAVAILABLE" || code === "HIERARCHY_STORAGE_UNAVAILABLE" ? 503 : 422;
+    : code === "ACCESS_EMAIL_TAKEN" || code === "ACCESS_COMPANY_EXISTS" || code === "PERSISTENCE_VERSION_CONFLICT" || code === "ACCESS_AGENT_LIMIT_REACHED" || code === "ACCESS_SUB_AGENT_LIMIT_REACHED" || code === "ACCESS_SEAT_BUSY" ? 409
+    : code === "ACCESS_DIRECTORY_UNAVAILABLE" || code === "HIERARCHY_STORAGE_UNAVAILABLE" || code === "ACCESS_CONTRACT_STORAGE_UNAVAILABLE" ? 503 : 422;
   return Response.json({ error: { code, message: "Access request denied" } }, { status, headers: HEADERS });
 }

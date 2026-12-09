@@ -1,6 +1,7 @@
 import type { AuthRole } from "../auth/types";
 import type { DeletableTenantRecordRepository, FoundationMembershipRecord, TenantRecordRepository } from "../persistence/types";
 import type { OrgChainRepository } from "../hierarchy/service";
+import type { CompanySubscriptionRecord, SeatLedger, SubscriptionHistoryEntry } from "./company-contract";
 
 /** The platform owner's own tenant: whoever is ADMIN here creates the client companies. */
 export const PLATFORM_TENANT_ID = "tenant_piattaforma";
@@ -45,4 +46,8 @@ export interface AccessStores {
   /** Commercial chain: new accounts are placed under their responsabile as they are created. */
   readonly orgChain: OrgChainRepository;
   readonly directory: AccessDirectory;
+  /** Tony (8/12/2026, "GESTIONE ABBONAMENTI"): contract of each company (platform tenant, keyed by company), its history, seats. */
+  readonly subscriptions?: TenantRecordRepository<CompanySubscriptionRecord>;
+  readonly subscriptionHistory?: TenantRecordRepository<SubscriptionHistoryEntry>;
+  readonly seatLedger?: TenantRecordRepository<SeatLedger>;
 }

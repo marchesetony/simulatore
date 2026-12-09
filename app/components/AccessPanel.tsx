@@ -4,12 +4,12 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ErrorState, LoadingState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
 import { PasswordInput } from "./PasswordInput";
-import { SUBSCRIPTION_LABEL, type CompanyManagementSummary } from "../lib/access/company-subscription";
+import { SUBSCRIPTION_FIELD_LABEL, SUBSCRIPTION_LABEL, type CompanyManagementSummary, type CompanySubscription, type SubscriptionStatus } from "../lib/access/company-subscription";
 
 type Level = "AMMINISTRATORE" | "DIRETTORE" | "AREA_MANAGER" | "AGENTE" | "SUB_AGENTE";
 type ChainLevel = "AZIENDA" | "DIRETTORE" | "AREA_MANAGER" | "AGENTE" | "SUB_AGENTE";
 type Account = { readonly userId: string; readonly tenantId: string; readonly email: string; readonly displayName: string; readonly level: Level; readonly status: "ACTIVE" | "SUSPENDED"; readonly version?: number; readonly chainLevel?: ChainLevel | null; readonly parentUserId?: string | null; readonly manageable?: boolean };
-type Company = { readonly tenantId: string; readonly name: string; readonly createdAt: string; readonly accounts: readonly Account[]; readonly management?: CompanyManagementSummary };
+type Company = { readonly tenantId: string; readonly name: string; readonly createdAt: string; readonly accounts: readonly Account[]; readonly management?: CompanyManagementSummary; readonly subscriptionVersion?: number | null };
 type Scope = "COMPANY" | "BRANCH";
 type Capabilities = { readonly userId: string; readonly platformOwner: boolean; readonly teamManager: boolean; readonly teamScope?: Scope | null; readonly manageableLevels?: readonly Level[] };
 /** What the form may offer: the levels the server lets this person assign, and who is "directly under" by default. */
@@ -139,7 +139,7 @@ function Companies() {
       {companies === null ? <LoadingState label="Caricamento aziende" /> : companies.length === 0 ? <p className="muted">Nessuna azienda ancora. Creane una qui sopra.</p> : <ul className="chain-list">{companies.map((company) => <li key={company.tenantId}>
         <div className="chain-row"><strong>{company.name}</strong><span className="muted">{company.accounts.length} {company.accounts.length === 1 ? "accesso" : "accessi"}</span><button className="button secondary compact" type="button" onClick={() => { const next = open === company.tenantId ? null : company.tenantId; setOpen(next); if (next) void loadTeam(next); }}>{open === company.tenantId ? "Chiudi" : "Gestisci"}</button></div>
         {open === company.tenantId ? <div className="content-stack" style={{ padding: "8px 0 8px 12px" }}>
-          {company.management ? <CompanyManagement summary={company.management} /> : null}
+          {company.management ? <CompanyManagement summary={company.management} version={company.subscriptionVersion ?? null} onSaved={() => void load()} /> : null}
           <AccountList accounts={teams[company.tenantId] ?? company.accounts} tenantId={company.tenantId} onChanged={() => { void loadTeam(company.tenantId); void load(); }} />
           <NewAccountForm title={`Nuovo accesso per ${company.name}`} tenantId={company.tenantId} team={teams[company.tenantId] ?? []} onCreated={() => { void loadTeam(company.tenantId); void load(); }} />
         </div> : null}
@@ -153,12 +153,14 @@ const itDate = (value: string | null | undefined) => value ? value.slice(0, 10).
 
 /**
  * Tony (4/12/2026, "CONTROL ROOM — SOSPENSIONE AZIENDE"): subscription, dates, limits and operational state of a client company,
- * for the platform owner only. Read only in this phase: what is not recorded yet says so; «Sospendi azienda» and «Riattiva
- * azienda» stay disabled until the server-side block is authorised (no state is changed, no access is blocked).
+ * for the platform owner only. «Sospendi azienda» and «Riattiva azienda» stay disabled until the server-side block is authorised.
+ * Tony (8/12/2026, "GESTIONE ABBONAMENTI"): the owner records and changes the contract here; the server keeps the history. What
+ * is not recorded says «Non disponibile»; the payment state is only what the owner chose and never suspends or blocks anything.
  */
-function CompanyManagement({ summary }: { readonly summary: CompanyManagementSummary }) {
+function CompanyManagement({ summary, version, onSaved }: { readonly summary: CompanyManagementSummary; readonly version: number | null; readonly onSaved: () => void }) {
   const subscription = summary.subscription;
-  const limit = (item: CompanyManagementSummary["agents"]) => `${item.active} attivi · limite ${item.limit === null ? "non definito" : item.limit}${item.overLimit ? " · oltre il limite" : ""}`;
+  const [editing, setEditing] = useState(false); const [showHistory, setShowHistory] = useState(false);
+  const seats = (item: CompanyManagementSummary["agents"]) => `${item.active} attivi · ${item.suspended ?? 0} sospesi · limite ${item.limit === null ? NOT_AVAILABLE : item.limit}${item.overLimit ? " · oltre il limite" : ""}`;
   const suspended = summary.operational.status === "SUSPENDED";
   return <section className="company-management" aria-label={`Abbonamento e stato di ${summary.name}`}>
     <div className="company-management-head">
@@ -166,21 +168,83 @@ function CompanyManagement({ summary }: { readonly summary: CompanyManagementSum
       <span className={suspended ? "status-pill suspended" : "status-pill active"}>{suspended ? "Sospesa" : "Attiva"}</span>
     </div>
     <dl className="company-management-grid">
-      <div><dt>Stato abbonamento</dt><dd>{subscription?.status ? SUBSCRIPTION_LABEL[subscription.status] : NOT_AVAILABLE}</dd></div>
+      <div><dt>Stato del pagamento</dt><dd>{subscription?.status ? SUBSCRIPTION_LABEL[subscription.status] : NOT_AVAILABLE}</dd></div>
       <div><dt>Decorrenza</dt><dd>{itDate(subscription?.startsOn)}</dd></div>
-      <div><dt>Rinnovo</dt><dd>{itDate(subscription?.renewsOn)}</dd></div>
       <div><dt>Scadenza</dt><dd>{itDate(subscription?.expiresOn)}</dd></div>
-      <div><dt>Agenti</dt><dd>{limit(summary.agents)}</dd></div>
-      <div><dt>Subagenti</dt><dd>{limit(summary.subAgents)}</dd></div>
+      <div><dt>Rinnovo</dt><dd>{itDate(subscription?.renewsOn)}</dd></div>
+      <div><dt>Agenti registrati</dt><dd>{seats(summary.agents)}</dd></div>
+      <div><dt>Subagenti registrati</dt><dd>{seats(summary.subAgents)}</dd></div>
       <div><dt>Amministratori</dt><dd>{summary.administrators.length ? summary.administrators.map((admin) => `${admin.displayName}${admin.status === "ACTIVE" ? "" : " (sospeso)"}`).join(", ") : "Nessuno"}</dd></div>
       <div><dt>Stato operativo</dt><dd>{suspended ? "Sospesa" : "Attiva"}{summary.operational.source === "NOT_RECORDED" ? " (nessuno stato registrato)" : ""}</dd></div>
+      <div className="company-management-wide"><dt>Note amministrative</dt><dd className="company-management-notes">{subscription?.notes ?? NOT_AVAILABLE}</dd></div>
     </dl>
     <div className="button-row">
+      <button className="button primary compact" type="button" onClick={() => setEditing(!editing)}>{editing ? "Chiudi modifica" : subscription ? "Modifica abbonamento" : "Registra abbonamento"}</button>
+      <button className="button secondary compact" type="button" onClick={() => setShowHistory(!showHistory)}>{showHistory ? "Nascondi storico" : "Storico modifiche"}</button>
       <button className="button secondary compact" type="button" disabled>Sospendi azienda</button>
       <button className="button secondary compact" type="button" disabled>Riattiva azienda</button>
     </div>
-    <p className="muted">{subscription ? "" : "Abbonamento, date e limiti non sono ancora registrati. "}Sospensione e riattivazione si abiliteranno con il blocco lato server autorizzato; la sospensione automatica per mancato pagamento, rinnovo o scadenza è prevista ma spenta.</p>
+    {editing ? <SubscriptionForm key={version ?? 0} tenantId={summary.tenantId} subscription={subscription} version={version} onSaved={() => { setEditing(false); onSaved(); }} /> : null}
+    {showHistory ? <SubscriptionHistory key={`h-${version ?? 0}`} tenantId={summary.tenantId} /> : null}
+    <p className="muted">{subscription ? "" : "Abbonamento, date e limiti non sono ancora registrati. "}Lo stato del pagamento è solo quello registrato qui: non sospende l&apos;azienda e non blocca accessi; nessun rinnovo automatico. I limiti valgono per i nuovi agenti e subagenti e per le riattivazioni; chi è già attivo oltre il limite resta attivo.</p>
   </section>;
+}
+
+type SubscriptionDraft = { readonly status: SubscriptionStatus | ""; readonly startsOn: string; readonly expiresOn: string; readonly renewsOn: string; readonly maxAgents: string; readonly maxSubAgents: string; readonly notes: string };
+const STATUS_OPTIONS: readonly SubscriptionStatus[] = ["PAGATO", "NON_PAGATO", "SCADUTO", "DA_VERIFICARE"];
+function draftOf(subscription: CompanySubscription | null): SubscriptionDraft {
+  return { status: subscription?.status ?? "", startsOn: subscription?.startsOn ?? "", expiresOn: subscription?.expiresOn ?? "", renewsOn: subscription?.renewsOn ?? "", maxAgents: subscription?.maxAgents === null || subscription?.maxAgents === undefined ? "" : String(subscription.maxAgents), maxSubAgents: subscription?.maxSubAgents === null || subscription?.maxSubAgents === undefined ? "" : String(subscription.maxSubAgents), notes: subscription?.notes ?? "" };
+}
+/** Empty stays empty (not recorded); numbers are sent as typed and checked by the server. */
+function limitValue(value: string): number | string | null { const trimmed = value.trim(); return trimmed === "" ? null : /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed; }
+
+function SubscriptionForm({ tenantId, subscription, version, onSaved }: { readonly tenantId: string; readonly subscription: CompanySubscription | null; readonly version: number | null; readonly onSaved: () => void }) {
+  const [draft, setDraft] = useState(() => draftOf(subscription)); const [pending, setPending] = useState(false); const [error, setError] = useState<string>();
+  const field = (key: keyof SubscriptionDraft) => (event: { readonly target: { readonly value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }));
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setPending(true); setError(undefined);
+    const body = { tenantId, expectedVersion: version, subscription: { status: draft.status || null, startsOn: draft.startsOn || null, expiresOn: draft.expiresOn || null, renewsOn: draft.renewsOn || null, maxAgents: limitValue(draft.maxAgents), maxSubAgents: limitValue(draft.maxSubAgents), notes: draft.notes.trim() || null } };
+    try { await requestJson("/api/access/companies/subscription", { method: "PUT", body: JSON.stringify(body) }); onSaved(); }
+    catch (cause) { setError(errorText(cause)); } finally { setPending(false); }
+  }
+  const id = `sub-${tenantId}`;
+  return <form onSubmit={(event) => void submit(event)} aria-label="Contratto di abbonamento">
+    <div className="form-grid">
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-status`}>Stato del pagamento</label><select id={`${id}-status`} value={draft.status} onChange={field("status")}><option value="">{NOT_AVAILABLE}</option>{STATUS_OPTIONS.map((item) => <option key={item} value={item}>{SUBSCRIPTION_LABEL[item]}</option>)}</select></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-start`}>Data di decorrenza</label><input id={`${id}-start`} type="date" value={draft.startsOn} onChange={field("startsOn")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-expiry`}>Data di scadenza</label><input id={`${id}-expiry`} type="date" value={draft.expiresOn} onChange={field("expiresOn")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-renewal`}>Data di rinnovo</label><input id={`${id}-renewal`} type="date" value={draft.renewsOn} onChange={field("renewsOn")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-agents`}>Numero massimo di agenti</label><input id={`${id}-agents`} inputMode="numeric" placeholder={NOT_AVAILABLE} value={draft.maxAgents} onChange={field("maxAgents")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-subagents`}>Numero massimo di subagenti</label><input id={`${id}-subagents`} inputMode="numeric" placeholder={NOT_AVAILABLE} value={draft.maxSubAgents} onChange={field("maxSubAgents")} /></div>
+    </div>
+    <div className="form-field"><label className="form-label" htmlFor={`${id}-notes`}>Note amministrative</label><textarea id={`${id}-notes`} rows={3} maxLength={2000} value={draft.notes} onChange={field("notes")} /></div>
+    <p className="muted">Lascia vuoto ciò che non è noto: resterà «{NOT_AVAILABLE}». Un limite vuoto non blocca nessuno; un limite numerico vale per nuove creazioni e riattivazioni.</p>
+    <div className="button-row"><button className="button primary compact" type="submit" disabled={pending}>{pending ? "Salvataggio" : "Salva abbonamento"}</button></div>
+    {error ? <ErrorState message={error} /> : null}
+  </form>;
+}
+
+type HistoryEntry = { readonly subscriptionVersion: number; readonly changedAt: string; readonly changedBy: { readonly userId: string }; readonly changedFields: readonly (keyof CompanySubscription)[]; readonly previous: CompanySubscription | null; readonly next: CompanySubscription; readonly entryHash: string };
+type ContractView = { readonly history: readonly HistoryEntry[]; readonly verification: { readonly verified: boolean; readonly problems: readonly string[] } };
+function shownValue(field: keyof CompanySubscription, value: CompanySubscription[keyof CompanySubscription] | undefined): string {
+  if (value === null || value === undefined || value === "") return NOT_AVAILABLE;
+  if (field === "status") return SUBSCRIPTION_LABEL[value as SubscriptionStatus];
+  if (field === "startsOn" || field === "expiresOn" || field === "renewsOn") return itDate(value as string);
+  return String(value);
+}
+
+function SubscriptionHistory({ tenantId }: { readonly tenantId: string }) {
+  const [view, setView] = useState<ContractView | null>(null); const [error, setError] = useState<string>();
+  useEffect(() => { requestJson<ContractView>(`/api/access/companies/subscription?tenantId=${encodeURIComponent(tenantId)}`).then(setView, (cause) => setError(errorText(cause))); }, [tenantId]);
+  if (error) return <ErrorState message={error} />;
+  if (!view) return <LoadingState label="Caricamento storico" />;
+  return <div className="content-stack">
+    <p className={view.verification.verified ? "inline-success" : "muted"} role="status">{view.verification.verified ? `Storico verificato: ${view.history.length} ${view.history.length === 1 ? "modifica" : "modifiche"}, catena integra.` : `Storico NON verificabile (${view.verification.problems.join(", ")}).`}</p>
+    {view.history.length === 0 ? <p className="muted">Nessuna modifica registrata.</p> : <div className="responsive-table"><table><thead><tr><th>Data</th><th>Operatore</th><th>Campo</th><th>Prima</th><th>Dopo</th></tr></thead>
+      <tbody>{view.history.flatMap((entry) => (entry.changedFields.length ? entry.changedFields : (["status"] as const)).map((field, index) => <tr key={`${entry.subscriptionVersion}-${field}`}>
+        <td>{index === 0 ? new Date(entry.changedAt).toLocaleString("it-IT") : ""}</td><td>{index === 0 ? entry.changedBy.userId : ""}</td><td>{SUBSCRIPTION_FIELD_LABEL[field]}</td><td>{entry.previous ? shownValue(field, entry.previous[field]) : NOT_AVAILABLE}</td><td>{shownValue(field, entry.next[field])}</td>
+      </tr>))}</tbody></table></div>}
+  </div>;
 }
 
 function Team({ selfUserId, authority }: { readonly selfUserId: string; readonly authority: Authority }) {

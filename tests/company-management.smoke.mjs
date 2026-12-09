@@ -11,15 +11,16 @@ const accounts = [account("AMMINISTRATORE", "ACTIVE", "Admin"), account("DIRETTO
 let summary = companyManagementSummary(company, accounts);
 assert.deepEqual(summary.operational, { status: "ACTIVE", source: "NOT_RECORDED" }, "no state recorded: works as active, said as such");
 assert.equal(summary.subscription, null, "subscription not recorded: nothing invented");
-assert.deepEqual(summary.agents, { active: 2, limit: null, overLimit: false }, "suspended agents are not counted");
-assert.deepEqual(summary.subAgents, { active: 1, limit: null, overLimit: false });
+// Tony (8/12/2026, "GESTIONE ABBONAMENTI"): registered accounts shown with active and suspended apart; only active ones use a seat.
+assert.deepEqual(summary.agents, { active: 2, suspended: 1, registered: 3, limit: null, overLimit: false }, "suspended agents are not counted in the seats");
+assert.deepEqual(summary.subAgents, { active: 1, suspended: 0, registered: 1, limit: null, overLimit: false });
 assert.deepEqual(summary.administrators.map((a) => a.displayName), ["Admin"]);
-summary = companyManagementSummary({ ...company, operationalStatus: "SUSPENDED", subscription: { status: "SCADUTO", startsOn: "2026-01-01", renewsOn: null, expiresOn: "2026-11-30", maxAgents: 1, maxSubAgents: 5 } }, accounts);
+summary = companyManagementSummary({ ...company, operationalStatus: "SUSPENDED", subscription: { status: "SCADUTO", startsOn: "2026-01-01", renewsOn: null, expiresOn: "2026-11-30", maxAgents: 1, maxSubAgents: 5, notes: null } }, accounts);
 assert.equal(summary.operational.source, "RECORDED"); assert.equal(summary.agents.overLimit, true); assert.equal(summary.subAgents.overLimit, false);
 console.log("SUMMARY=PASS");
 
 assert.equal(AUTOMATIC_SUSPENSION_ENABLED, false);
-assert.deepEqual(automaticSuspensionDue({ status: "NON_PAGATO", startsOn: null, renewsOn: null, expiresOn: "2026-01-01", maxAgents: null, maxSubAgents: null }, null), { due: false, reason: "RULES_NOT_DEFINED" });
+assert.deepEqual(automaticSuspensionDue({ status: "NON_PAGATO", startsOn: null, renewsOn: null, expiresOn: "2026-01-01", maxAgents: null, maxSubAgents: null, notes: null }, null), { due: false, reason: "RULES_NOT_DEFINED" });
 assert.equal(automaticSuspensionDue(null, { graceDaysAfterExpiry: 0, suspendOnUnpaid: true, suspendOnNotRenewed: true }).due, false, "never due while switched off");
 console.log("AUTOMATIC_SUSPENSION_OFF=PASS");
 
@@ -33,5 +34,5 @@ assert.match(service, /export async function listCompanies[^]*?if \(!isPlatformO
 assert.doesNotMatch(api + service, /SUSPEND_COMPANY|suspendCompany|operationalStatus:/, "no state change in this phase");
 const companiesRoute = await readFile(new URL("../app/api/access/companies/route.ts", import.meta.url), "utf8");
 assert.deepEqual([...companiesRoute.matchAll(/export async function (\w+)/g)].map((m) => m[1]), ["GET", "POST"], "no server operation to suspend or reactivate: only list and create");
-assert.match(api, /const companies = await listCompanies\(stores\(\), principal\);/, "the summary is computed only after the platform-owner check");
+assert.match(api, /const companies = await listCompanies\(access, principal\);\n  const withContract/, "the summary is computed only after the platform-owner check");
 console.log("READ_ONLY_VIEW=PASS");

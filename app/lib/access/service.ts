@@ -7,6 +7,8 @@ import { permissionsForMembershipRole } from "../foundation/memberships.ts";
 import { PLATFORM_TENANT_ID } from "./types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { buildOrgChainIndex, childUserIds, ORG_LEVELS, orgNodeRecordId, saveOrgNode, subtreeUserIds } from "../hierarchy/service.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { withSeat } from "./company-contract.ts";
 import type { HierarchyActor } from "../hierarchy/service";
 import type { OrgLevel } from "../hierarchy/types";
 import type { AccessAccount, AccessStores, AccountLevel, AccountStatus, Company } from "./types";
@@ -122,9 +124,9 @@ export function companyTenantId(name: string): string {
 
 function membershipId(userId: string): string { return `membership_${userId.slice("user_".length)}`; }
 
-async function provisionAccount(stores: AccessStores, input: { readonly tenantId: string; readonly email: string; readonly displayName: string; readonly level: AccountLevel; readonly password: string; readonly createdBy: string; readonly now: string }): Promise<TenantRecord<AccessAccount>> {
+async function provisionAccount(stores: AccessStores, input: { readonly tenantId: string; readonly email: string; readonly displayName: string; readonly level: AccountLevel; readonly password: string; readonly createdBy: string; readonly now: string; readonly userId?: string }): Promise<TenantRecord<AccessAccount>> {
   const roles = LEVEL_ROLES[input.level];
-  const userId = `user_${randomUUID()}`;
+  const userId = input.userId ?? `user_${randomUUID()}`;
   const { authUserId } = await stores.directory.createLogin({ email: input.email, password: input.password, displayName: input.displayName });
   try {
     await stores.directory.linkUser({ userId, authUserId, displayName: input.displayName });
@@ -203,9 +205,13 @@ export async function createAccount(stores: AccessStores, principal: Authenticat
   const orgLevel = chainLevel(input.level);
   const parentUserId = orgLevel === null ? null : await resolveParent(stores, principal, tenantId, orgLevel, body.parentUserId, now, defaultParent(authority));
   if (parentUserId !== null) assertParentInBranch(authority, parentUserId);
-  const record = await provisionAccount(stores, input);
-  if (orgLevel !== null) await placeInChain(stores, principal, tenantId, { userId: record.payload.userId, level: orgLevel, parentUserId, displayName: input.displayName }, now);
-  return record.payload;
+  // Tony (8/12/2026, "GESTIONE ABBONAMENTI"): agents and sub-agents take a seat of the company's contractual limit first.
+  const userId = `user_${randomUUID()}`;
+  return withSeat(stores, tenantId, input.level, userId, now, async () => {
+    const record = await provisionAccount(stores, { ...input, userId });
+    if (orgLevel !== null) await placeInChain(stores, principal, tenantId, { userId: record.payload.userId, level: orgLevel, parentUserId, displayName: input.displayName }, now);
+    return record.payload;
+  });
 }
 
 export async function listTeam(stores: AccessStores, principal: AuthenticatedPrincipal, requestedTenantId?: unknown): Promise<readonly (AccessAccount & { readonly version: number; readonly chainLevel: OrgLevel | null; readonly parentUserId: string | null; readonly manageable: boolean })[]> {
@@ -229,10 +235,15 @@ export async function setAccountStatus(stores: AccessStores, principal: Authenti
   if (!current) fail("ACCESS_USER_NOT_FOUND");
   assertManages(authority, current.payload);
   if (!Number.isSafeInteger(body.expectedVersion) || body.expectedVersion !== current.version) fail("PERSISTENCE_VERSION_CONFLICT");
-  await stores.directory.setMembership({ userId, tenantId, role: LEVEL_ROLES[current.payload.level].runtime, status });
-  const membership = await stores.memberships.get(tenantId, membershipId(userId));
-  if (membership) await stores.memberships.put({ tenantId, recordId: membership.recordId, payload: { ...membership.payload, status, updatedAt: now }, expectedVersion: membership.version, now });
-  return (await stores.accounts.put({ tenantId, recordId: userId, payload: { ...current.payload, status }, expectedVersion: current.version, now })).payload;
+  const apply = async () => {
+    await stores.directory.setMembership({ userId, tenantId, role: LEVEL_ROLES[current.payload.level].runtime, status });
+    const membership = await stores.memberships.get(tenantId, membershipId(userId));
+    if (membership) await stores.memberships.put({ tenantId, recordId: membership.recordId, payload: { ...membership.payload, status, updatedAt: now }, expectedVersion: membership.version, now });
+    return (await stores.accounts.put({ tenantId, recordId: userId, payload: { ...current.payload, status }, expectedVersion: current.version, now })).payload;
+  };
+  // Tony (8/12/2026, "GESTIONE ABBONAMENTI"): reactivating an agent or sub-agent takes a seat of the contractual limit;
+  // suspending never needs one and is never blocked.
+  return status === "ACTIVE" && current.payload.status !== "ACTIVE" ? withSeat(stores, tenantId, current.payload.level, userId, now, apply) : apply();
 }
 
 /**
@@ -274,6 +285,9 @@ export async function changeAccountLevel(stores: AccessStores, principal: Authen
   const memberships = (await stores.memberships.list(tenantId)).map((record) => record.payload.userId === userId ? nextMembership : record.payload);
   const keep = existing?.payload;
   const saved = await saveOrgNode({ orgChain: stores.orgChain, memberships }, chainActor(principal, tenantId), { userId, level: orgLevel, parentUserId, displayName: keep?.displayName ?? current.payload.displayName, limits: keep?.limits, canAuthorizeCte: keep?.canAuthorizeCte, canDelegateCte: keep?.canDelegateCte, canManageDiscount: keep?.canManageDiscount, expectedVersion: existing?.version }, now);
+  // Tony (8/12/2026, "GESTIONE ABBONAMENTI"): moving somebody to agent or sub-agent takes a seat of that level's limit.
+  const seatLevel = nextLevel !== current.payload.level ? nextLevel : "AMMINISTRATORE";
+  return withSeat(stores, tenantId, seatLevel, userId, now, async () => {
   const restoreChain = async () => {
     const recordId = orgNodeRecordId(tenantId, userId);
     if (existing) await stores.orgChain.put({ tenantId, recordId, payload: existing.payload, expectedVersion: saved.version, now });
@@ -293,6 +307,7 @@ export async function changeAccountLevel(stores: AccessStores, principal: Authen
     await restoreChain().catch(() => undefined);
     throw error;
   }
+  });
 }
 
 export async function changeOwnPassword(stores: Pick<AccessStores, "directory">, principal: AuthenticatedPrincipal, body: Record<string, unknown>): Promise<void> {

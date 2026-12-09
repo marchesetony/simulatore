@@ -4,6 +4,7 @@ import type { BillAnalysisRecord } from "../reading/bill-analysis";
 import type { CteAssignmentRepository, OrgChainRepository } from "../hierarchy/service";
 import type { CteAssignment, OrgNode } from "../hierarchy/types";
 import type { AccessAccount, AccessDirectory, Company } from "../access/types";
+import type { CompanySubscriptionRecord, SeatLedger, SubscriptionHistoryEntry } from "../access/company-contract";
 import type { CompanyProfile } from "../company/profile";
 import type { CommercialDiscountPolicy } from "../company/discount";
 import type { ProposalPresentation } from "../proposal/presentation";
@@ -365,6 +366,9 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
   readonly commercialDiscounts: TenantRecordRepository<CommercialDiscountPolicy>;
   readonly proposalPresentations: TenantRecordRepository<ProposalPresentation>;
   readonly accessAccounts: TenantRecordRepository<AccessAccount>;
+  readonly companySubscriptions: TenantRecordRepository<CompanySubscriptionRecord>;
+  readonly companySubscriptionHistory: TenantRecordRepository<SubscriptionHistoryEntry>;
+  readonly companySeatLedger: TenantRecordRepository<SeatLedger>;
   readonly accessDirectory?: AccessDirectory;
   readonly officialAlerts: TenantRecordRepository<unknown>;
   readonly officialChecks: TenantRecordRepository<unknown>;
@@ -423,6 +427,10 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
     this.commercialDiscounts = new SupabaseRecordRepository<CommercialDiscountPolicy>(client, "commercial-discounts");
     this.proposalPresentations = new SupabaseRecordRepository<ProposalPresentation>(client, "proposal-presentations");
     this.accessAccounts = new SupabaseRecordRepository<AccessAccount>(client, "access-accounts");
+    // Tony (8/12/2026, "GESTIONE ABBONAMENTI"): new collections of the existing runtime_records table, unknown to main.
+    this.companySubscriptions = new SupabaseRecordRepository<CompanySubscriptionRecord>(client, "company-subscriptions");
+    this.companySubscriptionHistory = new SupabaseRecordRepository<SubscriptionHistoryEntry>(client, "company-subscription-history");
+    this.companySeatLedger = new SupabaseRecordRepository<SeatLedger>(client, "company-seat-ledger");
     if (authClient) this.accessDirectory = new SupabaseAccessDirectory(client, authClient);
   }
 }
