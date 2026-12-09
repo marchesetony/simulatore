@@ -869,3 +869,55 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 /* Tony (8/12/2026, "GESTIONE ABBONAMENTI"): administrative notes of the contract. */
 .company-management-wide { grid-column: 1 / -1; }
 .company-management-notes { white-space: pre-wrap; }
+
+/* Tony (9/12/2026, "ORGANIZZAZIONE CONTROL ROOM"): company contract sheet with a header that stays visible and four sections. */
+.company-row-open { border-left:3px solid var(--teal); padding-left:9px; }
+.company-detail { display:grid; gap:14px; margin:10px 0 18px; padding:0 0 4px; border:1px solid var(--line); border-radius:14px; background:#fbfcfe; }
+.company-detail-head { position:sticky; top:var(--app-header-height, 80px); z-index:5; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; padding:14px 18px; border-bottom:1px solid var(--line); border-radius:14px 14px 0 0; background:rgba(255,255,255,.97); backdrop-filter:blur(6px); box-shadow:0 4px 12px rgba(25,56,95,.06); }
+.company-detail-title { display:grid; gap:3px; min-width:0; }
+.company-detail-title h3 { margin:0; color:var(--navy); font-size:1.25rem; letter-spacing:-.02em; overflow-wrap:anywhere; }
+.company-detail-eyebrow { color:var(--teal); font-size:10px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
+.company-detail-meta { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.company-detail-actions { display:flex; align-items:center; gap:10px; }
+.company-sections { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:14px; padding:0 18px; }
+.company-section { min-width:0; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:#fff; }
+.company-section h4 { margin:0 0 12px; color:var(--navy); font-size:.8rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+.company-section-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; }
+.company-section-head h4 { margin:0; }
+.company-section .muted { margin:10px 0 0; }
+.company-section .button-row { margin-top:12px; }
+.company-people { margin:0 18px 14px; }
+.company-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 18px; margin:0; }
+.company-fields > div { min-width:0; }
+.company-fields dt { color:var(--muted); font-size:11px; }
+.company-fields dd { margin:3px 0 0; font-size:13px; overflow-wrap:anywhere; }
+.company-field-wide { grid-column:1 / -1; }
+.company-person { display:grid; gap:1px; }
+.company-person small { color:var(--muted); font-size:11px; }
+.company-licenses table { min-width:0; }
+.status-badge.warning { color:var(--amber); background:var(--amber-soft); }
+.company-target { margin:12px 0; padding:9px 12px; border-radius:9px; color:#155b57 !important; background:var(--teal-soft); font-size:12px; }
+.company-contract-form { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+.company-contract-form .form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.company-history { display:grid; gap:10px; margin-top:12px; }
+.company-history > p { margin:0; font-size:12px; line-height:1.45; }
+.company-history-list { display:grid; gap:10px; margin:0; padding:0; list-style:none; }
+.company-history-list > li { padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#fbfcfe; }
+.company-history-head { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; font-size:12px; }
+.company-history-list ul { display:grid; gap:5px; margin:8px 0 0; padding:0; list-style:none; font-size:12px; }
+.company-history-list ul li { display:grid; grid-template-columns:150px minmax(0,1fr); gap:10px; }
+.company-history-list ul li > span:first-child { color:var(--muted); }
+.company-history-change { overflow-wrap:anywhere; }
+@media (max-width:900px) { .company-sections { grid-template-columns:1fr; padding:0 12px; } .company-people { margin:0 12px 12px; } .company-detail-head { padding:12px; } }
+@media (max-width:560px) { .company-detail-head { position:static; gap:8px; padding:10px 12px; } .company-detail-eyebrow { display:none; } .company-detail-title h3 { font-size:1.05rem; } .company-detail-meta { font-size:11px; } .company-fields, .company-contract-form .form-grid { grid-template-columns:1fr; } .company-history-list ul li { grid-template-columns:1fr; gap:2px; } }
+
+/* Tony (9/12/2026, "INTESTAZIONE SU TELEFONO"): on phones a one-line bar (name and state) replaces the full header while scrolling.
+   It takes no room in the page (height 0, the line floats over the top) and fields scrolled into view stop below it. */
+.company-detail-bar { display:none; }
+@media (max-width:560px) {
+  .company-detail-bar { display:block; position:sticky; top:var(--app-header-height, 80px); z-index:6; height:0; }
+  .company-detail-bar > div { position:absolute; left:0; right:0; display:flex; align-items:center; justify-content:space-between; gap:10px; height:40px; padding:0 12px; border-bottom:1px solid var(--line); background:rgba(255,255,255,.97); box-shadow:0 4px 10px rgba(25,56,95,.08); opacity:0; visibility:hidden; transition:opacity .15s; }
+  .company-detail-bar.visible > div { opacity:1; visibility:visible; }
+  .company-detail-bar strong { min-width:0; overflow:hidden; color:var(--navy); font-size:14px; text-overflow:ellipsis; white-space:nowrap; }
+  .company-detail :is(input,select,textarea,button) { scroll-margin-top:calc(var(--app-header-height, 80px) + 76px); }
+}

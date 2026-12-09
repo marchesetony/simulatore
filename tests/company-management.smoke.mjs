@@ -36,3 +36,20 @@ const companiesRoute = await readFile(new URL("../app/api/access/companies/route
 assert.deepEqual([...companiesRoute.matchAll(/export async function (\w+)/g)].map((m) => m[1]), ["GET", "POST"], "no server operation to suspend or reactivate: only list and create");
 assert.match(api, /const companies = await listCompanies\(access, principal\);\n  const withContract/, "the summary is computed only after the platform-owner check");
 console.log("READ_ONLY_VIEW=PASS");
+
+// Tony (9/12/2026, "ORGANIZZAZIONE CONTROL ROOM"): one contract sheet per company, always clear which company is concerned.
+const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+for (const title of ["Azienda", "Contratto e pagamenti", "Servizi e licenze", "Stato operativo"]) assert.match(panel, new RegExp(`<h4 id=\\{\`[a-z]+-\\$\\{summary\\.tenantId\\}\`\\}>${title}</h4>`), `section ${title}`);
+assert.match(panel, /<span className="company-detail-eyebrow">Azienda selezionata<\/span>\s*<h3>\{summary\.name\}<\/h3>/, "the selected company is named in the header");
+assert.match(panel, /<code>\{summary\.tenantId\}<\/code> · Amministratore:/, "tenant and administrator in the header");
+assert.match(css, /\.company-detail-head \{ position:sticky;/, "the header stays visible while scrolling");
+// Tony (9/12/2026, "INTESTAZIONE SU TELEFONO"): on phones the full header scrolls away and a compact bar (name, state) replaces it.
+assert.match(css, /@media \(max-width:560px\) \{ \.company-detail-head \{ position:static;/, "phones: the full header is not fixed");
+assert.match(css, /\.company-detail-bar \{ display:block; position:sticky; top:var\(--app-header-height, 80px\); z-index:6; height:0; \}/, "phones: compact bar fixed, taking no room");
+assert.match(css, /\.company-detail-bar > div \{[^}]*height:40px;/, "phones: one 40 px line");
+assert.match(panel, /className=\{compact \? "company-detail-bar visible" : "company-detail-bar"\}[^]*?<strong>\{summary\.name\}<\/strong><span className=\{suspended/, "compact bar: company name and state");
+assert.match(panel, /setSaved\(`Contratto di \$\{summary\.name\} salvato/, "the confirmation names the company");
+assert.match(panel, /Stai modificando il contratto di <strong>\{companyName\}<\/strong>/, "the form names the company");
+assert.match(panel, /`Salva contratto di \$\{companyName\}`/);
+assert.doesNotMatch(panel, /importo:|price|canone|<dt>Piano<\/dt>|<dt>Importo<\/dt>/i, "no plan, amount or price invented");
+console.log("CONTRACT_SHEET=PASS");
