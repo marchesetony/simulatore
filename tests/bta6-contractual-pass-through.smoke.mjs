@@ -29,7 +29,7 @@ const baseContract = (components, eligibility = { customerTypes: ["NON_RESIDENTI
   };
 };
 const request = (overrides = {}) => parseSimulationRequest({ schemaVersion: 1, tenantId: tenant, vector: "EE", calculationDate: "2026-01-15", supplyPeriod: { periodStart: "2026-01-01", periodEnd: "2026-02-01" }, customerCategory: "NON_RESIDENTIAL", voltageLevel: "LV", currency: "EUR", taxTreatment: "EXCLUDED", consumption: { basis: "PERIOD", unit: "KWH", f1: 600, f2: 300, f3: 100 }, ...overrides }, tenant);
-const bta6Context = { vector: "EE", contractedPowerKw: 10, availablePowerKw: 12, supplyUseCategory: "NON_DOMESTIC", domesticResidenceStatus: "NOT_APPLICABLE", voltageLevel: "LV", regulatoryCustomerScope: "NON_DOMESTIC_BT_BTA6", regulatoryPowerBasisKw: 10, regulatoryPowerBasisKind: "CONTRACTED_POWER" };
+const bta6Context = { vector: "EE", contractedPowerKw: 10, availablePowerKw: 12, supplyUseCategory: "NON_DOMESTIC", domesticResidenceStatus: "NOT_APPLICABLE", voltageLevel: "LV", regulatoryCustomerScope: "NON_DOMESTIC_BT_BTA6", bta6PowerEvidence: { lines: [], printedMaximum: null, statedBasis: "CONTRACTUAL_COMMITTED", committedKw: 10 } };
 
 assert.equal(evaluateContractualPassThrough({ passThroughComponents: undefined }, { periodStart: "2026-01-01", periodEnd: "2026-02-01" }).completeness, "PARTIAL");
 assert.equal(evaluateContractualPassThrough({ passThroughComponents: [pass("DISPATCHING", "NOT_DECLARED"), pass("CAPACITY_MARKET", "EXTERNAL_PASS_THROUGH")] }, { periodStart: "2026-01-01", periodEnd: "2026-02-01" }).completeness, "PARTIAL");
