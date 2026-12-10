@@ -51,5 +51,12 @@ assert.match(panel, /className=\{compact \? "company-detail-bar visible" : "comp
 assert.match(panel, /setSaved\(`Contratto di \$\{summary\.name\} salvato/, "the confirmation names the company");
 assert.match(panel, /Stai modificando il contratto di <strong>\{companyName\}<\/strong>/, "the form names the company");
 assert.match(panel, /`Salva contratto di \$\{companyName\}`/);
-assert.doesNotMatch(panel, /importo:|price|canone|<dt>Piano<\/dt>|<dt>Importo<\/dt>/i, "no plan, amount or price invented");
+assert.doesNotMatch(panel, /price|<dt>Piano<\/dt>|piano tariffario|<dt>Importo<\/dt>/i, "no plan or price invented");
+// Tony (9/12/2026, "CONTRATTO E PAGAMENTI"): the fee is shown only as recorded by the owner, otherwise «Non disponibile».
+assert.match(panel, /<dt>Canone concordato<\/dt><dd>\{subscription\?\.feeCents === null \|\| subscription\?\.feeCents === undefined \? NOT_AVAILABLE : /, "fee from the recorded contract only");
+assert.match(panel, /<th>Massimo autorizzato<\/th><th>Posti disponibili<\/th><th>Stato<\/th>/, "licenses: maximum, available seats, state");
+// Tony (10/12/2026, "STATO PAGAMENTO"): one payment state, from the payment register; the manual one is neither shown nor edited.
+assert.match(panel, /<dt>Stato del pagamento<\/dt><dd><PaymentStateBadge view=\{payments\.view\}/);
+assert.doesNotMatch(panel, /htmlFor=\{`\$\{id\}-status`\}|SUBSCRIPTION_LABEL\[subscription\.status\]/, "no second, manual payment state on screen");
+assert.match(panel, /status: draft\.status \|\| null/, "the stored manual state is sent back unchanged (kept, not erased)");
 console.log("CONTRACT_SHEET=PASS");

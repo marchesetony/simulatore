@@ -5,7 +5,7 @@ import type { TenantRecord, TenantRecordRepository } from "../persistence/types"
 import { PLATFORM_TENANT_ID } from "./types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { SUBSCRIPTION_FIELDS } from "./company-subscription.ts";
-import type { CompanySubscription, SubscriptionStatus } from "./company-subscription";
+import type { BillingPeriod, CompanySubscription, SubscriptionStatus } from "./company-subscription";
 import type { AccessAccount, AccountLevel, Company } from "./types";
 
 /**
@@ -26,6 +26,22 @@ import type { AccessAccount, AccountLevel, Company } from "./types";
  */
 
 export const SUBSCRIPTION_STATUSES: readonly SubscriptionStatus[] = ["PAGATO", "NON_PAGATO", "SCADUTO", "DA_VERIFICARE"];
+export const BILLING_PERIODS: readonly BillingPeriod[] = ["MENSILE", "TRIMESTRALE", "SEMESTRALE", "ANNUALE"];
+const MAX_CENTS = 100_000_000_000;
+/** Tony (9/12/2026): euro amounts arrive as whole cents (the screen converts "1.234,56"); never negative, never fractional. */
+export function cents(value: unknown, code: string): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_CENTS) fail(code);
+  return value;
+}
+function contractCode(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string") fail("ACCESS_CONTRACT_ID_INVALID");
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,59}$/.test(trimmed)) fail("ACCESS_CONTRACT_ID_INVALID");
+  return trimmed;
+}
 export const SEAT_LEVELS = ["AGENTE", "SUB_AGENTE"] as const satisfies readonly AccountLevel[];
 export type SeatLevel = (typeof SEAT_LEVELS)[number];
 const MAX_SEATS = 100_000;
@@ -102,14 +118,16 @@ export function validateSubscription(body: Record<string, unknown>): CompanySubs
   const input = typeof body.subscription === "object" && body.subscription !== null && !Array.isArray(body.subscription) ? body.subscription as Record<string, unknown> : fail("ACCESS_CONTRACT_INVALID");
   if (Object.keys(input).some((key) => !(SUBSCRIPTION_FIELDS as readonly string[]).includes(key))) fail("ACCESS_CONTRACT_INVALID");
   const status = input.status === null || input.status === undefined || input.status === "" ? null : SUBSCRIPTION_STATUSES.includes(input.status as SubscriptionStatus) ? input.status as SubscriptionStatus : fail("ACCESS_CONTRACT_STATUS_INVALID");
-  const subscription: CompanySubscription = { status, startsOn: isoDate(input.startsOn), expiresOn: isoDate(input.expiresOn), renewsOn: isoDate(input.renewsOn), maxAgents: seats(input.maxAgents), maxSubAgents: seats(input.maxSubAgents), notes: notes(input.notes) };
+  const billingPeriod = input.billingPeriod === null || input.billingPeriod === undefined || input.billingPeriod === "" ? null : BILLING_PERIODS.includes(input.billingPeriod as BillingPeriod) ? input.billingPeriod as BillingPeriod : fail("ACCESS_CONTRACT_PERIOD_INVALID");
+  const subscription: CompanySubscription = { contractId: contractCode(input.contractId), status, feeCents: cents(input.feeCents, "ACCESS_CONTRACT_FEE_INVALID"), billingPeriod, startsOn: isoDate(input.startsOn), expiresOn: isoDate(input.expiresOn), renewsOn: isoDate(input.renewsOn), maxAgents: seats(input.maxAgents), maxSubAgents: seats(input.maxSubAgents), notes: notes(input.notes) };
   if (subscription.startsOn && subscription.expiresOn && subscription.expiresOn < subscription.startsOn) fail("ACCESS_CONTRACT_DATES_INCOHERENT");
   if (subscription.startsOn && subscription.renewsOn && subscription.renewsOn < subscription.startsOn) fail("ACCESS_CONTRACT_DATES_INCOHERENT");
   return subscription;
 }
 
-function plain(record: CompanySubscriptionRecord | CompanySubscription): CompanySubscription {
-  return { status: record.status ?? null, startsOn: record.startsOn ?? null, expiresOn: record.expiresOn ?? null, renewsOn: record.renewsOn ?? null, maxAgents: record.maxAgents ?? null, maxSubAgents: record.maxSubAgents ?? null, notes: record.notes ?? null };
+/** Every field present, missing ones as null: contracts recorded before 9/12 have no identifier, fee or periodicity. */
+export function plain(record: CompanySubscriptionRecord | CompanySubscription): CompanySubscription {
+  return { contractId: record.contractId ?? null, feeCents: record.feeCents ?? null, billingPeriod: record.billingPeriod ?? null, status: record.status ?? null, startsOn: record.startsOn ?? null, expiresOn: record.expiresOn ?? null, renewsOn: record.renewsOn ?? null, maxAgents: record.maxAgents ?? null, maxSubAgents: record.maxSubAgents ?? null, notes: record.notes ?? null };
 }
 
 function canonical(value: unknown): string {
@@ -146,7 +164,8 @@ export async function updateCompanySubscription(stores: ContractStores, principa
   const previousEntry = current ? await history.get(PLATFORM_TENANT_ID, historyRecordId(tenantId, current.version)) : null;
   const payload: CompanySubscriptionRecord = { ...next, tenantId, updatedAt: now, updatedBy: principal.userId };
   // The optimistic version makes concurrent changes fail instead of overwriting each other.
-  const saved = await subscriptions.put({ tenantId: PLATFORM_TENANT_ID, recordId: tenantId, payload, expectedVersion: current?.version, now });
+  const saved = await subscriptions.put({ tenantId: PLATFORM_TENANT_ID, recordId: tenantId, payload, expectedVersion: current?.version, now })
+    .catch((error: unknown) => { throw isWriteCollision(error) ? new Error("PERSISTENCE_VERSION_CONFLICT") : error; });
   const unsigned: Omit<SubscriptionHistoryEntry, "entryHash"> = { tenantId, subscriptionVersion: saved.version, changedAt: now, changedBy: { userId: principal.userId, tenantId: principal.tenantId, role: principal.role }, changedFields, previous, next, previousEntryHash: previousEntry?.payload.entryHash ?? null };
   const entry: SubscriptionHistoryEntry = { ...unsigned, entryHash: historyEntryHash(unsigned) };
   try {
@@ -171,12 +190,13 @@ export function verifySubscriptionHistory(entries: readonly SubscriptionHistoryE
     if (historyEntryHash(rest) !== entryHash) problems.push(`HASH_MISMATCH:v${entry.subscriptionVersion}`);
     if (entry.subscriptionVersion !== expectedVersion) problems.push(`VERSION_GAP:v${expectedVersion}`);
     if (entry.previousEntryHash !== previousHash) problems.push(`CHAIN_BROKEN:v${entry.subscriptionVersion}`);
-    if (previousNext !== null && canonical(entry.previous) !== previousNext) problems.push(`PREVIOUS_MISMATCH:v${entry.subscriptionVersion}`);
-    previousHash = entryHash; previousNext = canonical(entry.next); expectedVersion = entry.subscriptionVersion + 1;
+    // Compared field by field with missing fields as null: an entry written before a field existed is not a mismatch.
+    if (previousNext !== null && canonical(entry.previous ? plain(entry.previous) : null) !== previousNext) problems.push(`PREVIOUS_MISMATCH:v${entry.subscriptionVersion}`);
+    previousHash = entryHash; previousNext = canonical(plain(entry.next)); expectedVersion = entry.subscriptionVersion + 1;
   }
   if (current) {
     const last = sorted.at(-1);
-    if (!last || last.subscriptionVersion !== current.version || canonical(last.next) !== canonical(plain(current.payload))) problems.push("CURRENT_NOT_IN_HISTORY");
+    if (!last || last.subscriptionVersion !== current.version || canonical(plain(last.next)) !== canonical(plain(current.payload))) problems.push("CURRENT_NOT_IN_HISTORY");
   } else if (sorted.length) problems.push("HISTORY_WITHOUT_CONTRACT");
   return { verified: problems.length === 0, problems };
 }
@@ -193,7 +213,13 @@ export async function companyContract(stores: ContractStores, principal: Princip
 }
 
 function isSeatLevel(level: AccountLevel): level is SeatLevel { return (SEAT_LEVELS as readonly string[]).includes(level); }
-function retryable(error: unknown): boolean { return error instanceof Error && (error.message === "PERSISTENCE_VERSION_CONFLICT" || error.message === "PERSISTENCE_RECORD_ALREADY_EXISTS" || error.message === "PERSISTENCE_APPEND_ONLY_CONFLICT"); }
+/**
+ * A write lost against another one (version changed, record already there). Locally the message is the PERSISTENCE_* code; on
+ * Supabase the client reports the code of the exception raised by runtime_put_record (P0001) or of the primary key (23505), as
+ * already handled in customers/registry.ts. Collaudo 9/12: without P0001/23505 a concurrent write on Preview was not retried.
+ */
+export function isWriteCollision(error: unknown): boolean { return error instanceof Error && /^(?:PERSISTENCE_VERSION_CONFLICT|PERSISTENCE_RECORD_ALREADY_EXISTS|PERSISTENCE_APPEND_ONLY_CONFLICT|P0001|23505)$/.test(error.message); }
+function retryable(error: unknown): boolean { return isWriteCollision(error); }
 
 /**
  * Takes one seat of `level` for `userId` before the account becomes active. Returns null when the company has no limit for that

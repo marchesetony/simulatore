@@ -4,6 +4,7 @@ import type { BillAnalysisRecord } from "../reading/bill-analysis";
 import type { CteAssignmentRepository, OrgChainRepository } from "../hierarchy/service";
 import type { AccessAccount, AccessDirectory, Company } from "../access/types";
 import type { CompanySubscriptionRecord, SeatLedger, SubscriptionHistoryEntry } from "../access/company-contract";
+import type { PaymentChainHead, PaymentLedgerEntry } from "../access/company-payments";
 import type { CompanyProfile } from "../company/profile";
 import type { CommercialDiscountPolicy } from "../company/discount";
 import type { ProposalPresentation } from "../proposal/presentation";
@@ -68,6 +69,10 @@ export interface ProductionStorageAdapter {
   readonly companySubscriptions?: TenantRecordRepository<CompanySubscriptionRecord>;
   readonly companySubscriptionHistory?: TenantRecordRepository<SubscriptionHistoryEntry>;
   readonly companySeatLedger?: TenantRecordRepository<SeatLedger>;
+  /** Tony (9/12/2026, "CONTRATTO E PAGAMENTI"): periods due, manual receipts and corrections, append only. */
+  readonly companyPayments?: TenantRecordRepository<PaymentLedgerEntry>;
+  /** Tony (10/12/2026, "INTEGRITÀ STORICO"): number and hash of the last payment entry of each company, and its write lock. */
+  readonly companyPaymentHeads?: TenantRecordRepository<PaymentChainHead>;
   /** Control Room produttore (Tony, 17/11): alert, esiti dei controlli e documenti ufficiali caricati. */
   readonly officialAlerts?: TenantRecordRepository<unknown>;
   readonly officialChecks?: TenantRecordRepository<unknown>;
@@ -125,6 +130,8 @@ export interface RuntimeRepositories {
   readonly companySubscriptions: TenantRecordRepository<CompanySubscriptionRecord>;
   readonly companySubscriptionHistory: TenantRecordRepository<SubscriptionHistoryEntry>;
   readonly companySeatLedger: TenantRecordRepository<SeatLedger>;
+  readonly companyPayments: TenantRecordRepository<PaymentLedgerEntry>;
+  readonly companyPaymentHeads: TenantRecordRepository<PaymentChainHead>;
   readonly officialAlerts: TenantRecordRepository<unknown>;
   readonly officialChecks: TenantRecordRepository<unknown>;
   readonly officialDocuments: TenantRecordRepository<unknown>;
@@ -188,7 +195,7 @@ function storedRepositories(): RuntimeRepositories {
   const config = getRuntimeConfig();
   if (config.runtimeMode === "production") {
     if (!productionStorageAdapter) throw new Error("PERSISTENCE_ADAPTER_UNAVAILABLE");
-    return { ...productionStorageAdapter, eligibilityOverrides: productionStorageAdapter.eligibilityOverrides ?? productionStorageAdapter.cteArchives as EligibilityOverrideRepository, marketRefreshState: productionStorageAdapter.marketRefreshState ?? productionStorageAdapter.marketDataArchives, marketRefreshRuns: productionStorageAdapter.marketRefreshRuns ?? productionStorageAdapter.marketDataArchives, marketRefreshLocks: productionStorageAdapter.marketRefreshLocks ?? productionStorageAdapter.marketDataArchives, orgChain: productionStorageAdapter.orgChain ?? unavailableHierarchyStore() as OrgChainRepository, cteAssignments: productionStorageAdapter.cteAssignments ?? unavailableHierarchyStore() as CteAssignmentRepository, companies: productionStorageAdapter.companies ?? unavailableHierarchyStore(), companyProfiles: productionStorageAdapter.companyProfiles ?? unavailableHierarchyStore(), commercialDiscounts: productionStorageAdapter.commercialDiscounts ?? unavailableHierarchyStore(), proposalPresentations: productionStorageAdapter.proposalPresentations ?? unavailableHierarchyStore(), accessAccounts: productionStorageAdapter.accessAccounts ?? unavailableHierarchyStore(), accessDirectory: productionStorageAdapter.accessDirectory ?? unavailableAccessDirectory(), companySubscriptions: productionStorageAdapter.companySubscriptions ?? unavailableHierarchyStore(), companySubscriptionHistory: productionStorageAdapter.companySubscriptionHistory ?? unavailableHierarchyStore(), companySeatLedger: productionStorageAdapter.companySeatLedger ?? unavailableHierarchyStore(), officialAlerts: productionStorageAdapter.officialAlerts ?? unavailableHierarchyStore(), officialChecks: productionStorageAdapter.officialChecks ?? unavailableHierarchyStore(), officialDocuments: productionStorageAdapter.officialDocuments ?? unavailableHierarchyStore(), officialPublications: productionStorageAdapter.officialPublications ?? unavailableHierarchyStore(), officialServiceRuns: productionStorageAdapter.officialServiceRuns ?? unavailableHierarchyStore(), officialServiceLocks: productionStorageAdapter.officialServiceLocks ?? unavailableHierarchyStore(), cteForcingRecords: productionStorageAdapter.cteForcingRecords ?? unavailableHierarchyStore(), customers: productionStorageAdapter.customers ?? unavailableHierarchyStore(), customerSupplies: productionStorageAdapter.customerSupplies ?? unavailableHierarchyStore(), customerBillLinks: productionStorageAdapter.customerBillLinks ?? unavailableHierarchyStore(), billAnalyses: productionStorageAdapter.billAnalyses ?? unavailableHierarchyStore() };
+    return { ...productionStorageAdapter, eligibilityOverrides: productionStorageAdapter.eligibilityOverrides ?? productionStorageAdapter.cteArchives as EligibilityOverrideRepository, marketRefreshState: productionStorageAdapter.marketRefreshState ?? productionStorageAdapter.marketDataArchives, marketRefreshRuns: productionStorageAdapter.marketRefreshRuns ?? productionStorageAdapter.marketDataArchives, marketRefreshLocks: productionStorageAdapter.marketRefreshLocks ?? productionStorageAdapter.marketDataArchives, orgChain: productionStorageAdapter.orgChain ?? unavailableHierarchyStore() as OrgChainRepository, cteAssignments: productionStorageAdapter.cteAssignments ?? unavailableHierarchyStore() as CteAssignmentRepository, companies: productionStorageAdapter.companies ?? unavailableHierarchyStore(), companyProfiles: productionStorageAdapter.companyProfiles ?? unavailableHierarchyStore(), commercialDiscounts: productionStorageAdapter.commercialDiscounts ?? unavailableHierarchyStore(), proposalPresentations: productionStorageAdapter.proposalPresentations ?? unavailableHierarchyStore(), accessAccounts: productionStorageAdapter.accessAccounts ?? unavailableHierarchyStore(), accessDirectory: productionStorageAdapter.accessDirectory ?? unavailableAccessDirectory(), companySubscriptions: productionStorageAdapter.companySubscriptions ?? unavailableHierarchyStore(), companySubscriptionHistory: productionStorageAdapter.companySubscriptionHistory ?? unavailableHierarchyStore(), companySeatLedger: productionStorageAdapter.companySeatLedger ?? unavailableHierarchyStore(), companyPayments: productionStorageAdapter.companyPayments ?? unavailableHierarchyStore(), companyPaymentHeads: productionStorageAdapter.companyPaymentHeads ?? unavailableHierarchyStore(), officialAlerts: productionStorageAdapter.officialAlerts ?? unavailableHierarchyStore(), officialChecks: productionStorageAdapter.officialChecks ?? unavailableHierarchyStore(), officialDocuments: productionStorageAdapter.officialDocuments ?? unavailableHierarchyStore(), officialPublications: productionStorageAdapter.officialPublications ?? unavailableHierarchyStore(), officialServiceRuns: productionStorageAdapter.officialServiceRuns ?? unavailableHierarchyStore(), officialServiceLocks: productionStorageAdapter.officialServiceLocks ?? unavailableHierarchyStore(), cteForcingRecords: productionStorageAdapter.cteForcingRecords ?? unavailableHierarchyStore(), customers: productionStorageAdapter.customers ?? unavailableHierarchyStore(), customerSupplies: productionStorageAdapter.customerSupplies ?? unavailableHierarchyStore(), customerBillLinks: productionStorageAdapter.customerBillLinks ?? unavailableHierarchyStore(), billAnalyses: productionStorageAdapter.billAnalyses ?? unavailableHierarchyStore() };
   }
   const local = new LocalFilesystemAdapter("var/phase6");
   return {
@@ -222,6 +229,8 @@ function storedRepositories(): RuntimeRepositories {
     companySubscriptions: local.collection<CompanySubscriptionRecord>("company-subscriptions"),
     companySubscriptionHistory: local.collection<SubscriptionHistoryEntry>("company-subscription-history"),
     companySeatLedger: local.collection<SeatLedger>("company-seat-ledger"),
+    companyPayments: local.collection<PaymentLedgerEntry>("company-payments"),
+    companyPaymentHeads: local.collection<PaymentChainHead>("company-payments-head"),
     regulatoryRefreshState: local.collection("regulatory-refresh-state"),
     regulatoryRefreshRuns: local.collection("regulatory-refresh-runs"),
     marketRefreshState: local.collection("market-refresh-state"),

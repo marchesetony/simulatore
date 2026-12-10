@@ -5,6 +5,7 @@ import type { CteAssignmentRepository, OrgChainRepository } from "../hierarchy/s
 import type { CteAssignment, OrgNode } from "../hierarchy/types";
 import type { AccessAccount, AccessDirectory, Company } from "../access/types";
 import type { CompanySubscriptionRecord, SeatLedger, SubscriptionHistoryEntry } from "../access/company-contract";
+import type { PaymentChainHead, PaymentLedgerEntry } from "../access/company-payments";
 import type { CompanyProfile } from "../company/profile";
 import type { CommercialDiscountPolicy } from "../company/discount";
 import type { ProposalPresentation } from "../proposal/presentation";
@@ -369,6 +370,8 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
   readonly companySubscriptions: TenantRecordRepository<CompanySubscriptionRecord>;
   readonly companySubscriptionHistory: TenantRecordRepository<SubscriptionHistoryEntry>;
   readonly companySeatLedger: TenantRecordRepository<SeatLedger>;
+  readonly companyPayments: TenantRecordRepository<PaymentLedgerEntry>;
+  readonly companyPaymentHeads: TenantRecordRepository<PaymentChainHead>;
   readonly accessDirectory?: AccessDirectory;
   readonly officialAlerts: TenantRecordRepository<unknown>;
   readonly officialChecks: TenantRecordRepository<unknown>;
@@ -431,6 +434,8 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
     this.companySubscriptions = new SupabaseRecordRepository<CompanySubscriptionRecord>(client, "company-subscriptions");
     this.companySubscriptionHistory = new SupabaseRecordRepository<SubscriptionHistoryEntry>(client, "company-subscription-history");
     this.companySeatLedger = new SupabaseRecordRepository<SeatLedger>(client, "company-seat-ledger");
+    this.companyPayments = new SupabaseRecordRepository<PaymentLedgerEntry>(client, "company-payments");
+    this.companyPaymentHeads = new SupabaseRecordRepository<PaymentChainHead>(client, "company-payments-head");
     if (authClient) this.accessDirectory = new SupabaseAccessDirectory(client, authClient);
   }
 }

@@ -908,8 +908,17 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .company-history-list ul li { display:grid; grid-template-columns:150px minmax(0,1fr); gap:10px; }
 .company-history-list ul li > span:first-child { color:var(--muted); }
 .company-history-change { overflow-wrap:anywhere; }
-@media (max-width:900px) { .company-sections { grid-template-columns:1fr; padding:0 12px; } .company-people { margin:0 12px 12px; } .company-detail-head { padding:12px; } }
+.company-payments { margin:14px 18px; }
+.company-payments h5 { margin:16px 0 8px; color:var(--navy); font-size:.78rem; font-weight:800; }
+.company-payments .metric-grid { margin:12px 0 0; }
+.company-payment-table td small { display:block; margin-top:3px; }
+.company-payment-table td .status-badge + .status-badge { margin-top:4px; }
+.company-payment-table td .button-row { margin-top:0; flex-wrap:nowrap; }
+.company-payment-table tr.annulled td { color:var(--muted); background:#fafbfc; }
+.company-payment-table tr.annulled td strong { text-decoration:line-through; }
+@media (max-width:900px) { .company-sections { grid-template-columns:1fr; padding:0 12px; } .company-people { margin:0 12px 12px; } .company-payments { margin:12px; } .company-detail-head { padding:12px; } }
 @media (max-width:560px) { .company-detail-head { position:static; gap:8px; padding:10px 12px; } .company-detail-eyebrow { display:none; } .company-detail-title h3 { font-size:1.05rem; } .company-detail-meta { font-size:11px; } .company-fields, .company-contract-form .form-grid { grid-template-columns:1fr; } .company-history-list ul li { grid-template-columns:1fr; gap:2px; } }
+@media (max-width:560px) { .company-payments .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .company-payment-table td .button-row { flex-wrap:wrap; } }
 
 /* Tony (9/12/2026, "INTESTAZIONE SU TELEFONO"): on phones a one-line bar (name and state) replaces the full header while scrolling.
    It takes no room in the page (height 0, the line floats over the top) and fields scrolled into view stop below it. */

@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { ErrorState, LoadingState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
 import { PasswordInput } from "./PasswordInput";
-import { SUBSCRIPTION_FIELD_LABEL, SUBSCRIPTION_LABEL, type CompanyManagementSummary, type CompanySubscription, type SubscriptionStatus } from "../lib/access/company-subscription";
+import { BILLING_PERIOD_LABEL, COMPANY_PAYMENT_STATE_LABEL, PAYMENT_METHOD_LABEL, PERIOD_STATE_LABEL, SUBSCRIPTION_FIELD_LABEL, SUBSCRIPTION_LABEL, euro, euroInput, parseEuro, type BillingPeriod, type CompanyManagementSummary, type CompanySubscription, type SubscriptionStatus } from "../lib/access/company-subscription";
+import type { PaymentLedgerEntry, PaymentLedgerView, PaymentMethod, PeriodState, PeriodValues, PeriodView, ReceiptValues } from "../lib/access/company-payments";
 
 type Level = "AMMINISTRATORE" | "DIRETTORE" | "AREA_MANAGER" | "AGENTE" | "SUB_AGENTE";
 type ChainLevel = "AZIENDA" | "DIRETTORE" | "AREA_MANAGER" | "AGENTE" | "SUB_AGENTE";
@@ -158,10 +159,15 @@ const itDate = (value: string | null | undefined) => value ? value.slice(0, 10).
  * Tony (9/12/2026, "ORGANIZZAZIONE CONTROL ROOM"): one contract sheet per company: a header that stays visible while scrolling
  * (name, tenant, operational state, administrator) and four separate sections: Azienda, Contratto e pagamenti, Servizi e
  * licenze, Stato operativo. Plans, amounts and additional services are not managed by the system, so none is shown.
+ * Tony (9/12/2026, "CONTRATTO E PAGAMENTI"): the contract now has its identifier, the agreed fee and its periodicity, recorded by
+ * the owner (empty stays «Non disponibile»); below the sections, the register of periods due and payments received by hand.
+ * Tony (10/12/2026, "STATO PAGAMENTO"): one payment state only, the one resulting from the registered periods and payments, or
+ * «Da verificare» without them. The state once chosen by hand stays stored (history) but is neither shown here nor edited.
  */
 function CompanyDetail({ company, summary, version, onSaved, onClose, children }: { readonly company: Company; readonly summary: CompanyManagementSummary; readonly version: number | null; readonly onSaved: () => void; readonly onClose: () => void; readonly children: ReactNode }) {
   const subscription = summary.subscription;
   const [editing, setEditing] = useState(false); const [showHistory, setShowHistory] = useState(false); const [saved, setSaved] = useState<string>();
+  const payments = usePaymentLedger(summary.tenantId, version);
   const suspended = summary.operational.status === "SUSPENDED";
   const activeAdmins = summary.administrators.filter((admin) => admin.status === "ACTIVE");
   const mainAdmin = activeAdmins[0] ?? summary.administrators[0];
@@ -204,22 +210,25 @@ function CompanyDetail({ company, summary, version, onSaved, onClose, children }
       <section className="company-section" aria-labelledby={`contratto-${summary.tenantId}`}>
         <div className="company-section-head"><h4 id={`contratto-${summary.tenantId}`}>Contratto e pagamenti</h4><button className="button primary compact" type="button" onClick={() => { setEditing(!editing); setSaved(undefined); }}>{editing ? "Chiudi modifica" : subscription ? "Aggiorna contratto" : "Registra contratto"}</button></div>
         <dl className="company-fields">
-          <div><dt>Stato del pagamento</dt><dd>{subscription?.status ? <span className={`status-badge ${subscription.status === "PAGATO" ? "positive" : subscription.status === "DA_VERIFICARE" ? "" : "negative"}`}>{SUBSCRIPTION_LABEL[subscription.status]}</span> : NOT_AVAILABLE}</dd></div>
+          <div><dt>Identificativo contratto</dt><dd>{subscription?.contractId ? <code>{subscription.contractId}</code> : NOT_AVAILABLE}</dd></div>
+          <div><dt>Canone concordato</dt><dd>{subscription?.feeCents === null || subscription?.feeCents === undefined ? NOT_AVAILABLE : `${euro(subscription.feeCents)}${subscription.billingPeriod ? ` · ${BILLING_PERIOD_LABEL[subscription.billingPeriod].toLowerCase()}` : ""}`}</dd></div>
+          <div><dt>Periodicità</dt><dd>{subscription?.billingPeriod ? BILLING_PERIOD_LABEL[subscription.billingPeriod] : NOT_AVAILABLE}</dd></div>
+          <div><dt>Stato del pagamento</dt><dd><PaymentStateBadge view={payments.view} error={payments.error} /></dd></div>
           <div><dt>Decorrenza</dt><dd>{itDate(subscription?.startsOn)}</dd></div>
           <div><dt>Scadenza</dt><dd>{itDate(subscription?.expiresOn)}</dd></div>
           <div><dt>Rinnovo</dt><dd>{itDate(subscription?.renewsOn)}</dd></div>
-          <div className="company-field-wide"><dt>Note amministrative</dt><dd className="company-management-notes">{subscription?.notes ?? NOT_AVAILABLE}</dd></div>
+          <div className="company-field-wide"><dt>Note e condizioni commerciali</dt><dd className="company-management-notes">{subscription?.notes ?? NOT_AVAILABLE}</dd></div>
         </dl>
-        <p className="muted">Piano e importo non sono gestiti dal sistema. Lo stato del pagamento è solo quello registrato qui e non blocca nulla.</p>
+        <p className="muted">Lo stato del pagamento risulta dai periodi e dagli incassi registrati sotto; senza periodi registrati è «Da verificare». Non sospende né blocca nulla.</p>
         {saved ? <p className="inline-success" role="status">{saved}</p> : null}
         {editing ? <SubscriptionForm key={version ?? 0} companyName={summary.name} tenantId={summary.tenantId} subscription={subscription} version={version} onSaved={(next) => { setEditing(false); setSaved(`Contratto di ${summary.name} salvato (versione ${next}).`); onSaved(); }} /> : null}
       </section>
 
       <section className="company-section" aria-labelledby={`licenze-${summary.tenantId}`}>
         <h4 id={`licenze-${summary.tenantId}`}>Servizi e licenze</h4>
-        <div className="responsive-table company-licenses"><table><thead><tr><th>Licenza</th><th>Attivi</th><th>Sospesi</th><th>Massimo autorizzato</th><th>Stato</th></tr></thead>
-          <tbody>{([["Agenti", summary.agents], ["Subagenti", summary.subAgents]] as const).map(([label, seat]) => <tr key={label}><td><strong>{label}</strong></td><td>{seat.active}</td><td>{seat.suspended ?? 0}</td><td>{seat.limit === null ? NOT_AVAILABLE : seat.limit}</td><td><SeatState seat={seat} /></td></tr>)}</tbody></table></div>
-        <p className="muted">Il limite vale per nuovi accessi e riattivazioni; chi è già attivo non viene sospeso. Servizi aggiuntivi: nessuno gestito dal sistema.</p>
+        <div className="responsive-table company-licenses"><table><thead><tr><th>Licenza</th><th>Attivi</th><th>Sospesi</th><th>Massimo autorizzato</th><th>Posti disponibili</th><th>Stato</th></tr></thead>
+          <tbody>{([["Agenti", summary.agents], ["Subagenti", summary.subAgents]] as const).map(([label, seat]) => <tr key={label}><td><strong>{label}</strong></td><td>{seat.active}</td><td>{seat.suspended ?? 0}</td><td>{seat.limit === null ? NOT_AVAILABLE : seat.limit}</td><td>{seat.limit === null ? NOT_AVAILABLE : Math.max(seat.limit - seat.active, 0)}</td><td><SeatState seat={seat} /></td></tr>)}</tbody></table></div>
+        <p className="muted">Il limite è controllato dal server a ogni nuovo accesso, riattivazione o cambio di ruolo, anche con richieste contemporanee; chi è già attivo non viene sospeso. Servizi aggiuntivi: nessuno gestito dal sistema.</p>
       </section>
 
       <section className="company-section" aria-labelledby={`stato-${summary.tenantId}`}>
@@ -236,6 +245,7 @@ function CompanyDetail({ company, summary, version, onSaved, onClose, children }
         {showHistory ? <SubscriptionHistory key={`h-${version ?? 0}`} tenantId={summary.tenantId} companyName={summary.name} /> : null}
       </section>
     </div>
+    <PaymentRegister tenantId={summary.tenantId} companyName={summary.name} view={payments.view} error={payments.error} reload={payments.reload} />
     <section className="company-section company-people" aria-label={`Accessi di ${summary.name}`}><h4>Accessi di {summary.name}</h4>{children}</section>
   </article>;
 }
@@ -247,10 +257,9 @@ function SeatState({ seat }: { readonly seat: CompanyManagementSummary["agents"]
   return <span className="status-badge positive">{seat.limit - seat.active} disponibili</span>;
 }
 
-type SubscriptionDraft = { readonly status: SubscriptionStatus | ""; readonly startsOn: string; readonly expiresOn: string; readonly renewsOn: string; readonly maxAgents: string; readonly maxSubAgents: string; readonly notes: string };
-const STATUS_OPTIONS: readonly SubscriptionStatus[] = ["PAGATO", "NON_PAGATO", "SCADUTO", "DA_VERIFICARE"];
+type SubscriptionDraft = { readonly contractId: string; readonly fee: string; readonly billingPeriod: BillingPeriod | ""; readonly status: SubscriptionStatus | ""; readonly startsOn: string; readonly expiresOn: string; readonly renewsOn: string; readonly maxAgents: string; readonly maxSubAgents: string; readonly notes: string };
 function draftOf(subscription: CompanySubscription | null): SubscriptionDraft {
-  return { status: subscription?.status ?? "", startsOn: subscription?.startsOn ?? "", expiresOn: subscription?.expiresOn ?? "", renewsOn: subscription?.renewsOn ?? "", maxAgents: subscription?.maxAgents === null || subscription?.maxAgents === undefined ? "" : String(subscription.maxAgents), maxSubAgents: subscription?.maxSubAgents === null || subscription?.maxSubAgents === undefined ? "" : String(subscription.maxSubAgents), notes: subscription?.notes ?? "" };
+  return { contractId: subscription?.contractId ?? "", fee: euroInput(subscription?.feeCents), billingPeriod: subscription?.billingPeriod ?? "", status: subscription?.status ?? "", startsOn: subscription?.startsOn ?? "", expiresOn: subscription?.expiresOn ?? "", renewsOn: subscription?.renewsOn ?? "", maxAgents: subscription?.maxAgents === null || subscription?.maxAgents === undefined ? "" : String(subscription.maxAgents), maxSubAgents: subscription?.maxSubAgents === null || subscription?.maxSubAgents === undefined ? "" : String(subscription.maxSubAgents), notes: subscription?.notes ?? "" };
 }
 /** Empty stays empty (not recorded); numbers are sent as typed and checked by the server. */
 function limitValue(value: string): number | string | null { const trimmed = value.trim(); return trimmed === "" ? null : /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed; }
@@ -260,7 +269,8 @@ function SubscriptionForm({ companyName, tenantId, subscription, version, onSave
   const field = (key: keyof SubscriptionDraft) => (event: { readonly target: { readonly value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }));
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setPending(true); setError(undefined);
-    const body = { tenantId, expectedVersion: version, subscription: { status: draft.status || null, startsOn: draft.startsOn || null, expiresOn: draft.expiresOn || null, renewsOn: draft.renewsOn || null, maxAgents: limitValue(draft.maxAgents), maxSubAgents: limitValue(draft.maxSubAgents), notes: draft.notes.trim() || null } };
+    // The state chosen by hand on older contracts is sent back unchanged: kept in the record and its history, never edited here.
+    const body = { tenantId, expectedVersion: version, subscription: { contractId: draft.contractId.trim() || null, feeCents: parseEuro(draft.fee), billingPeriod: draft.billingPeriod || null, status: draft.status || null, startsOn: draft.startsOn || null, expiresOn: draft.expiresOn || null, renewsOn: draft.renewsOn || null, maxAgents: limitValue(draft.maxAgents), maxSubAgents: limitValue(draft.maxSubAgents), notes: draft.notes.trim() || null } };
     try { const result = await requestJson<{ readonly version: number }>("/api/access/companies/subscription", { method: "PUT", body: JSON.stringify(body) }); onSaved(result.version); }
     catch (cause) { setError(errorText(cause)); } finally { setPending(false); }
   }
@@ -268,14 +278,16 @@ function SubscriptionForm({ companyName, tenantId, subscription, version, onSave
   return <form className="company-contract-form" onSubmit={(event) => void submit(event)} aria-label={`Contratto di ${companyName}`}>
     <p className="company-target">Stai modificando il contratto di <strong>{companyName}</strong> <code>{tenantId}</code></p>
     <div className="form-grid">
-      <div className="form-field"><label className="form-label" htmlFor={`${id}-status`}>Stato del pagamento</label><select id={`${id}-status`} value={draft.status} onChange={field("status")}><option value="">{NOT_AVAILABLE}</option>{STATUS_OPTIONS.map((item) => <option key={item} value={item}>{SUBSCRIPTION_LABEL[item]}</option>)}</select></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-contract`}>Identificativo del contratto</label><input id={`${id}-contract`} maxLength={60} placeholder={NOT_AVAILABLE} value={draft.contractId} onChange={field("contractId")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-fee`}>Canone in euro</label><input id={`${id}-fee`} inputMode="decimal" placeholder={NOT_AVAILABLE} value={draft.fee} onChange={field("fee")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${id}-period`}>Periodicità</label><select id={`${id}-period`} value={draft.billingPeriod} onChange={field("billingPeriod")}><option value="">{NOT_AVAILABLE}</option>{(Object.keys(BILLING_PERIOD_LABEL) as BillingPeriod[]).map((item) => <option key={item} value={item}>{BILLING_PERIOD_LABEL[item]}</option>)}</select></div>
       <div className="form-field"><label className="form-label" htmlFor={`${id}-start`}>Data di decorrenza</label><input id={`${id}-start`} type="date" value={draft.startsOn} onChange={field("startsOn")} /></div>
       <div className="form-field"><label className="form-label" htmlFor={`${id}-expiry`}>Data di scadenza</label><input id={`${id}-expiry`} type="date" value={draft.expiresOn} onChange={field("expiresOn")} /></div>
       <div className="form-field"><label className="form-label" htmlFor={`${id}-renewal`}>Data di rinnovo</label><input id={`${id}-renewal`} type="date" value={draft.renewsOn} onChange={field("renewsOn")} /></div>
       <div className="form-field"><label className="form-label" htmlFor={`${id}-agents`}>Numero massimo di agenti</label><input id={`${id}-agents`} inputMode="numeric" placeholder={NOT_AVAILABLE} value={draft.maxAgents} onChange={field("maxAgents")} /></div>
       <div className="form-field"><label className="form-label" htmlFor={`${id}-subagents`}>Numero massimo di subagenti</label><input id={`${id}-subagents`} inputMode="numeric" placeholder={NOT_AVAILABLE} value={draft.maxSubAgents} onChange={field("maxSubAgents")} /></div>
     </div>
-    <div className="form-field"><label className="form-label" htmlFor={`${id}-notes`}>Note amministrative</label><textarea id={`${id}-notes`} rows={3} maxLength={2000} value={draft.notes} onChange={field("notes")} /></div>
+    <div className="form-field"><label className="form-label" htmlFor={`${id}-notes`}>Note e condizioni commerciali</label><textarea id={`${id}-notes`} rows={3} maxLength={2000} value={draft.notes} onChange={field("notes")} /></div>
     <p className="muted">Lascia vuoto ciò che non è noto: resterà «{NOT_AVAILABLE}». Un limite vuoto non blocca nessuno.</p>
     <div className="button-row"><button className="button primary compact" type="submit" disabled={pending}>{pending ? "Salvataggio" : `Salva contratto di ${companyName}`}</button></div>
     {error ? <ErrorState message={error} /> : null}
@@ -288,6 +300,8 @@ function shownValue(field: keyof CompanySubscription, value: CompanySubscription
   if (value === null || value === undefined || value === "") return NOT_AVAILABLE;
   if (field === "status") return SUBSCRIPTION_LABEL[value as SubscriptionStatus];
   if (field === "startsOn" || field === "expiresOn" || field === "renewsOn") return itDate(value as string);
+  if (field === "feeCents") return euro(value as number);
+  if (field === "billingPeriod") return BILLING_PERIOD_LABEL[value as BillingPeriod] ?? String(value);
   return String(value);
 }
 const PLATFORM_TENANT = "tenant_piattaforma";
@@ -299,12 +313,208 @@ function SubscriptionHistory({ tenantId, companyName }: { readonly tenantId: str
   if (error) return <ErrorState message={error} />;
   if (!view) return <LoadingState label="Caricamento storico" />;
   return <div className="company-history" aria-label={`Storico del contratto di ${companyName}`}>
-    <p className={view.verification.verified ? "inline-success" : "warning-text"} role="status">{view.verification.verified ? `Storico del contratto di ${companyName}: ${view.history.length} ${view.history.length === 1 ? "modifica" : "modifiche"}, catena verificata.` : `Storico di ${companyName} NON verificabile (${view.verification.problems.join(", ")}).`}</p>
+    <p className={view.verification.verified ? "inline-success" : "warning-text"} role="status">{view.verification.verified ? `Storico del contratto di ${companyName}: ${view.history.length} ${view.history.length === 1 ? "modifica" : "modifiche"}, catena coerente con il contratto attuale (controllo di integrità, non immutabilità).` : `Storico di ${companyName} NON verificabile (${view.verification.problems.join(", ")}).`}</p>
     {view.history.length === 0 ? <p className="muted">Nessuna modifica registrata.</p> : <ol className="company-history-list">{view.history.map((entry) => <li key={entry.subscriptionVersion}>
       <div className="company-history-head"><strong>{new Date(entry.changedAt).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" })}</strong><span>{entry.changedBy.tenantId === PLATFORM_TENANT ? "Proprietario piattaforma" : "Operatore"} · <code>{entry.changedBy.userId}</code></span><span className="muted">{entry.previous ? `versione ${entry.subscriptionVersion}` : "prima registrazione"}</span></div>
       {entry.changedFields.length ? <ul>{entry.changedFields.map((field) => <li key={field}><span>{SUBSCRIPTION_FIELD_LABEL[field]}</span><span className="company-history-change">{entry.previous ? shownValue(field, entry.previous[field]) : NOT_AVAILABLE} <span aria-hidden="true">→</span><span className="visually-hidden"> diventa </span> <strong>{shownValue(field, entry.next[field])}</strong></span></li>)}</ul> : <p className="muted">Contratto registrato senza dati.</p>}
     </li>)}</ol>}
   </div>;
+}
+
+/**
+ * Tony (9/12/2026, "CONTRATTO E PAGAMENTI"): what a company owes and what was received, period by period. Every payment is
+ * typed by the owner and shown as a manual registration, never as a bank check; nothing is charged, renewed, suspended or
+ * deleted: a mistake is fixed with a correction that keeps its reason, its author and the values before and after.
+ */
+const PERIOD_STATE_CLASS: Readonly<Record<PeriodState, string>> = { PAGATO: "positive", PARZIALE: "warning", NON_PAGATO: "", SCADUTO: "negative" };
+const MANUAL_BADGE = "Registrazione manuale · non verificata in banca";
+type Receipt = PeriodView["receipts"][number];
+type PaymentTarget = { readonly kind: "PERIODO"; readonly period: PeriodView } | { readonly kind: "INCASSO"; readonly receipt: Receipt; readonly period: PeriodView };
+type PaymentForm = { readonly kind: "PERIODO" } | { readonly kind: "INCASSO"; readonly periodEntryId: string } | { readonly kind: "RETTIFICA"; readonly target: PaymentTarget };
+const periodLabel = (values: PeriodValues) => `${itDate(values.periodFrom)} – ${itDate(values.periodTo)}`;
+const optionalText = (value: string) => value.trim() || null;
+const iso = (value: string) => value || null;
+
+/** The payment register of a company, read once for the contract state and the payments section (same data, same state). */
+function usePaymentLedger(tenantId: string, contractVersion: number | null) {
+  const [view, setView] = useState<PaymentLedgerView | null>(null); const [error, setError] = useState<string>();
+  const reload = useCallback(() => requestJson<PaymentLedgerView>(`/api/access/companies/payments?tenantId=${encodeURIComponent(tenantId)}`).then((next) => { setView(next); setError(undefined); }, (cause) => setError(errorText(cause))), [tenantId]);
+  useEffect(() => { void reload(); }, [reload, contractVersion]);
+  return { view, error, reload };
+}
+
+const COMPANY_STATE_CLASS: Readonly<Record<keyof typeof COMPANY_PAYMENT_STATE_LABEL, string>> = { PAGATO: "positive", PARZIALE: "warning", NON_PAGATO: "", SCADUTO: "negative", DA_VERIFICARE: "" };
+function PaymentStateBadge({ view, error }: { readonly view: PaymentLedgerView | null; readonly error?: string }) {
+  if (error) return <span className="muted">{NOT_AVAILABLE}</span>;
+  if (!view) return <span className="muted">Caricamento</span>;
+  const state = view.totals.state;
+  return <><span className={`status-badge ${COMPANY_STATE_CLASS[state]}`}>{COMPANY_PAYMENT_STATE_LABEL[state]}</span><small className="muted"> {state === "DA_VERIFICARE" ? "nessun periodo registrato" : "dai periodi e incassi registrati"}</small></>;
+}
+
+function PaymentRegister({ tenantId, companyName, view, error, reload }: { readonly tenantId: string; readonly companyName: string; readonly view: PaymentLedgerView | null; readonly error?: string; readonly reload: () => Promise<void> }) {
+  const [form, setForm] = useState<PaymentForm | null>(null); const [saved, setSaved] = useState<string>(); const [showLog, setShowLog] = useState(false);
+  const done = (message: string) => { setForm(null); setSaved(message); void reload(); };
+  const open = (next: PaymentForm) => { setSaved(undefined); setForm(next); };
+  const id = `pagamenti-${tenantId}`;
+  const contractId = view?.contract?.contractId ?? null;
+  const openPeriods = view?.periods.filter((period) => !period.annulled) ?? [];
+  const receipts = view?.periods.flatMap((period) => period.receipts.map((receipt) => ({ receipt, period }))).sort((left, right) => right.receipt.values.paidOn.localeCompare(left.receipt.values.paidOn)) ?? [];
+  return <section className="company-section company-payments" aria-labelledby={id}>
+    <div className="company-section-head"><h4 id={id}>Pagamenti di {companyName}</h4>
+      <div className="button-row">
+        <button className="button primary compact" type="button" disabled={!contractId} onClick={() => open({ kind: "PERIODO" })}>Nuovo periodo</button>
+        <button className="button secondary compact" type="button" disabled={!openPeriods.length} onClick={() => open({ kind: "INCASSO", periodEntryId: openPeriods[0]?.entryId ?? "" })}>Registra incasso</button>
+      </div>
+    </div>
+    <p className="muted">Contratto {contractId ? <code>{contractId}</code> : NOT_AVAILABLE}. Gli incassi sono registrati a mano dal proprietario della piattaforma e non sono verifiche bancarie. Nessun incasso, addebito, rinnovo o sospensione automatica. L&apos;applicazione non cancella registrazioni: gli errori si correggono con una rettifica motivata.</p>
+    {error ? <ErrorState message={error} /> : !view ? <LoadingState label="Caricamento pagamenti" /> : <>
+      {!contractId ? <p className="warning-text">Per registrare i periodi dovuti serve l&apos;identificativo del contratto di {companyName}: inseriscilo con «{view.contract ? "Aggiorna contratto" : "Registra contratto"}».</p> : null}
+      <div className="metric-grid compact-metrics">
+        <div className="metric-card"><span>Totale dovuto</span><strong>{euro(view.totals.dueCents)}</strong><small>{openPeriods.length} {openPeriods.length === 1 ? "periodo" : "periodi"} registrati</small></div>
+        <div className="metric-card"><span>Totale incassato</span><strong>{euro(view.totals.paidCents)}</strong><small>registrazioni manuali</small></div>
+        <div className={view.totals.balanceCents > 0 ? "metric-card warning" : "metric-card positive"}><span>Saldo residuo</span><strong>{euro(view.totals.balanceCents)}</strong><small>{view.totals.balanceCents < 0 ? "incassato più del dovuto" : "dovuto meno incassato"}</small></div>
+        <div className="metric-card"><span>Stato del pagamento</span><strong>{COMPANY_PAYMENT_STATE_LABEL[view.totals.state]}</strong><small>{(Object.keys(PERIOD_STATE_LABEL) as PeriodState[]).filter((state) => view.totals.states[state]).map((state) => `${PERIOD_STATE_LABEL[state]}: ${view.totals.states[state]}`).join(" · ") || "nessun periodo"}</small></div>
+      </div>
+      {saved ? <p className="inline-success" role="status">{saved}</p> : null}
+      {form?.kind === "PERIODO" && contractId ? <PeriodForm tenantId={tenantId} companyName={companyName} contractId={contractId} contract={view.contract} onDone={done} onCancel={() => setForm(null)} /> : null}
+      {form?.kind === "INCASSO" ? <ReceiptForm tenantId={tenantId} companyName={companyName} periods={openPeriods} periodEntryId={form.periodEntryId} onDone={done} onCancel={() => setForm(null)} /> : null}
+      {form?.kind === "RETTIFICA" ? <CorrectionForm key={form.target.kind === "PERIODO" ? form.target.period.entryId : form.target.receipt.entryId} tenantId={tenantId} companyName={companyName} target={form.target} onDone={done} onCancel={() => setForm(null)} /> : null}
+      <h5>Periodi dovuti</h5>
+      {view.periods.length === 0 ? <p className="muted">Nessun periodo registrato per {companyName}.</p> : <div className="responsive-table company-payment-table"><table><thead><tr><th>Periodo di competenza</th><th>Dovuto</th><th>Incassato</th><th>Saldo</th><th>Scadenza pagamento</th><th>Stato</th><th><span className="visually-hidden">Azioni</span></th></tr></thead>
+        <tbody>{view.periods.map((period) => <tr key={period.entryId} className={period.annulled ? "annulled" : undefined}>
+          <td><strong>{periodLabel(period.values)}</strong>{period.values.notes ? <small className="muted">{period.values.notes}</small> : null}</td>
+          <td>{euro(period.dueCents)}</td><td>{euro(period.paidCents)}</td><td>{euro(period.balanceCents)}</td><td>{itDate(period.values.dueOn)}</td>
+          <td>{period.state ? <span className={`status-badge ${PERIOD_STATE_CLASS[period.state]}`}>{PERIOD_STATE_LABEL[period.state]}</span> : <span className="status-badge">Annullato</span>}{period.revision ? <small className="muted">rettificato {period.revision} {period.revision === 1 ? "volta" : "volte"}</small> : null}</td>
+          <td><div className="button-row">{period.annulled ? null : <button className="button secondary compact" type="button" onClick={() => open({ kind: "INCASSO", periodEntryId: period.entryId })}>Incasso</button>}<button className="button secondary compact" type="button" onClick={() => open({ kind: "RETTIFICA", target: { kind: "PERIODO", period } })}>Rettifica</button></div></td>
+        </tr>)}</tbody></table></div>}
+      <h5>Incassi registrati</h5>
+      {receipts.length === 0 ? <p className="muted">Nessun incasso registrato per {companyName}.</p> : <div className="responsive-table company-payment-table"><table><thead><tr><th>Data incasso</th><th>Periodo</th><th>Importo</th><th>Modalità e riferimento</th><th>Registrazione</th><th><span className="visually-hidden">Azioni</span></th></tr></thead>
+        <tbody>{receipts.map(({ receipt, period }) => <tr key={receipt.entryId} className={receipt.annulled ? "annulled" : undefined}>
+          <td>{itDate(receipt.values.paidOn)}</td><td>{periodLabel(period.values)}</td><td><strong>{euro(receipt.values.amountCents)}</strong></td>
+          <td>{PAYMENT_METHOD_LABEL[receipt.values.method]}{receipt.values.reference ? <small className="muted">{receipt.values.reference}</small> : null}{receipt.values.notes ? <small className="muted">{receipt.values.notes}</small> : null}</td>
+          <td><span className="status-badge">{MANUAL_BADGE}</span>{receipt.annulled ? <span className="status-badge negative">Annullato</span> : null}<small className="muted">{new Date(receipt.createdAt).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" })} · <code>{receipt.createdBy}</code>{receipt.revision ? ` · rettificato ${receipt.revision} ${receipt.revision === 1 ? "volta" : "volte"}` : ""}</small></td>
+          <td><button className="button secondary compact" type="button" onClick={() => open({ kind: "RETTIFICA", target: { kind: "INCASSO", receipt, period } })}>Rettifica</button></td>
+        </tr>)}</tbody></table></div>}
+      <div className="button-row"><button className="button secondary compact" type="button" aria-expanded={showLog} onClick={() => setShowLog(!showLog)}>{showLog ? "Nascondi registro" : "Registro delle operazioni"}</button></div>
+      {showLog ? <PaymentLog view={view} companyName={companyName} /> : null}
+    </>}
+  </section>;
+}
+
+function PaymentLog({ view, companyName }: { readonly view: PaymentLedgerView; readonly companyName: string }) {
+  const kindLabel = (entry: PaymentLedgerEntry) => entry.kind === "PERIODO" ? "Periodo registrato" : entry.kind === "INCASSO" ? "Incasso registrato a mano" : entry.action === "ANNULLA" ? `Annullamento (rettifica ${entry.revision})` : `Correzione (rettifica ${entry.revision})`;
+  const describe = (entry: PaymentLedgerEntry) => entry.kind === "PERIODO" ? `${periodLabel(entry.values)} · dovuto ${euro(entry.values.amountDueCents)}` : entry.kind === "INCASSO" ? `${euro(entry.values.amountCents)} del ${itDate(entry.values.paidOn)} · ${PAYMENT_METHOD_LABEL[entry.values.method]}` : `Motivo: ${entry.reason}`;
+  return <div className="company-history" aria-label={`Registro dei pagamenti di ${companyName}`}>
+    <p className={view.integrity.verified ? "inline-success" : "warning-text"} role="status">{view.integrity.verified ? `Registro dei pagamenti di ${companyName}: ${view.log.length} ${view.log.length === 1 ? "operazione" : "operazioni"}, sequenza completa e impronte coerenti. È un controllo di integrità: rivela modifiche e rimozioni, ma non le impedisce a chi può scrivere direttamente nel database.` : `Registro di ${companyName} NON verificabile (${view.integrity.problems.join(", ")}).`}</p>
+    {view.log.length === 0 ? <p className="muted">Nessuna operazione registrata.</p> : <ol className="company-history-list">{view.log.map((entry) => <li key={entry.entryId}>
+      <div className="company-history-head"><strong>{new Date(entry.createdAt).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" })}</strong><span>{kindLabel(entry)} · <code>{entry.createdBy}</code></span></div>
+      <p className="muted">{describe(entry)}</p>
+      {entry.kind === "RETTIFICA" ? <ul>{correctionChanges(entry.previous, entry.next).map(([label, before, after]) => <li key={label}><span>{label}</span><span className="company-history-change">{before} <span aria-hidden="true">→</span><span className="visually-hidden"> diventa </span> <strong>{after}</strong></span></li>)}</ul> : null}
+    </li>)}</ol>}
+  </div>;
+}
+
+/** What a correction changed, field by field, as the owner reads it. */
+function correctionChanges(previous: { readonly values: PeriodValues | ReceiptValues; readonly annulled: boolean }, next: { readonly values: PeriodValues | ReceiptValues; readonly annulled: boolean }): readonly (readonly [string, string, string])[] {
+  const shown = (key: string, value: unknown): string => value === null || value === undefined || value === "" ? NOT_AVAILABLE : key.endsWith("Cents") ? euro(value as number) : key.endsWith("On") || key.startsWith("period") ? itDate(value as string) : key === "method" ? PAYMENT_METHOD_LABEL[value as PaymentMethod] : String(value);
+  const labels: Readonly<Record<string, string>> = { amountDueCents: "Importo dovuto", dueOn: "Scadenza pagamento", notes: "Note", amountCents: "Importo incassato", paidOn: "Data incasso", method: "Modalità", reference: "Riferimento" };
+  const before = previous.values as unknown as Record<string, unknown>; const after = next.values as unknown as Record<string, unknown>;
+  const rows: (readonly [string, string, string])[] = Object.keys(labels).filter((key) => key in after && before[key] !== after[key]).map((key) => [labels[key], shown(key, before[key]), shown(key, after[key])] as const);
+  if (previous.annulled !== next.annulled) rows.push(["Stato", previous.annulled ? "Annullato" : "Valido", next.annulled ? "Annullato" : "Valido"]);
+  return rows;
+}
+
+function PeriodForm({ tenantId, companyName, contractId, contract, onDone, onCancel }: { readonly tenantId: string; readonly companyName: string; readonly contractId: string; readonly contract: PaymentLedgerView["contract"]; readonly onDone: (message: string) => void; readonly onCancel: () => void }) {
+  const [draft, setDraft] = useState({ periodFrom: "", periodTo: "", amount: "", dueOn: "", notes: "" }); const [pending, setPending] = useState(false); const [error, setError] = useState<string>();
+  const field = (key: keyof typeof draft) => (event: { readonly target: { readonly value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }));
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setPending(true); setError(undefined);
+    const body = { action: "PERIODO", tenantId, period: { periodFrom: draft.periodFrom, periodTo: draft.periodTo, amountDueCents: parseEuro(draft.amount), dueOn: iso(draft.dueOn), notes: optionalText(draft.notes) } };
+    try { await requestJson("/api/access/companies/payments", { method: "POST", body: JSON.stringify(body) }); onDone(`Periodo ${itDate(draft.periodFrom)} – ${itDate(draft.periodTo)} registrato per ${companyName}.`); }
+    catch (cause) { setError(errorText(cause)); } finally { setPending(false); }
+  }
+  const pid = `per-${tenantId}`;
+  return <form className="company-contract-form" onSubmit={(event) => void submit(event)} aria-label={`Nuovo periodo di ${companyName}`}>
+    <p className="company-target">Nuovo periodo dovuto per <strong>{companyName}</strong> · contratto <code>{contractId}</code></p>
+    <div className="form-grid">
+      <div className="form-field"><label className="form-label" htmlFor={`${pid}-from`}>Competenza dal</label><input id={`${pid}-from`} type="date" required value={draft.periodFrom} onChange={field("periodFrom")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${pid}-to`}>Competenza al</label><input id={`${pid}-to`} type="date" required value={draft.periodTo} onChange={field("periodTo")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${pid}-amount`}>Importo dovuto in euro</label><input id={`${pid}-amount`} inputMode="decimal" required value={draft.amount} onChange={field("amount")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${pid}-due`}>Scadenza del pagamento</label><input id={`${pid}-due`} type="date" value={draft.dueOn} onChange={field("dueOn")} /></div>
+    </div>
+    <div className="form-field"><label className="form-label" htmlFor={`${pid}-notes`}>Note</label><textarea id={`${pid}-notes`} rows={2} maxLength={1000} value={draft.notes} onChange={field("notes")} /></div>
+    <p className="muted">Canone del contratto: {contract?.feeCents === null || contract?.feeCents === undefined ? NOT_AVAILABLE : euro(contract.feeCents)}{contract?.billingPeriod ? ` · ${BILLING_PERIOD_LABEL[contract.billingPeriod as BillingPeriod].toLowerCase()}` : ""}. L&apos;importo dovuto va scritto a mano: il sistema non lo calcola. Senza scadenza il periodo non diventa mai «Scaduto».</p>
+    <div className="button-row"><button className="button primary compact" type="submit" disabled={pending}>{pending ? "Salvataggio" : `Registra periodo per ${companyName}`}</button><button className="button secondary compact" type="button" onClick={onCancel}>Annulla</button></div>
+    {error ? <ErrorState message={error} /> : null}
+  </form>;
+}
+
+function ReceiptForm({ tenantId, companyName, periods, periodEntryId, onDone, onCancel }: { readonly tenantId: string; readonly companyName: string; readonly periods: readonly PeriodView[]; readonly periodEntryId: string; readonly onDone: (message: string) => void; readonly onCancel: () => void }) {
+  // One identifier per opened form: sending it twice (double click, network retry) registers the payment once.
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [draft, setDraft] = useState({ periodEntryId, amount: "", paidOn: "", method: "", reference: "", notes: "" }); const [pending, setPending] = useState(false); const [error, setError] = useState<string>();
+  const [duplicate, setDuplicate] = useState(false); const [confirmDuplicate, setConfirmDuplicate] = useState(false);
+  const field = (key: keyof typeof draft) => (event: { readonly target: { readonly value: string } }) => { setDuplicate(false); setConfirmDuplicate(false); setDraft((current) => ({ ...current, [key]: event.target.value })); };
+  const period = periods.find((item) => item.entryId === draft.periodEntryId);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setPending(true); setError(undefined);
+    const body = { action: "INCASSO", tenantId, requestId, periodEntryId: draft.periodEntryId, confirmDuplicate, receipt: { amountCents: parseEuro(draft.amount), paidOn: draft.paidOn, method: draft.method, reference: optionalText(draft.reference), notes: optionalText(draft.notes) } };
+    try { await requestJson("/api/access/companies/payments", { method: "POST", body: JSON.stringify(body) }); onDone(`Incasso di ${euro(typeof body.receipt.amountCents === "number" ? body.receipt.amountCents : null)} registrato a mano per ${companyName}.`); }
+    catch (cause) { const failure = toUiError(cause); setDuplicate(failure.code === "ACCESS_PAYMENT_DUPLICATE"); setError(failure.message); } finally { setPending(false); }
+  }
+  const rid = `inc-${tenantId}`;
+  return <form className="company-contract-form" onSubmit={(event) => void submit(event)} aria-label={`Incasso di ${companyName}`}>
+    <p className="company-target">Incasso ricevuto da <strong>{companyName}</strong> <span className="status-badge">{MANUAL_BADGE}</span></p>
+    <div className="form-grid">
+      <div className="form-field"><label className="form-label" htmlFor={`${rid}-period`}>Periodo di competenza</label><select id={`${rid}-period`} required value={draft.periodEntryId} onChange={field("periodEntryId")}>{periods.map((item) => <option key={item.entryId} value={item.entryId}>{periodLabel(item.values)} · saldo {euro(item.balanceCents)}</option>)}</select></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${rid}-amount`}>Importo incassato in euro</label><input id={`${rid}-amount`} inputMode="decimal" required value={draft.amount} onChange={field("amount")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${rid}-date`}>Data dell&apos;incasso</label><input id={`${rid}-date`} type="date" required value={draft.paidOn} onChange={field("paidOn")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${rid}-method`}>Modalità</label><select id={`${rid}-method`} required value={draft.method} onChange={field("method")}><option value="">Scegli</option>{(Object.keys(PAYMENT_METHOD_LABEL) as PaymentMethod[]).map((item) => <option key={item} value={item}>{PAYMENT_METHOD_LABEL[item]}</option>)}</select></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${rid}-reference`}>Riferimento (CRO, numero, causale)</label><input id={`${rid}-reference`} maxLength={120} value={draft.reference} onChange={field("reference")} /></div>
+    </div>
+    <div className="form-field"><label className="form-label" htmlFor={`${rid}-notes`}>Note</label><textarea id={`${rid}-notes`} rows={2} maxLength={1000} value={draft.notes} onChange={field("notes")} /></div>
+    <p className="muted">{period ? `Dovuto ${euro(period.dueCents)}, già incassato ${euro(period.paidCents)}. ` : ""}La registrazione resta manuale: non verifica l&apos;accredito in banca e non cambia lo stato dell&apos;azienda.</p>
+    {duplicate ? <label className="check-field"><input type="checkbox" checked={confirmDuplicate} onChange={(event) => setConfirmDuplicate(event.target.checked)} /> Confermo che è un secondo pagamento distinto per {companyName}</label> : null}
+    <div className="button-row"><button className="button primary compact" type="submit" disabled={pending || (duplicate && !confirmDuplicate)}>{pending ? "Salvataggio" : `Registra incasso per ${companyName}`}</button><button className="button secondary compact" type="button" onClick={onCancel}>Annulla</button></div>
+    {error ? <ErrorState message={error} /> : null}
+  </form>;
+}
+
+function CorrectionForm({ tenantId, companyName, target, onDone, onCancel }: { readonly tenantId: string; readonly companyName: string; readonly target: PaymentTarget; readonly onDone: (message: string) => void; readonly onCancel: () => void }) {
+  const isPeriod = target.kind === "PERIODO";
+  const entry = isPeriod ? target.period : target.receipt;
+  const period = isPeriod ? target.period.values : null; const receipt = isPeriod ? null : target.receipt.values;
+  const [action, setAction] = useState<"CORREGGI" | "ANNULLA">("CORREGGI");
+  const [draft, setDraft] = useState({ amount: euroInput(period ? period.amountDueCents : receipt?.amountCents), date: (period ? period.dueOn : receipt?.paidOn) ?? "", method: receipt?.method ?? "", reference: receipt?.reference ?? "", notes: (period ? period.notes : receipt?.notes) ?? "", reason: "" });
+  const [pending, setPending] = useState(false); const [error, setError] = useState<string>();
+  const field = (key: keyof typeof draft) => (event: { readonly target: { readonly value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }));
+  const what = isPeriod ? `del periodo ${periodLabel(target.period.values)}` : `dell'incasso del ${itDate(target.receipt.values.paidOn)} (${euro(target.receipt.values.amountCents)})`;
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setPending(true); setError(undefined);
+    const values = action === "ANNULLA" ? undefined : isPeriod ? { amountDueCents: parseEuro(draft.amount), dueOn: iso(draft.date), notes: optionalText(draft.notes) } : { amountCents: parseEuro(draft.amount), paidOn: draft.date, method: draft.method, reference: optionalText(draft.reference), notes: optionalText(draft.notes) };
+    const body = { action: "RETTIFICA", correction: action, tenantId, targetEntryId: entry.entryId, expectedRevision: entry.revision, reason: draft.reason, values };
+    try { await requestJson("/api/access/companies/payments", { method: "POST", body: JSON.stringify(body) }); onDone(`${action === "ANNULLA" ? "Annullamento" : "Correzione"} ${what} registrata per ${companyName}.`); }
+    catch (cause) { setError(errorText(cause)); } finally { setPending(false); }
+  }
+  const cid = `ret-${tenantId}`;
+  return <form className="company-contract-form" onSubmit={(event) => void submit(event)} aria-label={`Rettifica per ${companyName}`}>
+    <p className="company-target">Rettifica {what} di <strong>{companyName}</strong>{entry.annulled ? " · oggi annullato" : ""}</p>
+    <div className="form-field"><span className="form-label">Operazione</span><div className="button-row" role="radiogroup" aria-label="Operazione">
+      <label className="check-field"><input type="radio" name={`${cid}-action`} checked={action === "CORREGGI"} onChange={() => setAction("CORREGGI")} /> {entry.annulled ? "Ripristina con questi valori" : "Correggi i valori"}</label>
+      {entry.annulled ? null : <label className="check-field"><input type="radio" name={`${cid}-action`} checked={action === "ANNULLA"} onChange={() => setAction("ANNULLA")} /> Annulla la registrazione</label>}
+    </div></div>
+    {action === "CORREGGI" ? <div className="form-grid">
+      <div className="form-field"><label className="form-label" htmlFor={`${cid}-amount`}>{isPeriod ? "Importo dovuto in euro" : "Importo incassato in euro"}</label><input id={`${cid}-amount`} inputMode="decimal" required value={draft.amount} onChange={field("amount")} /></div>
+      <div className="form-field"><label className="form-label" htmlFor={`${cid}-date`}>{isPeriod ? "Scadenza del pagamento" : "Data dell'incasso"}</label><input id={`${cid}-date`} type="date" required={!isPeriod} value={draft.date} onChange={field("date")} /></div>
+      {isPeriod ? null : <div className="form-field"><label className="form-label" htmlFor={`${cid}-method`}>Modalità</label><select id={`${cid}-method`} required value={draft.method} onChange={field("method")}><option value="">Scegli</option>{(Object.keys(PAYMENT_METHOD_LABEL) as PaymentMethod[]).map((item) => <option key={item} value={item}>{PAYMENT_METHOD_LABEL[item]}</option>)}</select></div>}
+      {isPeriod ? null : <div className="form-field"><label className="form-label" htmlFor={`${cid}-reference`}>Riferimento</label><input id={`${cid}-reference`} maxLength={120} value={draft.reference} onChange={field("reference")} /></div>}
+      <div className="form-field"><label className="form-label" htmlFor={`${cid}-notes`}>Note</label><input id={`${cid}-notes`} maxLength={1000} value={draft.notes} onChange={field("notes")} /></div>
+    </div> : <p className="muted">L&apos;annullamento non cancella nulla: la registrazione resta nel registro con il motivo e non conta più nei totali.{isPeriod ? " Un periodo con incassi validi non si annulla: annulla prima gli incassi." : ""}</p>}
+    {isPeriod && action === "CORREGGI" ? <p className="muted">Il periodo di competenza non si cambia: per un periodo sbagliato annullalo e registrane uno nuovo.</p> : null}
+    <div className="form-field"><label className="form-label" htmlFor={`${cid}-reason`}>Motivo della rettifica</label><textarea id={`${cid}-reason`} rows={2} required minLength={3} maxLength={500} value={draft.reason} onChange={field("reason")} /></div>
+    <div className="button-row"><button className="button primary compact" type="submit" disabled={pending}>{pending ? "Salvataggio" : `Registra rettifica per ${companyName}`}</button><button className="button secondary compact" type="button" onClick={onCancel}>Annulla</button></div>
+    {error ? <ErrorState message={error} /> : null}
+  </form>;
 }
 
 function Team({ selfUserId, authority }: { readonly selfUserId: string; readonly authority: Authority }) {

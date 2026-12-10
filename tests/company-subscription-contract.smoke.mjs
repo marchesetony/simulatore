@@ -41,7 +41,7 @@ function principal(userId, tenantId, role) { return { userId, tenantId, role, se
 const logins = memoryRepository();
 const stores = { companies: memoryRepository(), accounts: memoryRepository(), memberships: memoryRepository(), orgChain: memoryRepository(), directory: new LocalAccessDirectory(logins), subscriptions: memoryRepository(), subscriptionHistory: memoryRepository(), seatLedger: memoryRepository() };
 const owner = principal("user_tony", PLATFORM_TENANT_ID, "ADMIN");
-const empty = { status: null, startsOn: null, expiresOn: null, renewsOn: null, maxAgents: null, maxSubAgents: null, notes: null };
+const empty = { contractId: null, status: null, feeCents: null, billingPeriod: null, startsOn: null, expiresOn: null, renewsOn: null, maxAgents: null, maxSubAgents: null, notes: null };
 
 const created = await createCompany(stores, owner, { name: "Azienda Prova Contratti", admin: { displayName: "Anna Admin", email: "anna@prova.test", password: "Amministra2026" } }, at);
 const tenantId = created.company.tenantId;
@@ -108,6 +108,8 @@ const current = { version: contract.version, payload: contract.subscription };
 assert.match(verifySubscriptionHistory(entries.map((entry, index) => index === 1 ? { ...entry, next: { ...entry.next, maxAgents: 999 } } : entry), current).problems.join(), /HASH_MISMATCH:v2/);
 assert.match(verifySubscriptionHistory([entries[0], entries[2]], current).problems.join(), /VERSION_GAP:v2/);
 assert.match(verifySubscriptionHistory(entries, { version: 4, payload: { ...contract.subscription, maxAgents: 999 } }).problems.join(), /CURRENT_NOT_IN_HISTORY/);
+// Tony (10/12/2026, "INTEGRITÀ STORICO"): removing the LAST history entry is detected too (the contract is ahead of its history).
+assert.match(verifySubscriptionHistory(entries.slice(0, -1), current).problems.join(), /CURRENT_NOT_IN_HISTORY/);
 console.log("VERIFIABLE=PASS");
 
 // 6. Limits on the server: maxAgents 3 with 2 active → one more, then refused; nothing written for the refused one.
@@ -143,7 +145,7 @@ console.log("LIMIT_REACTIVATE_LEVEL=PASS");
 // 8. Concurrent creations (also through the API, one request each): only the free seats are taken.
 saved = await updateCompanySubscription(stores, owner, { tenantId, expectedVersion: 3, subscription: { ...contract.subscription, tenantId: undefined, updatedAt: undefined, updatedBy: undefined, maxSubAgents: 2 } }, later).catch(() => null);
 assert.equal(saved, null, "unknown fields (record metadata) are refused");
-const plain = Object.fromEntries(["status", "startsOn", "expiresOn", "renewsOn", "maxAgents", "maxSubAgents", "notes"].map((field) => [field, contract.subscription[field]]));
+const plain = Object.fromEntries(["contractId", "status", "feeCents", "billingPeriod", "startsOn", "expiresOn", "renewsOn", "maxAgents", "maxSubAgents", "notes"].map((field) => [field, contract.subscription[field]]));
 saved = await updateCompanySubscription(stores, owner, { tenantId, expectedVersion: 3, subscription: { ...plain, maxSubAgents: 2 } }, later);
 const burst = await Promise.allSettled([1, 2, 3, 4, 5, 6].map((n) => createAccount(stores, admin, { displayName: `Sub Corsa ${n}`, email: `corsa${n}@prova.test`, level: "SUB_AGENTE", parentUserId: a1.userId, password: `SubCorsa2026${n}` }, at)));
 const ok = burst.filter((item) => item.status === "fulfilled").length;
@@ -198,6 +200,29 @@ stores.seatLedger.rows.delete(`${tenantId}|seats`);
 await assert.rejects(() => reserveSeat(stores, tenantId, "AGENTE", "user_nuovo", at), /ACCESS_AGENT_LIMIT_REACHED/);
 assert.equal(await reserveSeat(stores, tenantId, "DIRETTORE", "user_nuovo", at), null, "levels outside the contract take no seat");
 console.log("REDUCED_LIMIT_MIXED_CONCURRENCY=PASS");
+
+// 10b. Tony (9/12/2026, "CONTRATTO E PAGAMENTI"): contract identifier, agreed fee (cents) and periodicity, all optional and
+// validated. A separate company, so the earlier steps are untouched.
+{
+  const other = (await createCompany(stores, owner, { name: "Azienda Campi Contratto", admin: { displayName: "Carla Admin", email: "carla@campi.test", password: "Amministra2026" } }, at)).company.tenantId;
+  const base = { status: "DA_VERIFICARE", startsOn: "2026-12-01", maxAgents: 3 };
+  const first = await updateCompanySubscription(stores, owner, { tenantId: other, expectedVersion: null, subscription: base }, at);
+  for (const [extra, error] of [[{ contractId: "x".repeat(61) }, /ACCESS_CONTRACT_ID_INVALID/], [{ contractId: "<script>" }, /ACCESS_CONTRACT_ID_INVALID/], [{ feeCents: -1 }, /ACCESS_CONTRACT_FEE_INVALID/], [{ feeCents: 12.5 }, /ACCESS_CONTRACT_FEE_INVALID/], [{ feeCents: "15000" }, /ACCESS_CONTRACT_FEE_INVALID/], [{ billingPeriod: "SETTIMANALE" }, /ACCESS_CONTRACT_PERIOD_INVALID/]]) {
+    await assert.rejects(() => updateCompanySubscription(stores, owner, { tenantId: other, expectedVersion: 1, subscription: { ...base, ...extra } }, later), error);
+  }
+  // A history entry written before 9/12 has no contractId/feeCents/billingPeriod: it must still verify as the same contract.
+  const old = await stores.subscriptionHistory.get(PLATFORM_TENANT_ID, `${other}.v000001`);
+  assert.ok(old, "history record id as expected");
+  const withFee = await updateCompanySubscription(stores, owner, { tenantId: other, expectedVersion: first.version, subscription: { ...base, contractId: "CTR-2026/001", feeCents: 15000, billingPeriod: "MENSILE" } }, later);
+  assert.equal(withFee.version, 2); assert.deepEqual(withFee.entry.changedFields, ["contractId", "feeCents", "billingPeriod"]);
+  assert.equal(withFee.entry.previous.contractId, null); assert.equal(withFee.subscription.feeCents, 15000);
+  assert.deepEqual((await companyContract(stores, owner, other)).verification, { verified: true, problems: [] });
+  const legacy = structuredClone(old.payload); for (const key of ["contractId", "feeCents", "billingPeriod"]) delete legacy.next[key];
+  const view = await companyContract(stores, owner, other);
+  const asStored = [...view.history].reverse().map((entry) => entry.subscriptionVersion === 1 ? legacy : entry);
+  assert.match(verifySubscriptionHistory(asStored, { version: view.version, payload: view.subscription }).problems.join(), /^HASH_MISMATCH:v1$/, "only the hash of the edited copy changes: missing fields are not read as a different contract");
+}
+console.log("CONTRACT_FIELDS=PASS");
 
 // 11. Static guarantees: owner-only route with GET/PUT only, no payment integration, no automatic suspension or renewal.
 const route = await readFile(new URL("../app/api/access/companies/subscription/route.ts", import.meta.url), "utf8");
