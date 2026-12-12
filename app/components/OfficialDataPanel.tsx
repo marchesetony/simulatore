@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ErrorState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
 import type { AcquiredValueView, GmeMonthView, OfficialDataOverview, PunField, ServiceError, SourceStatus } from "../lib/official-monitor/service-overview";
+import { OWNER_AREA_NAME } from "../lib/ui/product";
 
 /**
  * Control Room Produttore → Dati ufficiali (Tony 22/11/2026): GME, ARERA and Terna verified from the application, without Vercel
@@ -176,7 +177,7 @@ export default function OfficialDataPanel() {
 
   return <section id="dati-ufficiali" className="content-stack official-archives" aria-labelledby="official-data-title">
     <div className="ui-card">
-      <div className="card-heading"><div><p className="eyebrow">Control Room Produttore</p><h3 id="official-data-title">Dati ufficiali</h3><p>Stato degli aggiornamenti automatici GME, ARERA e Terna, valori acquisiti e valori usati dal Simulatore EE. I comandi «Aggiorna» avviano il servizio in modalità prova: scarica e verifica, non pubblica e non modifica gli archivi.</p></div>
+      <div className="card-heading"><div><p className="eyebrow">{OWNER_AREA_NAME}</p><h3 id="official-data-title">Dati ufficiali</h3><p>Stato degli aggiornamenti automatici GME, ARERA e Terna, valori acquisiti e valori usati dal Simulatore EE. I comandi «Aggiorna» avviano il servizio in modalità prova: scarica e verifica, non pubblica e non modifica gli archivi.</p></div>
         <button className="button secondary" type="button" disabled={loading} onClick={() => void load()}>{loading ? "Lettura…" : "Rileggi i rapporti"}</button></div>
       {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
       {!overview && !error ? <p className="muted">Lettura dei rapporti del servizio…</p> : null}

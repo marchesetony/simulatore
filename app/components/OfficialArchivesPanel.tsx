@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { ErrorState } from "./UiStates";
 import { requestForm, requestJson, toUiError } from "../lib/ui/client";
+import { OWNER_AREA_NAME } from "../lib/ui/product";
 
 /**
  * Control Room Produttore → Archivi ufficiali, flusso semplificato (Tony, 17/11/2026). In alto solo gli aggiornamenti da
@@ -204,7 +205,7 @@ export default function OfficialArchivesPanel() {
 
   return <section id="archivi-ufficiali" className="content-stack official-archives" aria-labelledby="official-archives-title">
     <div className="ui-card">
-      <div className="card-heading"><div><p className="eyebrow">Control Room Produttore</p><h3 id="official-archives-title">Archivi ufficiali</h3><p>Archivio centrale dei dati ufficiali: ogni aggiornamento pubblicato qui vale per tutte le aziende clienti. Visibile solo al produttore della piattaforma.</p></div></div>
+      <div className="card-heading"><div><p className="eyebrow">{OWNER_AREA_NAME}</p><h3 id="official-archives-title">Archivi ufficiali</h3><p>Archivio centrale dei dati ufficiali: ogni aggiornamento pubblicato qui vale per tutte le aziende clienti. Visibile solo al produttore della piattaforma.</p></div></div>
       {error ? <ErrorState message={error} /> : null}{notice ? <p className="inline-success" role="status">{notice}</p> : null}
       {!model && !error ? <p className="muted">Caricamento degli archivi…</p> : null}
       <h4 className="official-archives-subtitle">Aggiornamenti da completare</h4>

@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { PRODUCT_NAME } from "./lib/ui/product";
 
 export const metadata: Metadata = {
-  title: "Energia Operativa",
-  description: "Console operativa italiana per EE e GAS con dati autorizzati dal server.",
+  title: PRODUCT_NAME,
+  description: `${PRODUCT_NAME}: simulazione di bollette elettriche e gas con dati autorizzati dal server.`,
+  applicationName: PRODUCT_NAME,
 };
 
 export default function RootLayout({
