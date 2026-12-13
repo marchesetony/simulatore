@@ -22,6 +22,8 @@ import { recordRuntimeAudit } from "../persistence/audit";
 import { assertCommerciallyActive } from "../calculation/engine.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { assertProposalInScope } from "./scope.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { companyProfileForProposal, readProposalReconstruction, recordPresentationEvidence } from "./reconstruction.ts";
 
 export const PROPOSAL_CORRELATION_ID = "commercial-proposal-export-v1";
 
@@ -65,7 +67,11 @@ async function receiptPdf(proposal: Awaited<ReturnType<typeof canonicalProposal>
   const stored = await repositories.proposalPresentations.get(tenantId, proposal.proposalId).catch(() => null);
   if (presentation) await repositories.proposalPresentations.put({ tenantId, recordId: proposal.proposalId, payload: presentation, ...(stored ? { expectedVersion: stored.version } : {}) }).catch(() => undefined);
   else presentation = stored?.payload ?? fallbackPresentation(proposal);
-  const profile = (await repositories.companyProfiles.get(tenantId, COMPANY_PROFILE_RECORD_ID).catch(() => null))?.payload ?? null;
+  // Tony (13/12/2026, D5): what the customer is shown is kept beside the proposal's photograph (append-only, never
+  // overwritten), and the PDF prints the company data and logo photographed with the proposal, not today's.
+  const reconstruction = await readProposalReconstruction(repositories.proposalSnapshots, tenantId, proposal.proposalId);
+  if (reconstruction) await recordPresentationEvidence(repositories.proposalSnapshots, { tenantId, proposalId: proposal.proposalId, presentation, now: new Date().toISOString() });
+  const profile = companyProfileForProposal(reconstruction, (await repositories.companyProfiles.get(tenantId, COMPANY_PROFILE_RECORD_ID).catch(() => null))?.payload ?? null);
   // Tony (20/11/2026): a forced offer's PDF states the conditions applied, read from its trace (never from the request).
   const body = renderReceiptProposal(proposal, presentation, profile, await specialConditionCodesOf(repositories, tenantId, proposal.proposalId));
   assertProposalOutputSize(body);

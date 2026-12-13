@@ -9,6 +9,7 @@ import type { PaymentChainHead, PaymentLedgerEntry } from "../access/company-pay
 import type { CompanyProfile } from "../company/profile";
 import type { CommercialDiscountPolicy } from "../company/discount";
 import type { ProposalPresentation } from "../proposal/presentation";
+import type { ProposalSnapshotRecord } from "../proposal/reconstruction";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { SupabaseAccessDirectory } from "./supabase-directory.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -23,6 +24,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { ServerSessionAdapter } from "../auth/adapter.ts";
 import type { AuthenticatedPrincipal, AuthRole } from "../auth/types.ts";
 import type { ProductionStorageAdapter } from "../persistence/adapter.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { ARCHIVE_CLEANUP_COLLECTIONS, type ArchiveCleanupCollectionName } from "../archive-cleanup/collections.ts";
 import type { DeleteRecordInput, PutRecordInput, TenantRecord, TenantRecordRepository, UnscopedAppendRepository, UnscopedRecord } from "../persistence/types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { PERSISTENCE_SCHEMA_VERSION } from "../persistence/types.ts";
@@ -373,6 +376,8 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
   readonly companyProfiles: TenantRecordRepository<CompanyProfile>;
   readonly commercialDiscounts: TenantRecordRepository<CommercialDiscountPolicy>;
   readonly proposalPresentations: TenantRecordRepository<ProposalPresentation>;
+  readonly proposalSnapshots: TenantRecordRepository<ProposalSnapshotRecord>;
+  readonly archiveCollection: (name: ArchiveCleanupCollectionName) => DeletableTenantRecordRepository<unknown>;
   readonly accessAccounts: TenantRecordRepository<AccessAccount>;
   readonly companySubscriptions: TenantRecordRepository<CompanySubscriptionRecord>;
   readonly companySubscriptionHistory: TenantRecordRepository<SubscriptionHistoryEntry>;
@@ -438,6 +443,12 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
     this.companyProfiles = new SupabaseRecordRepository<CompanyProfile>(client, "company-profiles");
     this.commercialDiscounts = new SupabaseRecordRepository<CommercialDiscountPolicy>(client, "commercial-discounts");
     this.proposalPresentations = new SupabaseRecordRepository<ProposalPresentation>(client, "proposal-presentations");
+    this.proposalSnapshots = new SupabaseRecordRepository<ProposalSnapshotRecord>(client, "proposal-snapshots");
+    // Tony (13/12/2026, «Bonifica archivi»): only the whitelisted collections, checked again here.
+    this.archiveCollection = (name) => {
+      if (!(ARCHIVE_CLEANUP_COLLECTIONS as readonly string[]).includes(name)) fail("ARCHIVE_CLEANUP_COLLECTION_FORBIDDEN");
+      return new SupabaseRecordRepository<unknown>(client, name) as SupabaseRecordRepository<unknown> & DeletableTenantRecordRepository<unknown>;
+    };
     this.accessAccounts = new SupabaseRecordRepository<AccessAccount>(client, "access-accounts");
     // Tony (8/12/2026, "GESTIONE ABBONAMENTI"): new collections of the existing runtime_records table, unknown to main.
     this.companySubscriptions = new SupabaseRecordRepository<CompanySubscriptionRecord>(client, "company-subscriptions");

@@ -1,3 +1,4 @@
+import { ARCHIVE_CLEANUP_COLLECTIONS, type ArchiveCleanupCollectionName } from "../archive-cleanup/collections";
 import type { CteForcingRecord } from "../eligibility/forcing";
 import type { BillLinkRecord, CustomerRecord, SupplyRecord } from "../customers/model";
 import type { BillAnalysisRecord } from "../reading/bill-analysis";
@@ -9,6 +10,7 @@ import type { CompanyStatusHistoryEntry, CompanyStatusRecord } from "../access/c
 import type { CompanyProfile } from "../company/profile";
 import type { CommercialDiscountPolicy } from "../company/discount";
 import type { ProposalPresentation } from "../proposal/presentation";
+import type { ProposalSnapshotRecord } from "../proposal/reconstruction";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { LocalAccessDirectory } from "../access/local-directory.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -64,6 +66,8 @@ export interface ProductionStorageAdapter {
   readonly companyProfiles?: TenantRecordRepository<CompanyProfile>;
   readonly commercialDiscounts?: TenantRecordRepository<CommercialDiscountPolicy>;
   readonly proposalPresentations?: TenantRecordRepository<ProposalPresentation>;
+  /** Tony (13/12/2026, D5): the append-only photograph of each proposal and the presentations shown (proposal/reconstruction.ts). */
+  readonly proposalSnapshots?: TenantRecordRepository<ProposalSnapshotRecord>;
   readonly accessAccounts?: TenantRecordRepository<AccessAccount>;
   readonly accessDirectory?: AccessDirectory;
   /** Tony (8/12/2026, "GESTIONE ABBONAMENTI"): contract of each company, its append-only history and the seat reservations. */
@@ -94,7 +98,10 @@ export interface ProductionStorageAdapter {
   readonly customerBillLinks?: TenantRecordRepository<BillLinkRecord>;
   /** Tony (24/11/2026, "ANALISI BOLLETTE"): phase and stop request of each bill analysis. */
   readonly billAnalyses?: TenantRecordRepository<BillAnalysisRecord>;
+  /** Tony (13/12/2026, «Bonifica archivi»): raw access to one of the collections the archive cleanup reads or touches. */
+  readonly archiveCollection?: (name: ArchiveCleanupCollectionName) => DeletableTenantRecordRepository<unknown>;
 }
+
 
 export interface RuntimeRepositories {
   readonly cteArchiveRepository: DomainCteArchiveRepository;
@@ -129,6 +136,7 @@ export interface RuntimeRepositories {
   readonly companyProfiles: TenantRecordRepository<CompanyProfile>;
   readonly commercialDiscounts: TenantRecordRepository<CommercialDiscountPolicy>;
   readonly proposalPresentations: TenantRecordRepository<ProposalPresentation>;
+  readonly proposalSnapshots: TenantRecordRepository<ProposalSnapshotRecord>;
   readonly accessAccounts: TenantRecordRepository<AccessAccount>;
   readonly accessDirectory: AccessDirectory;
   readonly companySubscriptions: TenantRecordRepository<CompanySubscriptionRecord>;
@@ -149,6 +157,7 @@ export interface RuntimeRepositories {
   readonly customerSupplies: TenantRecordRepository<SupplyRecord>;
   readonly customerBillLinks: TenantRecordRepository<BillLinkRecord>;
   readonly billAnalyses: TenantRecordRepository<BillAnalysisRecord>;
+  readonly archiveCollection: (name: ArchiveCleanupCollectionName) => DeletableTenantRecordRepository<unknown>;
 }
 
 let productionStorageAdapter: ProductionStorageAdapter | null = null;
@@ -201,7 +210,7 @@ function storedRepositories(): RuntimeRepositories {
   const config = getRuntimeConfig();
   if (config.runtimeMode === "production") {
     if (!productionStorageAdapter) throw new Error("PERSISTENCE_ADAPTER_UNAVAILABLE");
-    return { ...productionStorageAdapter, eligibilityOverrides: productionStorageAdapter.eligibilityOverrides ?? productionStorageAdapter.cteArchives as EligibilityOverrideRepository, marketRefreshState: productionStorageAdapter.marketRefreshState ?? productionStorageAdapter.marketDataArchives, marketRefreshRuns: productionStorageAdapter.marketRefreshRuns ?? productionStorageAdapter.marketDataArchives, marketRefreshLocks: productionStorageAdapter.marketRefreshLocks ?? productionStorageAdapter.marketDataArchives, orgChain: productionStorageAdapter.orgChain ?? unavailableHierarchyStore() as OrgChainRepository, cteAssignments: productionStorageAdapter.cteAssignments ?? unavailableHierarchyStore() as CteAssignmentRepository, companies: productionStorageAdapter.companies ?? unavailableHierarchyStore(), companyProfiles: productionStorageAdapter.companyProfiles ?? unavailableHierarchyStore(), commercialDiscounts: productionStorageAdapter.commercialDiscounts ?? unavailableHierarchyStore(), proposalPresentations: productionStorageAdapter.proposalPresentations ?? unavailableHierarchyStore(), accessAccounts: productionStorageAdapter.accessAccounts ?? unavailableHierarchyStore(), accessDirectory: productionStorageAdapter.accessDirectory ?? unavailableAccessDirectory(), companySubscriptions: productionStorageAdapter.companySubscriptions ?? unavailableHierarchyStore(), companySubscriptionHistory: productionStorageAdapter.companySubscriptionHistory ?? unavailableHierarchyStore(), companySeatLedger: productionStorageAdapter.companySeatLedger ?? unavailableHierarchyStore(), companyPayments: productionStorageAdapter.companyPayments ?? unavailableHierarchyStore(), companyPaymentHeads: productionStorageAdapter.companyPaymentHeads ?? unavailableHierarchyStore(), companyStatuses: productionStorageAdapter.companyStatuses ?? unavailableHierarchyStore(), companyStatusHistory: productionStorageAdapter.companyStatusHistory ?? unavailableHierarchyStore(), officialAlerts: productionStorageAdapter.officialAlerts ?? unavailableHierarchyStore(), officialChecks: productionStorageAdapter.officialChecks ?? unavailableHierarchyStore(), officialDocuments: productionStorageAdapter.officialDocuments ?? unavailableHierarchyStore(), officialPublications: productionStorageAdapter.officialPublications ?? unavailableHierarchyStore(), officialServiceRuns: productionStorageAdapter.officialServiceRuns ?? unavailableHierarchyStore(), officialServiceLocks: productionStorageAdapter.officialServiceLocks ?? unavailableHierarchyStore(), cteForcingRecords: productionStorageAdapter.cteForcingRecords ?? unavailableHierarchyStore(), customers: productionStorageAdapter.customers ?? unavailableHierarchyStore(), customerSupplies: productionStorageAdapter.customerSupplies ?? unavailableHierarchyStore(), customerBillLinks: productionStorageAdapter.customerBillLinks ?? unavailableHierarchyStore(), billAnalyses: productionStorageAdapter.billAnalyses ?? unavailableHierarchyStore() };
+    return { ...productionStorageAdapter, eligibilityOverrides: productionStorageAdapter.eligibilityOverrides ?? productionStorageAdapter.cteArchives as EligibilityOverrideRepository, marketRefreshState: productionStorageAdapter.marketRefreshState ?? productionStorageAdapter.marketDataArchives, marketRefreshRuns: productionStorageAdapter.marketRefreshRuns ?? productionStorageAdapter.marketDataArchives, marketRefreshLocks: productionStorageAdapter.marketRefreshLocks ?? productionStorageAdapter.marketDataArchives, orgChain: productionStorageAdapter.orgChain ?? unavailableHierarchyStore() as OrgChainRepository, cteAssignments: productionStorageAdapter.cteAssignments ?? unavailableHierarchyStore() as CteAssignmentRepository, companies: productionStorageAdapter.companies ?? unavailableHierarchyStore(), companyProfiles: productionStorageAdapter.companyProfiles ?? unavailableHierarchyStore(), commercialDiscounts: productionStorageAdapter.commercialDiscounts ?? unavailableHierarchyStore(), proposalPresentations: productionStorageAdapter.proposalPresentations ?? unavailableHierarchyStore(), proposalSnapshots: productionStorageAdapter.proposalSnapshots ?? unavailableHierarchyStore(), accessAccounts: productionStorageAdapter.accessAccounts ?? unavailableHierarchyStore(), accessDirectory: productionStorageAdapter.accessDirectory ?? unavailableAccessDirectory(), companySubscriptions: productionStorageAdapter.companySubscriptions ?? unavailableHierarchyStore(), companySubscriptionHistory: productionStorageAdapter.companySubscriptionHistory ?? unavailableHierarchyStore(), companySeatLedger: productionStorageAdapter.companySeatLedger ?? unavailableHierarchyStore(), companyPayments: productionStorageAdapter.companyPayments ?? unavailableHierarchyStore(), companyPaymentHeads: productionStorageAdapter.companyPaymentHeads ?? unavailableHierarchyStore(), companyStatuses: productionStorageAdapter.companyStatuses ?? unavailableHierarchyStore(), companyStatusHistory: productionStorageAdapter.companyStatusHistory ?? unavailableHierarchyStore(), officialAlerts: productionStorageAdapter.officialAlerts ?? unavailableHierarchyStore(), officialChecks: productionStorageAdapter.officialChecks ?? unavailableHierarchyStore(), officialDocuments: productionStorageAdapter.officialDocuments ?? unavailableHierarchyStore(), officialPublications: productionStorageAdapter.officialPublications ?? unavailableHierarchyStore(), officialServiceRuns: productionStorageAdapter.officialServiceRuns ?? unavailableHierarchyStore(), officialServiceLocks: productionStorageAdapter.officialServiceLocks ?? unavailableHierarchyStore(), cteForcingRecords: productionStorageAdapter.cteForcingRecords ?? unavailableHierarchyStore(), customers: productionStorageAdapter.customers ?? unavailableHierarchyStore(), customerSupplies: productionStorageAdapter.customerSupplies ?? unavailableHierarchyStore(), customerBillLinks: productionStorageAdapter.customerBillLinks ?? unavailableHierarchyStore(), billAnalyses: productionStorageAdapter.billAnalyses ?? unavailableHierarchyStore(), archiveCollection: (name) => { if (!(ARCHIVE_CLEANUP_COLLECTIONS as readonly string[]).includes(name)) throw new Error("ARCHIVE_CLEANUP_COLLECTION_FORBIDDEN"); return productionStorageAdapter?.archiveCollection?.(name) ?? unavailableHierarchyStore(); } };
   }
   const local = new LocalFilesystemAdapter("var/phase6");
   return {
@@ -230,6 +239,7 @@ function storedRepositories(): RuntimeRepositories {
     companyProfiles: local.collection<CompanyProfile>("company-profiles"),
     commercialDiscounts: local.collection<CommercialDiscountPolicy>("commercial-discounts"),
     proposalPresentations: local.collection<ProposalPresentation>("proposal-presentations"),
+    proposalSnapshots: local.collection<ProposalSnapshotRecord>("proposal-snapshots"),
     accessAccounts: local.collection<AccessAccount>("access-accounts"),
     accessDirectory: new LocalAccessDirectory(local.collection("access-logins")),
     companySubscriptions: local.collection<CompanySubscriptionRecord>("company-subscriptions"),
@@ -257,5 +267,6 @@ function storedRepositories(): RuntimeRepositories {
     customerSupplies: local.collection<SupplyRecord>("customer-supplies"),
     customerBillLinks: local.collection<BillLinkRecord>("customer-bill-links"),
     billAnalyses: local.collection<BillAnalysisRecord>("bill-analyses"),
+    archiveCollection: (name) => { if (!(ARCHIVE_CLEANUP_COLLECTIONS as readonly string[]).includes(name)) throw new Error("ARCHIVE_CLEANUP_COLLECTION_FORBIDDEN"); return local.collection<unknown>(name); },
   };
 }

@@ -943,3 +943,17 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .login-brand > div { min-width:0; }
 .login-brand strong.login-product { font-size:16px; line-height:1.25; overflow-wrap:anywhere; }
 @media (max-width:420px) { .app-header h1.product-title { font-size:1.15rem; } }
+/* Tony (13/12/2026), Control Room «Bonifica archivi»: «Prova a vuoto» and «Bonifica effettiva» must never look alike. */
+.cleanup-mode { margin:14px 0; padding:12px 14px; border-radius:10px; border:1px solid var(--line); }
+.cleanup-mode h4 { margin:0 0 6px; }
+.cleanup-mode.dry { border-color:#9cc3e6; background:#f3f8fd; }
+.cleanup-mode.live { border:2px solid #c0392b; background:#fdf3f2; }
+.cleanup-mode.live.disabled { border-style:dashed; opacity:.85; }
+.cleanup-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; margin:10px 0; }
+.cleanup-fields label { display:grid; gap:4px; font-size:12px; }
+.cleanup-group { margin:12px 0; }
+.cleanup-group summary { cursor:pointer; padding:6px 0; }
+.cleanup-id { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10px; overflow-wrap:anywhere; }
+.cleanup-table td small,.cleanup-table th small { display:block; }
+.cleanup-mode.live .button.danger { background:#c0392b; border-color:#c0392b; color:#fff; }
+.cleanup-fields input { min-height:40px; padding:8px 10px; border:1px solid #c4d1df; border-radius:8px; background:#fff; font:inherit; }
