@@ -14,7 +14,7 @@ import BillArchivePanel from "./BillArchivePanel";
 import CustomerRegistryPanel from "./CustomerRegistryPanel";
 import OfficialArchivesPanel from "./OfficialArchivesPanel";
 import OfficialDataPanel from "./OfficialDataPanel";
-import { downloadExport, MAX_UPLOAD_BYTES, requestForm, requestJson, requestUpload, shareProposalPdf, toUiError } from "../lib/ui/client";
+import { downloadExport, MAX_UPLOAD_BYTES, requestForm, requestJson, requestJsonWithTimeout, requestUpload, shareProposalPdf, toUiError } from "../lib/ui/client";
 import { formatEuro, formatNumber, statusLabel } from "../lib/ui/format";
 import { OWNER_AREA_NAME, PRODUCT_MARK, PRODUCT_NAME } from "../lib/ui/product";
 import type { BillDocumentModel, CalculationModel, ComparisonModel, CteArchiveModel, MarketArchiveModel, ProposalModel, ReadinessModel, SimulationDraft, UiRole, UiVector, VerifiedContextModel } from "../lib/ui/models";
@@ -479,26 +479,47 @@ function CompanyProfilePanel({ readonly }: { readonly readonly: boolean }) {
   return <Card><form onSubmit={save}><div className="card-heading"><h3>Dati aziendali per le proposte</h3><button className="button primary" type="submit" disabled={readonly || busy}>{busy ? "Salvataggio" : "Salva dati aziendali"}</button></div><p className="section-detail">Logo e dati stampati in testa a ogni proposta PDF.</p><div className="form-grid">{COMPANY_FIELDS.map((field) => <FormField key={field.key} id={"company-" + field.key} label={field.label}><input id={"company-" + field.key} value={form[field.key]} disabled={readonly} onChange={(event) => { const value = event.target.value; setForm((current) => ({ ...current, [field.key]: value })); }} /></FormField>)}<FormField id="company-logo" label="Logo (PNG o JPG)"><input id="company-logo" type="file" accept="image/*" disabled={readonly} onChange={(event) => void pickLogo(event)} /></FormField></div>{form.logo ? <div className="button-row">{/* eslint-disable-next-line @next/next/no-img-element */}<img src={form.logo} alt="Logo aziendale" style={{ maxHeight: 56, maxWidth: 160, objectFit: "contain" }} /><button className="button compact" type="button" disabled={readonly} onClick={() => setForm((current) => ({ ...current, logo: null }))}>Rimuovi logo</button></div> : null}{message ? <p className="section-detail">{message}</p> : null}{error ? <ErrorState message={error} /> : null}</form></Card>;
 }
 
-type OfficialSourcesReport = { readonly checkedAt: string; readonly tariffs?: { readonly status: "OK" | "ERROR"; readonly values?: number; readonly byScope?: Readonly<Record<string, number>>; readonly errors?: readonly string[]; readonly error?: string }; readonly cdispd?: { readonly status: "OK" | "ERROR"; readonly url?: string; readonly months?: readonly { readonly month: string; readonly eurPerKwh: number }[]; readonly errors?: readonly string[]; readonly error?: string }; readonly terna: { readonly status: "OK" | "ERROR"; readonly quarter: string; readonly title?: string; readonly url?: string; readonly publicationDate?: string; readonly offPeakEurPerMwh?: number | null; readonly peakEurPerMwh?: number | null; readonly error?: string }; readonly psv: { readonly status: "OK" | "ERROR"; readonly url: string; readonly months?: readonly { readonly month: string; readonly eurPerSmc: number; readonly eurPerMwh: number }[]; readonly error?: string } };
+type SourceCheckStatus = "OK" | "ERROR" | "TIMEOUT";
+type OfficialSourcesReport = { readonly checkedAt: string; readonly outcome?: "COMPLETE" | "PARTIAL" | "FAILED"; readonly durationMs?: number; readonly limits?: { readonly overallMs: number; readonly perRequestMs: number; readonly concurrency: number }; readonly summary?: { readonly completed: readonly string[]; readonly withSourceErrors: readonly string[]; readonly errors: readonly string[]; readonly timedOut: readonly string[] }; readonly tariffs?: { readonly status: SourceCheckStatus; readonly values?: number; readonly byScope?: Readonly<Record<string, number>>; readonly errors?: readonly string[]; readonly error?: string }; readonly cdispd?: { readonly status: SourceCheckStatus; readonly url?: string; readonly months?: readonly { readonly month: string; readonly eurPerKwh: number }[]; readonly errors?: readonly string[]; readonly error?: string }; readonly terna: { readonly status: SourceCheckStatus; readonly quarter: string; readonly title?: string; readonly url?: string; readonly publicationDate?: string; readonly offPeakEurPerMwh?: number | null; readonly peakEurPerMwh?: number | null; readonly error?: string }; readonly psv: { readonly status: SourceCheckStatus; readonly url: string; readonly months?: readonly { readonly month: string; readonly eurPerSmc: number; readonly eurPerMwh: number }[]; readonly error?: string } };
+/** Browser-side limit for «Controlla fonti ufficiali»: the server stops itself at 75 s and the function at 90 s (Tony 13/12/2026). */
+const OFFICIAL_SOURCES_CLIENT_TIMEOUT_MS = 100_000;
+const SOURCE_CHECK_SECTIONS = 4;
+const SOURCE_CHECK_NAME: Readonly<Record<string, string>> = { terna: "Terna capacità", psv: "PSV ARERA", cdispd: "CDISPD domestici ARERA", tariffs: "Tariffe ARERA" };
+/** One read of the check: read, stopped by the time limit (not verified), or failed with the source's reason. */
+function sourceCheckValue(status: SourceCheckStatus, error: string | undefined, ok: string): string {
+  if (status === "OK") return ok;
+  if (status === "TIMEOUT") return error?.includes("SOURCE_REQUEST_TIMEOUT") ? "Tempo scaduto: un documento non ha risposto in tempo. Non verificato" : "Tempo scaduto: controllo interrotto al limite massimo. Non verificato";
+  return "Errore: " + String(error);
+}
+/** HTTP_5xx and network failures get a sentence of their own; everything else keeps the common message. */
+function sourceCheckError(cause: unknown): string {
+  const safe = toUiError(cause);
+  const http: Readonly<Record<string, string>> = { HTTP_502: "Il server non ha risposto correttamente (errore 502).", HTTP_503: "Servizio momentaneamente non disponibile (errore 503).", HTTP_504: "Il server ha superato il tempo massimo di risposta (errore 504)." };
+  return http[safe.code] ? `${http[safe.code]} Nessun dato è stato salvato: riprova più tardi.  codice ${safe.code}` : uiError(cause);
+}
 
 /** Lets an administrator see what the nightly refresh would read from Terna and ARERA right now. */
 function OfficialSourcesCheck() {
   const [report, setReport] = useState<OfficialSourcesReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  async function run() { if (busy) return; setBusy(true); setError(undefined); try { setReport(await requestJson<OfficialSourcesReport>("/api/system/official-sources-check", { method: "POST", body: "{}" })); } catch (cause) { setError(uiError(cause)); } finally { setBusy(false); } }
+  async function run() { if (busy) return; setBusy(true); setError(undefined); setReport(null); try { setReport(await requestJsonWithTimeout<OfficialSourcesReport>("/api/system/official-sources-check", { method: "POST", body: "{}" }, OFFICIAL_SOURCES_CLIENT_TIMEOUT_MS)); } catch (cause) { setError(sourceCheckError(cause)); } finally { setBusy(false); } }
+  const completed = report?.summary?.completed.length ?? 0;
+  const pending = report?.summary ? [...report.summary.timedOut, ...report.summary.errors].map((name) => SOURCE_CHECK_NAME[name] ?? name) : [];
+  const withErrors = report?.summary ? report.summary.withSourceErrors.map((name) => SOURCE_CHECK_NAME[name] ?? name) : [];
   const euro = (value: number | null | undefined, digits: number) => value === null || value === undefined ? "Non pubblicato" : value.toLocaleString("it-IT", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-  return <Card><div className="card-heading"><h3>Fonti ufficiali</h3><button className="button primary" type="button" disabled={busy} onClick={() => void run()}>{busy ? "Controllo in corso" : "Controlla fonti ufficiali"}</button></div><p className="muted">Legge adesso Terna e ARERA come fa l&apos;aggiornamento notturno. Non salva nulla.</p>{error ? <ErrorState message={error} /> : null}{report ? <div className="data-list">
-    <DataLine label={"Terna capacità " + report.terna.quarter} value={report.terna.status === "OK" ? "Letto" : "Errore: " + String(report.terna.error)} />
+  return <Card><div className="card-heading"><h3>Fonti ufficiali</h3><button className="button primary" type="button" disabled={busy} onClick={() => void run()}>{busy ? "Controllo in corso" : "Controlla fonti ufficiali"}</button></div><p className="muted">Legge adesso Terna e ARERA come fa l&apos;aggiornamento notturno. Non salva nulla. Il controllo si ferma da solo dopo al massimo 75 secondi.</p>{busy ? <p className="muted">Controllo in corso: tieni la pagina aperta fino alla risposta.</p> : null}{error ? <ErrorState message={error} /> : null}{report ? <div className="data-list">
+    {report.outcome === "COMPLETE" ? <p className="notice-card"><span>Verifica completa: tutti i {SOURCE_CHECK_SECTIONS} controlli sono stati letti{report.durationMs !== undefined ? ` in ${Math.round(report.durationMs / 1000)} s` : ""}.</span></p> : report.outcome ? <p className="quote-check open">{report.outcome === "FAILED" ? "Verifica non riuscita: nessun controllo è stato completato." : `Verifica parziale: ${completed} controlli su ${SOURCE_CHECK_SECTIONS} completati. Non è una verifica complessiva riuscita.`}{pending.length ? ` Non verificati: ${pending.join(", ")}.` : ""}{withErrors.length ? ` Letti con fonti non leggibili: ${withErrors.join(", ")}.` : ""} I risultati completati restano qui sotto.</p> : null}
+    <DataLine label={"Terna capacità " + report.terna.quarter} value={sourceCheckValue(report.terna.status, report.terna.error, "Letto")} />
     {report.terna.status === "OK" ? <><DataLine label="Documento" value={String(report.terna.title) + " (" + String(report.terna.publicationDate) + ")"} /><DataLine label="Ore diverse dal picco" value={euro(report.terna.offPeakEurPerMwh, 3) + " €/MWh"} /><DataLine label="Ore di picco" value={euro(report.terna.peakEurPerMwh, 3) + " €/MWh"} />{report.terna.url ? <p><a href={report.terna.url} target="_blank" rel="noreferrer">Apri il documento Terna</a></p> : null}</> : null}
-    <DataLine label="PSV ARERA (CMEM,m)" value={report.psv.status === "OK" ? "Letto" : "Errore: " + String(report.psv.error)} />
+    <DataLine label="PSV ARERA (CMEM,m)" value={sourceCheckValue(report.psv.status, report.psv.error, "Letto")} />
     {(report.psv.months ?? []).map((month) => <DataLine key={month.month} label={"PSV " + month.month} value={euro(month.eurPerSmc, 6) + " €/Smc"} />)}
     <p><a href={report.psv.url} target="_blank" rel="noreferrer">Apri la tabella ARERA</a></p>
-    {report.cdispd ? <><DataLine label="CDISPD domestici ARERA" value={report.cdispd.status === "OK" ? "Letto" : "Errore: " + String(report.cdispd.error)} />
+    {report.cdispd ? <><DataLine label="CDISPD domestici ARERA" value={sourceCheckValue(report.cdispd.status, report.cdispd.error, "Letto")} />
     {(report.cdispd.months ?? []).slice(0, 4).map((month) => <DataLine key={month.month} label={"CDISPD " + month.month} value={euro(month.eurPerKwh, 6) + " €/kWh"} />)}
     {report.cdispd.errors?.length ? <p className="quote-check open">Fogli non letti: {report.cdispd.errors.join("; ")}</p> : null}
     {report.cdispd.url ? <p><a href={report.cdispd.url} target="_blank" rel="noreferrer">Apri il file ARERA</a></p> : null}</> : null}
-    {report.tariffs ? <><DataLine label="Tariffe ARERA (trasporto, oneri, BTA6)" value={report.tariffs.status === "OK" ? `Letti ${report.tariffs.values} valori` + Object.entries(report.tariffs.byScope ?? {}).map(([scope, count]) => ` · ${ARCHIVE_SCOPE[scope] ?? scope} ${count}`).join("") : "Errore: " + String(report.tariffs.error)} />
+    {report.tariffs ? <><DataLine label="Tariffe ARERA (trasporto, oneri, BTA6)" value={sourceCheckValue(report.tariffs.status, report.tariffs.error, `Letti ${report.tariffs.values} valori` + Object.entries(report.tariffs.byScope ?? {}).map(([scope, count]) => ` · ${ARCHIVE_SCOPE[scope] ?? scope} ${count}`).join(""))} />
     {report.tariffs.errors?.length ? <p className="quote-check open" style={{ overflowWrap: "anywhere" }}>Fonti non lette: {report.tariffs.errors.join("; ")}</p> : null}</> : null}
   </div> : null}</Card>;
 }

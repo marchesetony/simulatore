@@ -220,6 +220,9 @@ const messages: Readonly<Record<string, string>> = {
   ACCESS_DIRECTORY_UNAVAILABLE: "Servizio accessi non disponibile. Riprova.",
   PERSISTENCE_VERSION_CONFLICT: "Qualcun altro ha modificato questo accesso. Ricarica la pagina.",
   UI_REQUEST_FAILED: "Operazione non disponibile. Codice UI_REQUEST_FAILED",
+  UI_REQUEST_TIMEOUT: "Il server non ha risposto entro il tempo massimo. Nessun dato è stato salvato: riprova più tardi.",
+  UI_NETWORK_ERROR: "Collegamento interrotto prima della risposta del server (rete assente, pagina sospesa o connessione chiusa). Nessun dato è stato salvato: tieni la pagina aperta e riprova.",
+  OFFICIAL_SOURCES_CHECK_FAILED: "Il controllo delle fonti ufficiali non è riuscito per un errore interno. Nessun dato è stato salvato: riprova.",
 };
 
 function safeCode(value: unknown, fallback: string): string {
@@ -259,6 +262,30 @@ export async function requestJson<T>(path: string, init: RequestInit = {}, signa
     throw errorFrom(errorBody, `HTTP_${response.status}`);
   }
   return body as T;
+}
+
+/**
+ * Tony (13/12/2026, «Controlla fonti ufficiali»): like requestJson, but with a time limit, and a request that gets no HTTP
+ * answer is told apart from a server error: UI_REQUEST_TIMEOUT when the limit is reached, UI_NETWORK_ERROR when the browser
+ * loses the connection. HTTP errors keep the server's code (or HTTP_<status>). A stop requested by the caller stays an AbortError.
+ */
+export async function requestJsonWithTimeout<T>(path: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  const stop = () => controller.abort();
+  if (signal?.aborted) controller.abort(); else signal?.addEventListener("abort", stop, { once: true });
+  try {
+    return await requestJson<T>(path, init, controller.signal);
+  } catch (error) {
+    if (error instanceof UiApiError) throw error;
+    if (timedOut) throw new UiApiError("UI_REQUEST_TIMEOUT", messageFor("UI_REQUEST_TIMEOUT"));
+    if (signal?.aborted) throw error;
+    throw new UiApiError("UI_NETWORK_ERROR", messageFor("UI_NETWORK_ERROR"));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 export async function requestForm<T>(path: string, form: FormData, signal?: AbortSignal, headers: HeadersInit = {}): Promise<T> {
