@@ -128,7 +128,11 @@ function box(sheet: Sheet, x: number, top: number, width: number, title: string,
   return height;
 }
 
-export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, presentation: ProposalPresentation, profile: CompanyProfile | null, specialConditionCodes: readonly string[] = []): Uint8Array {
+/**
+ * options.testAreaNotice (Tony 14/12/2026, «AREA DI PROVA»): text printed in red on every page of the PDFs generated in the
+ * Area di Prova; without it (every commercial PDF) the document is exactly as before.
+ */
+export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, presentation: ProposalPresentation, profile: CompanyProfile | null, specialConditionCodes: readonly string[] = [], options: { readonly testAreaNotice?: string } = {}): Uint8Array {
   const images: PdfImage[] = [];
   const logoBytes = profile?.logo ? new Uint8Array(Buffer.from(profile.logo.slice(profile.logo.indexOf(",") + 1), "base64")) : null;
   const logoSize = logoBytes ? jpegSize(logoBytes) : null;
@@ -349,6 +353,10 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     page.commands.push(`BT /F1 7 Tf ${MUTED} rg 1 0 0 1 ${L} 28 Tm (${pdfText([companyName, "Proposta commerciale", issued].filter(Boolean).join(" · "))}) Tj ET`);
     const label = `Pagina ${index + 1} di ${sheet.pages.length}`;
     page.commands.push(`BT /F1 7 Tf ${MUTED} rg 1 0 0 1 ${(R - textWidth(label, 7)).toFixed(2)} 28 Tm (${pdfText(label)}) Tj ET`);
+    if (options.testAreaNotice) {
+      page.commands.push(`BT /F2 9 Tf ${RED} rg 1 0 0 1 ${L} 14 Tm (${pdfText(options.testAreaNotice)}) Tj ET`);
+      page.commands.push(`BT /F2 10 Tf ${RED} rg 1 0 0 1 ${(R - textWidth("AREA DI PROVA", 10, true)).toFixed(2)} ${H - 19} Tm (${pdfText("AREA DI PROVA")}) Tj ET`);
+    }
   });
   return pdfBytes(sheet.pages, images);
 }

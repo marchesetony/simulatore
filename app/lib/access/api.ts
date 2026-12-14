@@ -2,7 +2,7 @@ import type { AuthenticatedPrincipal } from "../auth/types";
 import { AuthenticationError } from "../auth/errors";
 import { recordMutationAudit } from "../auth/mutation-audit";
 import { runtimeRepositories } from "../persistence/adapter";
-import { changeAccountLevel, changeOwnPassword, createAccount, createCompany, isPlatformOwner, listCompanies, listTeam, setAccountStatus, teamAuthority } from "./service";
+import { changeAccountLevel, changeOwnPassword, createAccount, createCompany, ensureTestArea, isPlatformOwner, listCompanies, listTeam, setAccountStatus, teamAuthority, testAreaState } from "./service";
 import type { AccessStores } from "./types";
 import { companyManagementSummary } from "./company-subscription";
 import { companyContract, readSubscription, updateCompanySubscription } from "./company-contract";
@@ -108,13 +108,27 @@ export async function changePasswordResponse(principal: AuthenticatedPrincipal, 
   return Response.json({ changed: true }, { headers: HEADERS });
 }
 
+/** Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): state of the Area di Prova, platform owner only (read only). */
+export async function testAreaResponse(principal: AuthenticatedPrincipal): Promise<Response> {
+  return Response.json({ testArea: await testAreaState(stores(), principal) }, { headers: HEADERS });
+}
+
+/** Creates or completes the Area di Prova (writes to the shared database: only with Tony's authorization). */
+export async function ensureTestAreaResponse(principal: AuthenticatedPrincipal): Promise<Response> {
+  if (!isPlatformOwner(principal)) throw new Error("ACCESS_DENIED");
+  await recordMutationAudit({ principal, action: "TEST_AREA_PROVISIONING", resourceType: "COMPANY", resourceId: "tenant_area-prova", metadata: {} });
+  const result = await ensureTestArea({ ...stores(), companyProfiles: runtimeRepositories().companyProfiles }, principal);
+  return Response.json({ testArea: await testAreaState(stores(), principal), created: result.created }, { headers: HEADERS });
+}
+
 export function accessError(error: unknown): Response {
   const code = error instanceof AuthenticationError ? error.code : error instanceof Error && /^[A-Z0-9_:-]+$/.test(error.message) ? error.message : "ACCESS_REQUEST_INVALID";
   const status = error instanceof AuthenticationError
     ? code === "AUTHORIZATION_DENIED" || code === "TENANT_MISMATCH" ? 403 : code.startsWith("AUTH_") ? 503 : 401
     : code === "ACCESS_DENIED" || code === "ACCESS_SELF_EDIT_DENIED" || code === "ACCESS_LEVEL_CHANGE_ADMIN" || code === "ACCESS_SCOPE_DENIED" || code === "ACCESS_LEVEL_NOT_ALLOWED" ? 403
-    : code.endsWith("_NOT_FOUND") ? 404
-    : code === "ACCESS_EMAIL_TAKEN" || code === "ACCESS_COMPANY_EXISTS" || code === "PERSISTENCE_VERSION_CONFLICT" || code === "ACCESS_AGENT_LIMIT_REACHED" || code === "ACCESS_SUB_AGENT_LIMIT_REACHED" || code === "ACCESS_SEAT_BUSY" || code === "ACCESS_PAYMENT_BUSY" || code === "ACCESS_PAYMENT_PERIOD_EXISTS" || code === "ACCESS_PAYMENT_DUPLICATE" || code === "ACCESS_PAYMENT_REQUEST_REUSED" || code === "ACCESS_PAYMENT_PERIOD_HAS_RECEIPTS" || code === "ACCESS_PAYMENT_ALREADY_ANNULLED" ? 409
+    : code === "CONTEXT_SWITCH_DENIED" ? 403
+    : code.endsWith("_NOT_FOUND") || code === "TEST_AREA_NOT_READY" ? 404
+    : code === "ACCESS_EMAIL_TAKEN" || code === "ACCESS_COMPANY_EXISTS" || code === "PERSISTENCE_VERSION_CONFLICT" || code === "ACCESS_AGENT_LIMIT_REACHED" || code === "ACCESS_SUB_AGENT_LIMIT_REACHED" || code === "ACCESS_SEAT_BUSY" || code === "ACCESS_PAYMENT_BUSY" || code === "ACCESS_PAYMENT_PERIOD_EXISTS" || code === "ACCESS_PAYMENT_DUPLICATE" || code === "ACCESS_PAYMENT_REQUEST_REUSED" || code === "ACCESS_PAYMENT_PERIOD_HAS_RECEIPTS" || code === "ACCESS_PAYMENT_ALREADY_ANNULLED" || code === "TEST_AREA_TENANT_CONFLICT" || code === "CONTEXT_SWITCH_LOCAL_UNAVAILABLE" ? 409
     : code === "ACCESS_DIRECTORY_UNAVAILABLE" || code === "HIERARCHY_STORAGE_UNAVAILABLE" || code === "ACCESS_CONTRACT_STORAGE_UNAVAILABLE" ? 503 : 422;
   return Response.json({ error: { code, message: "Access request denied" } }, { status, headers: HEADERS });
 }

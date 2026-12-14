@@ -1,6 +1,8 @@
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { assertInputSize, proposalFail } from "./integrity.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { TEST_AREA_PDF_NOTICE, isTestAreaTenant } from "../access/test-area.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { assertProposalSnapshot } from "./service.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { exportCsv, exportHtml, exportJson } from "../export/serialization.ts";
@@ -73,7 +75,8 @@ async function receiptPdf(proposal: Awaited<ReturnType<typeof canonicalProposal>
   if (reconstruction) await recordPresentationEvidence(repositories.proposalSnapshots, { tenantId, proposalId: proposal.proposalId, presentation, now: new Date().toISOString() });
   const profile = companyProfileForProposal(reconstruction, (await repositories.companyProfiles.get(tenantId, COMPANY_PROFILE_RECORD_ID).catch(() => null))?.payload ?? null);
   // Tony (20/11/2026): a forced offer's PDF states the conditions applied, read from its trace (never from the request).
-  const body = renderReceiptProposal(proposal, presentation, profile, await specialConditionCodesOf(repositories, tenantId, proposal.proposalId));
+  // Tony (14/12/2026, «AREA DI PROVA»): PDFs generated in the Area di Prova say so on every page; commercial PDFs are unchanged.
+  const body = renderReceiptProposal(proposal, presentation, profile, await specialConditionCodesOf(repositories, tenantId, proposal.proposalId), isTestAreaTenant(tenantId) ? { testAreaNotice: TEST_AREA_PDF_NOTICE } : {});
   assertProposalOutputSize(body);
   return { format: "PDF", contentType: "application/pdf", filename: safeProposalFilename(proposal, "PDF"), body };
 }

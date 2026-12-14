@@ -3,6 +3,8 @@ import type { AuthenticatedPrincipal } from "../auth/types";
 import type { TenantRecord, TenantRecordRepository } from "../persistence/types";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { PLATFORM_TENANT_ID } from "./types.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { TEST_AREA_TENANT_ID } from "./test-area.ts";
 import type { Company } from "./types";
 
 /**
@@ -78,7 +80,8 @@ const REASON_MAX = 500;
 function fail(code: string): never { throw new Error(code); }
 function ownerOnly(principal: Principal): void { if (!(principal.tenantId === PLATFORM_TENANT_ID && principal.role === "ADMIN")) fail("ACCESS_DENIED"); }
 function companyId(value: unknown): string {
-  if (typeof value !== "string" || !TENANT_PATTERN.test(value) || value === PLATFORM_TENANT_ID) fail("ACCESS_COMPANY_REQUIRED");
+  // The Area di Prova (reserved tenant, Tony 14/12) is not a client company and is never suspended.
+  if (typeof value !== "string" || !TENANT_PATTERN.test(value) || value === PLATFORM_TENANT_ID || value === TEST_AREA_TENANT_ID) fail("ACCESS_COMPANY_REQUIRED");
   return value;
 }
 function clean(value: unknown): string { return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() : ""; }

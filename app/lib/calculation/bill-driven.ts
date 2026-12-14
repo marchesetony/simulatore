@@ -1,4 +1,6 @@
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { isTestAreaTenant } from "../access/test-area.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { completeSupplyProfile } from "../ingestion/supply-profile-completion.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { bta6PowerBasis, billedMonths, singlePowerKw } from "../ingestion/bta6-power-basis.ts";
@@ -536,6 +538,9 @@ async function evaluateCte(repository: BillDrivenRepositories["marketArchiveRepo
  * When a bill month is not in the archive yet, it is fetched and approved now instead of waiting for the nightly refresh.
  */
 async function ensureOfficialIndexes(repositories: BillDrivenRepositories, context: BillDrivenSimulationContext): Promise<void> {
+  // Tony (14/12/2026, «AREA DI PROVA»): tests never start an acquisition or synchronisation of official data; the Area di
+  // Prova reads only what the normal official-data procedures already stored for it (a missing month stays missing).
+  if (isTestAreaTenant(context.tenantId)) return;
   const months = monthsInSimulationPeriod(simulationPeriodOf(context.billingPeriod));
   const index = context.vector === "EE" ? "PUN" : "PSV";
   const stored = await repositories.marketArchiveRepository.list(context.tenantId);

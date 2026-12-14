@@ -12,6 +12,8 @@ export type AccountStatus = "ACTIVE" | "SUSPENDED";
 export interface Company {
   readonly tenantId: string;
   readonly name: string;
+  /** Tony (14/12/2026): PROVA only for the Area di Prova (reserved tenant); missing = COMMERCIALE. */
+  readonly kind?: "COMMERCIALE" | "PROVA";
   readonly createdBy: string;
   readonly createdAt: string;
 }

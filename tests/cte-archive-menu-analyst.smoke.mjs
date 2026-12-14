@@ -29,7 +29,10 @@ assert.deepEqual(menu("ADMIN"), ["quote", "customers", "archive", "proposals", "
 assert.deepEqual(menu("ANALYST"), ["quote", "customers", "archive", "proposals", "cte"], "Direttore/Area Manager: Archivio CTE e Archivio bollette");
 assert.deepEqual(menu("VIEWER"), ["quote", "customers", "archive", "proposals"], "Agente: Archivio bollette (solo le sue)");
 // Tony (14/12/2026, «Control Room semplificata»): Riepilogo, Aziende, Dati ufficiali, Manutenzione (declared change of the expected menu).
-assert.deepEqual(menu("ADMIN", "tenant_piattaforma"), ["dashboard", "access", "official", "system"], "Piattaforma: Control Room in quattro sezioni");
+// Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): fifth entry «Area di Prova»; inside the Area di Prova the owner has the
+// same menu as a company administrator (declared change of the expected menu).
+assert.deepEqual(menu("ADMIN", "tenant_piattaforma"), ["dashboard", "access", "official", "testarea", "system"], "Piattaforma: Control Room in cinque sezioni");
+assert.deepEqual(menu("ADMIN", "tenant_area-prova"), menu("ADMIN"), "Area di Prova: stesso menu dell'amministratore aziendale");
 for (const role of ["ADMIN", "ANALYST", "VIEWER"]) for (const id of ["quote", "proposals"]) assert.ok(menu(role).includes(id), `${role} conserva ${id}`);
 for (const id of ["market", "chain", "access"]) assert.ok(!menu("ANALYST").includes(id), `ANALYST non vede ${id}`);
 

@@ -9,6 +9,10 @@ import { PLATFORM_TENANT_ID } from "./types.ts";
 import { buildOrgChainIndex, childUserIds, ORG_LEVELS, orgNodeRecordId, saveOrgNode, subtreeUserIds } from "../hierarchy/service.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { withSeat } from "./company-contract.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { TEST_AREA_COMPANY_NAME, TEST_AREA_PROFILE_NAME, TEST_AREA_TENANT_ID, isTestAreaTenant } from "./test-area.ts";
+import type { CompanyProfile } from "../company/profile";
+import type { TenantRecordRepository } from "../persistence/types";
 import type { HierarchyActor } from "../hierarchy/service";
 import type { OrgLevel } from "../hierarchy/types";
 import type { AccessAccount, AccessStores, AccountLevel, AccountStatus, Company } from "./types";
@@ -119,6 +123,8 @@ function level(value: unknown): AccountLevel {
 export function companyTenantId(name: string): string {
   const slug = name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
   if (!slug || slug === "piattaforma") fail("ACCESS_COMPANY_NAME_INVALID");
+  // Tony (14/12/2026): the Area di Prova's tenant is reserved; no commercial company can take it.
+  if (`tenant_${slug}` === TEST_AREA_TENANT_ID) fail("ACCESS_COMPANY_NAME_INVALID");
   return `tenant_${slug}`;
 }
 
@@ -189,7 +195,8 @@ export async function createCompany(stores: AccessStores, principal: Authenticat
 
 export async function listCompanies(stores: AccessStores, principal: AuthenticatedPrincipal): Promise<readonly (Company & { readonly accounts: readonly AccessAccount[] })[]> {
   if (!isPlatformOwner(principal)) fail("ACCESS_DENIED");
-  const companies = await stores.companies.list(PLATFORM_TENANT_ID);
+  // Tony (14/12/2026): the Area di Prova is not a client company: it has its own entry in the Control Room.
+  const companies = (await stores.companies.list(PLATFORM_TENANT_ID)).filter((record) => !isTestAreaTenant(record.payload.tenantId));
   return Promise.all(companies.map(async (record) => ({ ...record.payload, accounts: (await stores.accounts.list(record.payload.tenantId)).map((item) => item.payload).sort(byName) })))
     .then((items) => items.sort((left, right) => left.name.localeCompare(right.name)));
 }
@@ -319,4 +326,49 @@ export async function changeOwnPassword(stores: Pick<AccessStores, "directory">,
   const verified = await stores.directory.verifyPassword(login.email, body.currentPassword);
   if (verified !== login.authUserId) fail("ACCESS_PASSWORD_INCORRECT");
   await stores.directory.setPassword(login.authUserId, next);
+}
+
+/**
+ * Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): state of the Area di Prova for the platform owner. «ready» only when the
+ * company of kind PROVA, the owner's account and membership in it and the company root are all there.
+ */
+export async function testAreaState(stores: Pick<AccessStores, "companies" | "accounts" | "memberships" | "orgChain">, principal: AuthenticatedPrincipal): Promise<{ readonly tenantId: string; readonly name: string; readonly ready: boolean; readonly missing: readonly string[] }> {
+  if (!isPlatformOwner(principal)) fail("ACCESS_DENIED");
+  const [company, account, membership, nodes] = await Promise.all([stores.companies.get(PLATFORM_TENANT_ID, TEST_AREA_TENANT_ID), stores.accounts.get(TEST_AREA_TENANT_ID, principal.userId), stores.memberships.get(TEST_AREA_TENANT_ID, membershipId(principal.userId)), stores.orgChain.list(TEST_AREA_TENANT_ID)]);
+  const missing: string[] = [];
+  if (!company) missing.push("COMPANY"); else if (company.payload.kind !== "PROVA") missing.push("COMPANY_KIND");
+  if (!account || account.payload.status !== "ACTIVE" || account.payload.level !== "AMMINISTRATORE") missing.push("ACCOUNT");
+  if (!membership || membership.payload.status !== "ACTIVE") missing.push("MEMBERSHIP");
+  if (![...buildOrgChainIndex(nodes).nodes.values()].some((record) => record.payload.level === "AZIENDA")) missing.push("CHAIN_ROOT");
+  return { tenantId: TEST_AREA_TENANT_ID, name: company?.payload.name ?? TEST_AREA_COMPANY_NAME, ready: missing.length === 0, missing };
+}
+
+/**
+ * Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): creates (or completes) the Area di Prova for the platform owner's own user,
+ * without a new login or password: company of kind PROVA under the reserved tenant, ADMIN membership of the same user, account
+ * as Amministratore, company root of the chain and a profile named «AREA DI PROVA». Idempotent; never touches another company.
+ * Writes to the shared database: run only when Tony authorizes it.
+ */
+export async function ensureTestArea(stores: AccessStores & { readonly companyProfiles: TenantRecordRepository<CompanyProfile> }, principal: AuthenticatedPrincipal, now = new Date().toISOString()): Promise<{ readonly tenantId: string; readonly created: readonly string[] }> {
+  if (!isPlatformOwner(principal)) fail("ACCESS_DENIED");
+  const tenantId = TEST_AREA_TENANT_ID;
+  const created: string[] = [];
+  const existing = await stores.companies.get(PLATFORM_TENANT_ID, tenantId);
+  if (existing && existing.payload.kind !== "PROVA") fail("TEST_AREA_TENANT_CONFLICT");
+  const login = await stores.directory.loginFor(principal.userId);
+  if (!login) fail("ACCESS_LOGIN_NOT_FOUND");
+  const displayName = "Proprietario della piattaforma";
+  if (!existing) { await stores.companies.put({ tenantId: PLATFORM_TENANT_ID, recordId: tenantId, payload: { tenantId, name: TEST_AREA_COMPANY_NAME, kind: "PROVA", createdBy: principal.userId, createdAt: now }, now }); created.push("COMPANY"); }
+  const roles = LEVEL_ROLES.AMMINISTRATORE;
+  await stores.directory.setMembership({ userId: principal.userId, tenantId, role: roles.runtime, status: "ACTIVE" });
+  const membership = await stores.memberships.get(tenantId, membershipId(principal.userId));
+  if (!membership) { await stores.memberships.put({ tenantId, recordId: membershipId(principal.userId), payload: { id: membershipId(principal.userId), userId: principal.userId, tenantId, role: roles.foundation, status: "ACTIVE", permissions: [...permissionsForMembershipRole(roles.foundation)], createdAt: now, updatedAt: now }, now }); created.push("MEMBERSHIP"); }
+  const account = await stores.accounts.get(tenantId, principal.userId);
+  if (!account) { await stores.accounts.put({ tenantId, recordId: principal.userId, payload: { userId: principal.userId, tenantId, email: login.email, displayName, level: "AMMINISTRATORE", status: "ACTIVE", createdBy: principal.userId, createdAt: now }, now }); created.push("ACCOUNT"); }
+  if (![...buildOrgChainIndex(await stores.orgChain.list(tenantId)).nodes.values()].some((record) => record.payload.level === "AZIENDA")) {
+    await placeInChain(stores, principal, tenantId, { userId: principal.userId, level: "AZIENDA", parentUserId: null, displayName: TEST_AREA_COMPANY_NAME }, now);
+    created.push("CHAIN_ROOT");
+  }
+  if (!(await stores.companyProfiles.get(tenantId, "profile"))) { await stores.companyProfiles.put({ tenantId, recordId: "profile", payload: { name: TEST_AREA_PROFILE_NAME, address: "", vatNumber: "", phone: "", email: "", website: "", logo: null, updatedAt: now }, now }); created.push("PROFILE"); }
+  return { tenantId, created };
 }

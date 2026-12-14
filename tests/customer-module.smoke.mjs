@@ -65,7 +65,8 @@ console.log("READ_DATA_BOX=PASS");
 const shell = await readFile("app/components/OperationalShell.tsx", "utf8");
 for (const list of ["SALES_SECTIONS", "COMPANY_ADMIN_SECTIONS", "COMPANY_MANAGER_SECTIONS"]) assert.match(shell, new RegExp(`const ${list}: readonly string\\[\\] = \\["quote", "customers",`));
 // Tony (14/12/2026, «Control Room semplificata»): Riepilogo, Aziende, Dati ufficiali, Manutenzione; still no «Clienti».
-assert.match(shell, /const PLATFORM_SECTIONS: readonly string\[\] = \["dashboard", "access", "official", "system"\];/);
+// Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): plus «Area di Prova» (declared change of the expected menu).
+assert.match(shell, /const PLATFORM_SECTIONS: readonly string\[\] = \["dashboard", "access", "official", "testarea", "system"\];/);
 assert.match(shell, /\{ id: "customers", label: "Clienti", short: "K" \}/);
 assert.match(shell, /<CustomerRegistryPanel readonly=\{operateReadonly\} onOpenBill=\{\(billId\) => \{ setBillToOpen\(\{ billId, at: Date\.now\(\) \}\); setSection\("quote"\); \}\} \/>/);
 const panel = await readFile("app/components/CustomerRegistryPanel.tsx", "utf8");
