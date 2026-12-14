@@ -16,6 +16,8 @@ type Capabilities = { readonly userId: string; readonly platformOwner: boolean; 
 /** What the form may offer: the levels the server lets this person assign, and who is "directly under" by default. */
 type Authority = { readonly scope: Scope; readonly levels: readonly Level[]; readonly selfUserId?: string };
 const COMPANY_AUTHORITY: Authority = { scope: "COMPANY", levels: ["AMMINISTRATORE", "DIRETTORE", "AREA_MANAGER", "AGENTE", "SUB_AGENTE"] };
+/** Tony (4/12/2026): «Area Manager» stays in the code for compatibility but is not offered in the Control Room (14/12/2026). */
+const OWNER_AUTHORITY: Authority = { scope: "COMPANY", levels: ["AMMINISTRATORE", "DIRETTORE", "AGENTE", "SUB_AGENTE"] };
 function directLabel(authority: Authority): string { return authority.scope === "BRANCH" ? "Direttamente sotto di te" : "Direttamente sotto l'azienda"; }
 /** Responsabili the form offers: never the company root (the empty choice) nor, for a branch, the manager themselves. */
 function shownParents(parents: readonly Account[], authority: Authority): readonly Account[] { return parents.filter((item) => item.chainLevel !== "AZIENDA" && item.userId !== authority.selfUserId); }
@@ -65,7 +67,7 @@ function RoleEditor({ account, accounts, tenantId, authority, onDone, onCancel }
   }
   return <form onSubmit={(event) => void submit(event)} aria-label={`Ruolo di ${account.displayName}`}>
     <div className="form-grid">
-      <div className="form-field"><label className="form-label" htmlFor={`role-${account.userId}`}>Ruolo</label><select id={`role-${account.userId}`} value={level} onChange={(event) => setLevel(event.target.value as Level)}>{authority.levels.filter((item) => item !== "AMMINISTRATORE").map((item) => <option key={item} value={item}>{LEVEL_LABEL[item]}</option>)}</select></div>
+      <div className="form-field"><label className="form-label" htmlFor={`role-${account.userId}`}>Ruolo</label><select id={`role-${account.userId}`} value={level} onChange={(event) => setLevel(event.target.value as Level)}>{[...authority.levels, ...(authority.levels.includes(account.level) ? [] : [account.level])].filter((item) => item !== "AMMINISTRATORE").map((item) => <option key={item} value={item}>{LEVEL_LABEL[item]}</option>)}</select></div>
       <div className="form-field"><label className="form-label" htmlFor={`parent-${account.userId}`}>Sotto a chi lavora</label><select id={`parent-${account.userId}`} value={parent} onChange={(event) => setParentUserId(event.target.value)}><option value="">{directLabel(authority)}</option>{shownParents(parents, authority).map((item) => <option key={item.userId} value={item.userId}>{item.displayName} · {CHAIN_LABEL[item.chainLevel as ChainLevel]}</option>)}</select></div>
     </div>
     <p className="muted">Se il ruolo cambia, la persona deve accedere di nuovo: le sessioni aperte con il ruolo precedente non valgono più.</p>
@@ -132,16 +134,16 @@ function Companies() {
     <section className="ui-card"><form onSubmit={(event) => void submit(event)}>
       <div className="card-heading"><h3>Nuova azienda</h3><button className="button primary" type="submit" disabled={pending}>{pending ? "Creazione" : "Crea azienda"}</button></div>
       <div className="form-grid"><div className="form-field"><label className="form-label" htmlFor="company-name">Ragione sociale</label><input id="company-name" value={name} onChange={(event) => setName(event.target.value)} required /></div></div>
-      <p className="muted">Amministratore dell&apos;azienda: crea poi da solo direttori, area manager, agenti e sub-agenti.</p>
+      <p className="muted">Amministratore dell&apos;azienda: crea poi da solo direttori, agenti e sub-agenti.</p>
       <AccountFields idPrefix="company-admin" withLevel={false} value={admin} onChange={setAdmin} />
       {error ? <ErrorState message={error} /> : null}{message ? <p className="inline-success" role="status">{message}</p> : null}
     </form></section>
     <section className="ui-card"><div className="card-heading"><h3>Aziende</h3></div>
       {companies === null ? <LoadingState label="Caricamento aziende" /> : companies.length === 0 ? <p className="muted">Nessuna azienda ancora. Creane una qui sopra.</p> : <ul className="chain-list">{companies.map((company) => <li key={company.tenantId}>
-        <div className={open === company.tenantId ? "chain-row company-row-open" : "chain-row"}><strong>{company.name}</strong><span className="muted">{company.accounts.length} {company.accounts.length === 1 ? "accesso" : "accessi"}</span><button className="button secondary compact" type="button" aria-expanded={open === company.tenantId} onClick={() => { const next = open === company.tenantId ? null : company.tenantId; setOpen(next); if (next) void loadTeam(next); }}>{open === company.tenantId ? "Chiudi" : "Gestisci"}</button></div>
+        <div className={open === company.tenantId ? "chain-row company-row-open" : "chain-row"}><strong>{company.name}</strong><span className="muted">{company.accounts.length} {company.accounts.length === 1 ? "accesso" : "accessi"}</span><button className="button secondary compact" type="button" aria-expanded={open === company.tenantId} onClick={() => { const next = open === company.tenantId ? null : company.tenantId; setOpen(next); if (next) void loadTeam(next); }}>{open === company.tenantId ? "Chiudi scheda" : "Apri scheda"}</button></div>
         {open === company.tenantId ? company.management ? <CompanyDetail company={company} summary={company.management} version={company.subscriptionVersion ?? null} onSaved={() => void load()} onClose={() => setOpen(null)}>
-          <AccountList accounts={teams[company.tenantId] ?? company.accounts} tenantId={company.tenantId} onChanged={() => { void loadTeam(company.tenantId); void load(); }} />
-          <NewAccountForm title={`Nuovo accesso per ${company.name}`} tenantId={company.tenantId} team={teams[company.tenantId] ?? []} onCreated={() => { void loadTeam(company.tenantId); void load(); }} />
+          <AccountList accounts={teams[company.tenantId] ?? company.accounts} tenantId={company.tenantId} authority={OWNER_AUTHORITY} onChanged={() => { void loadTeam(company.tenantId); void load(); }} />
+          <NewAccountForm title={`Nuovo accesso per ${company.name}`} tenantId={company.tenantId} team={teams[company.tenantId] ?? []} authority={OWNER_AUTHORITY} onCreated={() => { void loadTeam(company.tenantId); void load(); }} />
         </CompanyDetail> : <LoadingState label="Caricamento scheda azienda" /> : null}
       </li>)}</ul>}
     </section>
@@ -558,9 +560,9 @@ export default function AccessPanel() {
   if (!capabilities) return <LoadingState label="Caricamento accessi" />;
   const branch = capabilities.teamScope === "BRANCH";
   const authority: Authority = branch ? { scope: "BRANCH", levels: capabilities.manageableLevels ?? [], selfUserId: capabilities.userId } : COMPANY_AUTHORITY;
-  const detail = capabilities.platformOwner ? "Crei le aziende clienti e il loro amministratore. Ogni azienda poi crea gli accessi per la propria squadra." : branch ? `Crei e gestisci gli accessi del tuo ramo: ${authority.levels.map((item) => LEVEL_LABEL[item].toLowerCase()).join(" e ")}.` : capabilities.teamManager ? "Crei gli accessi per direttori, area manager, agenti e sub-agenti della tua azienda, ognuno sotto il suo responsabile." : "Gestisci la tua password.";
+  const detail = capabilities.platformOwner ? "Crea le aziende clienti e il loro amministratore, gestisci contratti, pagamenti e accessi. Ogni azienda crea poi gli accessi della propria squadra." : branch ? `Crei e gestisci gli accessi del tuo ramo: ${authority.levels.map((item) => LEVEL_LABEL[item].toLowerCase()).join(" e ")}.` : capabilities.teamManager ? "Crei gli accessi per direttori, area manager, agenti e sub-agenti della tua azienda, ognuno sotto il suo responsabile." : "Gestisci la tua password.";
   return <div className="content-stack">
-    <div className="section-header"><div><p className="eyebrow">ACCESSI</p><h2>{capabilities.platformOwner ? "Aziende e accessi" : branch ? "Il tuo ramo" : capabilities.teamManager ? "Squadra e accessi" : "Il tuo accesso"}</h2><p className="section-detail">{detail}</p></div></div>
+    <div className="section-header"><div><p className="eyebrow">{capabilities.platformOwner ? "CONTROL ROOM" : "ACCESSI"}</p><h2>{capabilities.platformOwner ? "Aziende" : branch ? "Il tuo ramo" : capabilities.teamManager ? "Squadra e accessi" : "Il tuo accesso"}</h2><p className="section-detail">{detail}</p></div></div>
     {capabilities.platformOwner ? <Companies /> : capabilities.teamManager && authority.levels.length ? <Team selfUserId={capabilities.userId} authority={authority} /> : null}
     <ChangePassword />
   </div>;

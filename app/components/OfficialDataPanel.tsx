@@ -18,7 +18,8 @@ type Model = { readonly overview: OfficialDataOverview; readonly coverageAvailab
 /** Manual commands (Tony 23/11/2026): each source card has its button; ARERA and Terna share the service job "regulatory". */
 type Command = "gme" | "arera" | "terna";
 const COMMANDS: Readonly<Record<SourceStatus["source"], { readonly command: Command; readonly label: string; readonly job: "gme" | "regulatory" }>> = {
-  GME: { command: "gme", label: "Aggiorna GME", job: "gme" }, ARERA: { command: "arera", label: "Aggiorna ARERA", job: "regulatory" }, TERNA: { command: "terna", label: "Aggiorna Terna", job: "regulatory" },
+  // Tony 14/12/2026: «Aggiorna» said more than the command does in test mode (it reads and checks, it does not publish).
+  GME: { command: "gme", label: "Leggi ora GME", job: "gme" }, ARERA: { command: "arera", label: "Leggi ora ARERA", job: "regulatory" }, TERNA: { command: "terna", label: "Leggi ora Terna", job: "regulatory" },
 };
 type Phase = "WAITING" | "RUNNING" | "COMPLETED" | "ERROR";
 type CommandState = { readonly phase: Phase; readonly message: string; readonly at: string; readonly errors: readonly ServiceError[] };
@@ -46,13 +47,19 @@ function ErrorList({ errors }: { readonly errors: readonly ServiceError[] }) {
   return <ul className="plain-list">{errors.map((error, index) => <li key={`${error.code}-${index}`}>{error.scope ? <strong>{error.scope}: </strong> : null}{error.message} <small className="muted">(codice {error.code})</small></li>)}</ul>;
 }
 
-function CommandControl({ source, state, connected, active, busy, onStart }: { readonly source: SourceStatus["source"]; readonly state: CommandState | undefined; readonly connected: boolean; readonly active: ActiveJob; readonly busy: boolean; readonly onStart: (command: Command) => void }) {
+// «Leggi ora» only while the service is known to run in test mode (nothing saved). If the last run published, or no run is recorded,
+// the label says the service may publish, so the name never promises a read-only action the service would not keep (Tony 14/12/2026).
+function commandLabel(source: SourceStatus["source"], readOnly: boolean): string {
+  return readOnly ? COMMANDS[source].label : `Leggi e pubblica ora ${source === "TERNA" ? "Terna" : source}`;
+}
+
+function CommandControl({ source, state, connected, active, busy, readOnly, onStart }: { readonly source: SourceStatus["source"]; readonly state: CommandState | undefined; readonly connected: boolean; readonly active: ActiveJob; readonly busy: boolean; readonly readOnly: boolean; readonly onStart: (command: Command) => void }) {
   const spec = COMMANDS[source];
   const phase: Phase | null = state?.phase ?? (active ? "RUNNING" : null);
   const disabled = !connected || busy || Boolean(active);
   const why = !connected ? "Comando non collegato al servizio in questo ambiente" : active ? "Aggiornamento già in esecuzione sul servizio" : busy ? "Aggiornamento già in corso" : undefined;
   return <div className="official-command">
-    <button className="button secondary" type="button" disabled={disabled} title={why} onClick={() => onStart(spec.command)}>{spec.label}</button>
+    <button className="button secondary" type="button" disabled={disabled} title={why} onClick={() => onStart(spec.command)}>{commandLabel(source, readOnly)}</button>
     {phase ? <small><span className={`status-badge ${phaseTone(phase)}`}>{PHASE_LABEL[phase]}</span> {state ? `${state.message} · ${when(state.at)}` : active?.since ? `avviato ${when(active.since)}` : ""}</small> : null}
     {state?.errors.length ? <ErrorList errors={state.errors} /> : null}
   </div>;
@@ -125,18 +132,27 @@ function MonthCard({ month }: { readonly month: GmeMonthView }) {
 
 const RUNNING_ON_SERVICE = "Il servizio sta eseguendo l'aggiornamento: il risultato comparirà qui al termine.";
 
-export default function OfficialDataPanel() {
-  const [model, setModel] = useState<Model | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+/** Control Room semplificata (Tony 14/12/2026): the section «Dati ufficiali» reads the reports once and shows here either the
+ *  read commands of each source («commands») or the complete technical reports («details»); alone, the panel is as before. */
+export type ControlRoomOfficialModel = Model;
+export type OfficialDataShared = { readonly model: Model | null; readonly error: string | null; readonly loading: boolean; readonly reload: (quiet?: boolean) => Promise<void> };
+export default function OfficialDataPanel({ shared, part = "all" }: { readonly shared?: OfficialDataShared; readonly part?: "all" | "commands" | "details" } = {}) {
+  const [ownModel, setModel] = useState<Model | null>(null);
+  const [ownError, setError] = useState<string | null>(null);
+  const [ownLoading, setLoading] = useState(false);
+  const model = shared ? shared.model : ownModel;
+  const error = shared ? shared.error : ownError;
+  const loading = shared ? shared.loading : ownLoading;
+  const sharedReload = shared?.reload;
   const [commands, setCommands] = useState<Partial<Record<Command, CommandState>>>({});
   const load = useCallback(async (quiet = false) => {
+    if (sharedReload) { await sharedReload(quiet); return; }
     if (!quiet) { setLoading(true); setError(null); }
     try { setModel(await requestJson<Model>("/api/system/official-data")); }
     catch (cause) { if (!quiet) { const safe = toUiError(cause); setError(`${safe.message} (codice ${safe.code})`); } }
     finally { if (!quiet) setLoading(false); }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
+  }, [sharedReload]);
+  useEffect(() => { if (!sharedReload) void load(); }, [load, sharedReload]);
   const manual = model?.manual ?? null;
   const pending = Object.values(commands).some((state) => state?.phase === "WAITING" || state?.phase === "RUNNING");
   const serviceBusy = Boolean(manual?.active.gme || manual?.active.regulatory);
@@ -175,10 +191,23 @@ export default function OfficialDataPanel() {
   const overview = model?.overview ?? null;
   const blocking = overview?.anomalies.filter((item) => item.severity === "BLOCKING").length ?? 0;
 
+  const commandFor = (source: SourceStatus) => <CommandControl source={source.source} state={commands[COMMANDS[source.source].command]} connected={manual?.connected ?? false} active={manual ? manual.active[COMMANDS[source.source].job] : null} readOnly={overview?.service.mode === "DRY_RUN"} busy={Object.entries(commands).some(([command, state]) => (state?.phase === "WAITING" || state?.phase === "RUNNING") && COMMANDS[source.source].job === (command === "gme" ? "gme" : "regulatory"))} onStart={(command) => void start(command)} />;
+
+  if (part === "commands") return <div className="cr-commands" aria-label="Lettura automatica delle fonti">
+    {!overview ? <p className="muted">{error ? "Stato delle letture non disponibile." : "Lettura dello stato delle fonti…"}</p> : <>
+      <p className="muted">{overview.service.publicationActive ? "Il servizio legge i documenti ufficiali, li verifica e pubblica i valori validati." : "Il servizio legge e verifica i documenti ufficiali in modalità prova: non salva nulla e non cambia le simulazioni."} Le letture automatiche continuano ogni giorno.</p>
+      <ul className="cr-command-list">{overview.sources.map((source) => <li key={source.source}>
+        <div><strong>{source.source === "TERNA" ? "Terna" : source.source}</strong> <span className={`status-badge ${sourceTone(source.status)}`}>{source.statusLabel}</span><small className="muted">{source.lastRun ? `Ultima lettura ${when(source.lastRun.startedAt)} · ${source.lastRun.outcomeLabel}` : `Pianificata ${source.schedule}`}</small></div>
+        {commandFor(source)}
+      </li>)}</ul>
+      {manual && !manual.connected ? <p className="muted">Lettura manuale non attiva in questo ambiente (manca il collegamento con il servizio dati ufficiali): i pulsanti restano disattivati, le letture pianificate continuano.</p> : null}
+    </>}
+  </div>;
+
   return <section id="dati-ufficiali" className="content-stack official-archives" aria-labelledby="official-data-title">
     <div className="ui-card">
-      <div className="card-heading"><div><p className="eyebrow">{OWNER_AREA_NAME}</p><h3 id="official-data-title">Dati ufficiali</h3><p>Stato degli aggiornamenti automatici GME, ARERA e Terna, valori acquisiti e valori usati dal Simulatore EE. I comandi «Aggiorna» avviano il servizio in modalità prova: scarica e verifica, non pubblica e non modifica gli archivi.</p></div>
-        <button className="button secondary" type="button" disabled={loading} onClick={() => void load()}>{loading ? "Lettura…" : "Rileggi i rapporti"}</button></div>
+      {part === "details" ? <div className="card-heading"><div><h3 id="official-data-title">Rapporti completi del servizio dati ufficiali</h3><p>Ogni esecuzione, valore letto, documento e confronto, mese per mese. Sola lettura.</p></div></div> : <div className="card-heading"><div><p className="eyebrow">{OWNER_AREA_NAME}</p><h3 id="official-data-title">Dati ufficiali</h3><p>Stato degli aggiornamenti automatici GME, ARERA e Terna, valori acquisiti e valori usati dal Simulatore EE. I comandi «Aggiorna» avviano il servizio in modalità prova: scarica e verifica, non pubblica e non modifica gli archivi.</p></div>
+        <button className="button secondary" type="button" disabled={loading} onClick={() => void load()}>{loading ? "Lettura…" : "Ricarica"}</button></div>}
       {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
       {!overview && !error ? <p className="muted">Lettura dei rapporti del servizio…</p> : null}
       {overview ? <>
@@ -192,7 +221,7 @@ export default function OfficialDataPanel() {
           {source.details.length ? <small className="muted">{source.details.join(" · ")}</small> : null}
           <ErrorList errors={source.errors} />
           <ValuesTable values={source.values ?? []} />
-          <CommandControl source={source.source} state={commands[COMMANDS[source.source].command]} connected={manual?.connected ?? false} active={manual ? manual.active[COMMANDS[source.source].job] : null} busy={Object.entries(commands).some(([command, state]) => (state?.phase === "WAITING" || state?.phase === "RUNNING") && COMMANDS[source.source].job === (command === "gme" ? "gme" : "regulatory"))} onStart={(command) => void start(command)} />
+          {part === "details" ? null : commandFor(source)}
         </div>)}</div>
         {manual && !manual.connected ? <p className="muted">Comandi di aggiornamento non attivi in questo ambiente: manca il collegamento tra Simulatore e servizio dati ufficiali. Gli aggiornamenti automatici pianificati continuano.</p> : null}
 

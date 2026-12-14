@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { ErrorState } from "./UiStates";
 import { requestForm, requestJson, toUiError } from "../lib/ui/client";
-import { OWNER_AREA_NAME } from "../lib/ui/product";
+import { currentMenuPath, pendingUpdates } from "../lib/ui/control-room";
 
 /**
  * Control Room Produttore → Archivi ufficiali, flusso semplificato (Tony, 17/11/2026). In alto solo gli aggiornamenti da
@@ -73,8 +73,12 @@ const SHORT_PROVENANCE: Readonly<Record<string, string>> = {
 };
 const dropZoneStyle = (active: boolean) => ({ display: "grid", gap: 6, placeItems: "center", padding: "26px 16px", border: `2px dashed ${active ? "var(--teal)" : "#b8c5d6"}`, borderRadius: 12, background: active ? "var(--teal-soft)" : "#fbfcfe", textAlign: "center" as const, cursor: "pointer" });
 
-export default function OfficialArchivesPanel() {
-  const [model, setModel] = useState<Model | null>(null);
+/** Control Room semplificata (Tony 14/12/2026): the section «Dati ufficiali» reads the model once and passes it here; the grouped
+ *  problems are shown by the section itself, so here the coverage cards stay in the technical details (compact). */
+export type ControlRoomArchivesModel = Model;
+export default function OfficialArchivesPanel({ shared, compact = false }: { readonly shared?: { readonly model: Model | null; readonly reload: () => Promise<void> }; readonly compact?: boolean } = {}) {
+  const [ownModel, setModel] = useState<Model | null>(null);
+  const model = shared ? shared.model : ownModel;
   const [archive, setArchive] = useState("ARERA");
   const [target, setTarget] = useState<Destination | null>(null);
   const [manual, setManual] = useState(false);
@@ -95,8 +99,9 @@ export default function OfficialArchivesPanel() {
   const uploadRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
-  const load = useCallback(async () => { try { setModel(await requestJson<Model>("/api/system/control-room")); } catch (cause) { setError(errorText(cause)); } }, []);
-  useEffect(() => { void load(); }, [load]);
+  const sharedReload = shared?.reload;
+  const load = useCallback(async () => { if (sharedReload) { await sharedReload(); return; } try { setModel(await requestJson<Model>("/api/system/control-room")); } catch (cause) { setError(errorText(cause)); } }, [sharedReload]);
+  useEffect(() => { if (!sharedReload) void load(); }, [load, sharedReload]);
   // Deep link from an alert: #archivi-ufficiali?documento=CODE&periodo=YYYY sets where the next file goes.
   useEffect(() => {
     const hash = window.location.hash;
@@ -116,25 +121,11 @@ export default function OfficialArchivesPanel() {
 
   // What may still be published, from the documents and publications the server returned. The server decides again on publish
   // (NOT_VALIDATED, ALREADY_PUBLISHED, OLDER_VERSION, integrity and provenance): this only chooses which action to offer.
-  const publishedIds = new Set(archives.flatMap((item) => item.history.filter((entry) => entry.kind === "PUBLICATION" && entry.documentId).map((entry) => entry.documentId as string)));
-  const publishedVersion = new Map<string, number>();
-  for (const doc of documents) if (publishedIds.has(doc.documentId)) { const key = `${doc.code}|${doc.period}`; publishedVersion.set(key, Math.max(publishedVersion.get(key) ?? 0, doc.version)); }
-  const stateOf = (doc: Preview): "PUBLISHABLE" | "PUBLISHED" | "SUPERSEDED" | "BLOCKED" => {
-    if (doc.status !== "VALIDATED" || !doc.checks.every((check) => check.ok) || doc.provenance.level === "DIFFERS_FROM_OFFICIAL_DOWNLOAD") return "BLOCKED";
-    if (publishedIds.has(doc.documentId)) return "PUBLISHED";
-    const published = publishedVersion.get(`${doc.code}|${doc.period}`);
-    return published !== undefined && published >= doc.version ? "SUPERSEDED" : "PUBLISHABLE";
-  };
-  const latestPublishable = new Map<string, Preview>();
-  for (const doc of documents) {
-    if (stateOf(doc) !== "PUBLISHABLE") continue;
-    const key = `${doc.code}|${doc.period}`; const current = latestPublishable.get(key);
-    if (!current || doc.version > current.version) latestPublishable.set(key, doc);
-  }
+  // Same rules as the Riepilogo of the Control Room (pendingUpdates, Tony 14/12/2026).
+  const { stateOf, publishable: latestPublishable, openAlerts } = pendingUpdates(archives, documents);
   const pending: Pending[] = [...latestPublishable.entries()].map(([key, doc]) => ({ kind: "PUBLISH" as const, key, source: sourceOf(doc.code), period: doc.period, code: doc.code, doc }));
-  for (const item of archives) for (const alert of item.alerts) {
+  for (const { archive: item, alert } of openAlerts) {
     const key = `${alert.code}|${alert.period}`;
-    if (alert.status === "RESOLVED" || latestPublishable.has(key)) continue;
     const doc = info.get(alert.code);
     pending.push({ kind: doc?.uploadable ? "UPLOAD" : doc?.acquisition === "MANUAL_VERIFICATION" ? "MANUAL" : "SOURCE", key: `${key}|${alert.alertId}`, source: item.label, archiveSource: item.source, period: alert.period, code: alert.code, alert });
   }
@@ -185,7 +176,7 @@ export default function OfficialArchivesPanel() {
     <strong>{item.componentName}</strong>
     <p><span className={`status-badge ${item.severity === "INFO" ? "" : "negative"}`}>{item.kindLabel}</span> · gravità {item.severityLabel.toLowerCase()} · {item.source}</p>
     <p><strong>Periodo:</strong> {item.periodLabel}<br /><strong>Copie:</strong> {item.copies.join(", ")}<br /><strong>Motivo:</strong> {item.detail}</p>
-    <p><strong>Azione:</strong> {item.action} <a href={item.officialLink} target="_blank" rel="noreferrer">Fonte ufficiale</a></p>
+    <p><strong>Azione:</strong> {currentMenuPath(item.action)} <a href={item.officialLink} target="_blank" rel="noreferrer">Fonte ufficiale</a></p>
   </article>;
 
   const technical = (doc: Preview) => <details className="official-archive-technical"><summary>Dettagli tecnici del documento (SHA-256, valori, controlli)</summary>
@@ -205,11 +196,11 @@ export default function OfficialArchivesPanel() {
 
   return <section id="archivi-ufficiali" className="content-stack official-archives" aria-labelledby="official-archives-title">
     <div className="ui-card">
-      <div className="card-heading"><div><p className="eyebrow">{OWNER_AREA_NAME}</p><h3 id="official-archives-title">Archivi ufficiali</h3><p>Archivio centrale dei dati ufficiali: ogni aggiornamento pubblicato qui vale per tutte le aziende clienti. Visibile solo al produttore della piattaforma.</p></div></div>
+      {compact ? <div className="card-heading"><div><h3 id="official-archives-title">Aggiornamenti da completare</h3><p>Documenti ufficiali da caricare, confermare o pubblicare. Ogni pubblicazione vale per tutte le aziende clienti.</p></div></div> : <div className="card-heading"><div><p className="eyebrow">Control Room</p><h3 id="official-archives-title">Archivi ufficiali</h3><p>Archivio centrale dei dati ufficiali: ogni aggiornamento pubblicato qui vale per tutte le aziende clienti. Visibile solo al produttore della piattaforma.</p></div></div>}
       {error ? <ErrorState message={error} /> : null}{notice ? <p className="inline-success" role="status">{notice}</p> : null}
       {!model && !error ? <p className="muted">Caricamento degli archivi…</p> : null}
-      <h4 className="official-archives-subtitle">Aggiornamenti da completare</h4>
-      {model && pending.length === 0 ? <p className="notice-card"><span>Nessun documento da completare. La copertura dei dati è qui sotto.</span></p> : null}
+      {compact ? null : <h4 className="official-archives-subtitle">Aggiornamenti da completare</h4>}
+      {model && pending.length === 0 ? <p className="notice-card"><span>Nessun documento da completare.{compact ? "" : " La copertura dei dati è qui sotto."}</span></p> : null}
       {pending.length ? <div className="official-archive-alerts" aria-label="Aggiornamenti da completare">{pending.map((item) => <article key={item.key} className="official-archive-alert">
         <strong>{nameOf(item.code)}</strong>
         <p>{item.source} · periodo {item.period}</p>
@@ -217,13 +208,14 @@ export default function OfficialArchivesPanel() {
           <p>Validato il {when(item.doc.uploadedAt)} (versione {item.doc.version}), tutti i controlli superati. {SHORT_PROVENANCE[item.doc.provenance.level] ?? item.doc.provenanceLabel}.</p>
           <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => complete(item.doc)}>Completa aggiornamento</button>
         </> : <>
-          <p>{item.alert.statusLabel}: {item.alert.reason}</p>
+          <p>{item.alert.statusLabel}: {currentMenuPath(item.alert.reason)}</p>
           {item.kind === "UPLOAD" ? <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => chooseUpload(item.alert)}>Carica il file</button>
             : item.kind === "MANUAL" ? <button className="button primary" type="button" disabled={Boolean(busy)} onClick={() => confirmManual(item.alert)}>Conferma verifica</button>
             : <button className="button secondary" type="button" onClick={() => openDetails(item.archiveSource)}>Apri istruzioni</button>}
           {item.kind === "UPLOAD" ? <p className="muted">Scarica il file dalla <a href={item.alert.officialLink} target="_blank" rel="noreferrer">fonte ufficiale</a> senza aprirlo né salvarlo di nuovo.</p> : null}
         </>}
       </article>)}</div> : null}
+      {compact ? null : <>
       <h4 className="official-archives-subtitle" id="official-coverage-title">Anomalie nei dati</h4>
       {model?.coverageError ? <ErrorState message={model.coverageError} /> : null}
       {coverage ? <section aria-labelledby="official-coverage-title">
@@ -232,7 +224,8 @@ export default function OfficialArchivesPanel() {
         {informative.length ? <details className="official-archive-technical"><summary>Avvisi informativi ({informative.length})</summary><div className="official-archive-alerts">{informative.map(issueCard)}</div></details> : null}
         <p className="muted">Alert calcolati a ogni apertura leggendo gli archivi ({coverage.copies.map((copy) => copy.label).join(", ")}): non scrivono tariffe e non correggono nulla. Lo stato del monitoraggio, cioè i controlli eseguiti, è indicato a parte.</p>
       </section> : null}
-      <div className="metric-grid official-archive-tabs" style={{ marginTop: 16 }} aria-label="Stato degli archivi">{archives.map((item) => { const cov = coverageOf(item.source); return <button key={item.source} type="button" className="metric-card official-archive-tab" onClick={() => openDetails(item.source)}><span>Archivio</span><strong>{item.label}</strong>{cov ? <span className={`status-badge ${cov.status === "COMPLETE" ? "positive" : "negative"}`}>Dati: {cov.statusLabel.toLowerCase()}{cov.issues ? ` (${cov.issues})` : ""}</span> : null}<span className={`status-badge ${tone(item.status)}`}>{item.statusLabel}</span><small>Ultimo controllo o pubblicazione: {when(item.lastUpdate)}</small></button>; })}</div>
+      </>}
+      {compact ? null : <div className="metric-grid official-archive-tabs" style={{ marginTop: 16 }} aria-label="Stato degli archivi">{archives.map((item) => { const cov = coverageOf(item.source); return <button key={item.source} type="button" className="metric-card official-archive-tab" onClick={() => openDetails(item.source)}><span>Archivio</span><strong>{item.label}</strong>{cov ? <span className={`status-badge ${cov.status === "COMPLETE" ? "positive" : "negative"}`}>Dati: {cov.statusLabel.toLowerCase()}{cov.issues ? ` (${cov.issues})` : ""}</span> : null}<span className={`status-badge ${tone(item.status)}`}>{item.statusLabel}</span><small>Ultimo controllo o pubblicazione: {when(item.lastUpdate)}</small></button>; })}</div>}
     </div>
 
     {confirming ? <div className="ui-card official-archive-publish" ref={confirmRef} role="region" aria-label="Conferma aggiornamento">
@@ -260,7 +253,7 @@ export default function OfficialArchivesPanel() {
         <small className="muted">{destination ? `Destinazione: ${nameOf(destination.code)}, periodo ${destination.period} (${destination.from}).` : "Documento e periodo riconosciuti dal contenuto del file, non dal nome."} File .xlsx o .pdf, massimo 2 MB.</small>
         <input ref={fileRef} id="official-file" className="visually-hidden" type="file" accept=".xlsx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={Boolean(busy)} onChange={onFile} />
       </label>
-      {target ? <div className="button-row"><button className="button secondary compact" type="button" onClick={() => { setTarget(null); window.history.replaceState(null, "", "#archivi-ufficiali"); }}>Riconosci dal contenuto</button></div> : null}
+      {target ? <div className="button-row"><button className="button secondary compact" type="button" onClick={() => { setTarget(null); window.history.replaceState(null, "", "#archivi-ufficiali"); }}>Rileva documento e periodo dal file</button></div> : null}
       <details className="official-archive-technical" open={manual} onToggle={(event) => setManual((event.currentTarget as HTMLDetailsElement).open)}><summary>Scegli documento e periodo manualmente</summary>
         <div className="form-grid">
           <div className="form-field"><label htmlFor="official-document">Documento</label><select id="official-document" value={manualCode} onChange={(event) => { const code = event.target.value; setManualCode(code); setTarget(null); if (REGULATORY_CODES.has(code)) setManualPeriod(`${new Date().getFullYear()}-Q${Math.floor(new Date().getMonth() / 3) + 1}`); }}>{catalog.filter((entry) => entry.uploadable).map((entry) => <option key={entry.code} value={entry.code}>{entry.document}</option>)}</select></div>
@@ -276,9 +269,9 @@ export default function OfficialArchivesPanel() {
     </div>
 
     <details className="ui-card official-archive-technical" ref={detailsRef} open={detailsOpen} onToggle={(event) => setDetailsOpen((event.currentTarget as HTMLDetailsElement).open)}>
-      <summary><strong>Dettagli tecnici, storico e audit</strong></summary>
+      <summary><strong>{compact ? "Archivi ufficiali: copertura, istruzioni, storico e audit" : "Dettagli tecnici, storico e audit"}</strong></summary>
       <p className="muted">Ogni validazione e pubblicazione è registrata nell&apos;audit con autore, impronta SHA-256 e provenienza; il contenuto dei file non entra nell&apos;audit.</p>
-      <div className="button-row"><button className="button secondary" type="button" disabled={Boolean(busy)} onClick={run}>{busy === "run" ? "Controlli in corso" : "Esegui i controlli di oggi"}</button></div>
+      <div className="button-row"><button className="button secondary" type="button" disabled={Boolean(busy)} onClick={run}>{busy === "run" ? "Controlli in corso" : "Esegui ora i controlli programmati"}</button></div>
       <div className="vector-tabs" role="tablist" aria-label="Archivi">{archives.map((item) => <button key={item.source} role="tab" type="button" aria-selected={archive === item.source} className={archive === item.source ? "active" : ""} onClick={() => setArchive(item.source)}>{item.label}</button>)}</div>
       {current ? <div role="tabpanel" aria-label={`Archivio ${current.label}`}>
         <h4 className="official-archives-subtitle">Copertura per componente</h4>
@@ -288,7 +281,7 @@ export default function OfficialArchivesPanel() {
         <div className="data-list">{current.documents.map((doc) => <div key={doc.code} className="data-line"><span>{doc.document}<br /><a href={doc.officialLink} target="_blank" rel="noreferrer">Fonte ufficiale</a></span><strong>{doc.coveredPeriods.length ? `Coperto: ${doc.coveredPeriods.join(", ")}` : "Nessun periodo coperto"}<br /><small className="muted">{doc.acquisition === "AUTOMATIC" ? "Acquisizione automatica" : doc.acquisition === "MANUAL_UPLOAD" ? doc.uploadable ? "Caricamento in Archivi ufficiali" : "Caricamento dalla scheda esistente" : "Verifica manuale"} · {when(doc.lastUpdate)}</small></strong></div>)}</div>
         <h4 className="official-archives-subtitle">Alert e istruzioni</h4>
         {current.alerts.filter((alert) => alert.status !== "RESOLVED").length === 0 ? <p className="muted">Nessun documento mancante.</p> : <div className="official-archive-alerts">{current.alerts.filter((alert) => alert.status !== "RESOLVED").map((alert) => <article key={alert.alertId} className="official-archive-alert"><strong>{alert.document}</strong><p>Periodo {alert.period} · <span className={`status-badge ${tone(alert.status)}`}>{alert.statusLabel}</span> · {alert.occurrences} controlli · ultimo {when(alert.lastCheckedAt)}</p>
-          <p><strong>Motivo:</strong> {alert.reason}</p><ol className="plain-list">{alert.instructions.map((step) => <li key={step}>{step}</li>)}</ol><p className="muted">Link ufficiale: <a href={alert.officialLink} target="_blank" rel="noreferrer">{alert.officialLink}</a><br />Percorso: {alert.uploadPath}</p></article>)}</div>}
+          <p><strong>Motivo:</strong> {currentMenuPath(alert.reason)}</p><ol className="plain-list">{alert.instructions.map((step) => <li key={step}>{currentMenuPath(step)}</li>)}</ol><p className="muted">Link ufficiale: <a href={alert.officialLink} target="_blank" rel="noreferrer">{alert.officialLink}</a><br />Percorso: {currentMenuPath(alert.uploadPath)}</p></article>)}</div>}
         <h4 className="official-archives-subtitle">Storico importazioni</h4>
         {current.history.length === 0 ? <p className="muted">Nessuna operazione registrata.</p> : <div className="responsive-table"><table><thead><tr><th>Quando</th><th>Operazione</th><th>Documento</th><th>Periodo</th><th>Esito</th><th>Dettaglio</th><th>Azione</th></tr></thead><tbody>{current.history.map((entry, index) => {
           const doc = entry.kind === "VALIDATION" && entry.documentId ? documents.find((item) => item.documentId === entry.documentId) : undefined;

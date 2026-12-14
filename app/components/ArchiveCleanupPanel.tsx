@@ -48,7 +48,7 @@ const tone = (verdict: string | undefined) => verdict === "ELIMINABILE" || verdi
 const refText = (ref: Ref) => `${COLLECTION[ref.collection] ?? ref.collection} · ${TENANT[ref.tenantId] ?? ref.tenantId}`;
 
 function RecordsTable({ title, detail, records, checks }: { readonly title: string; readonly detail: string; readonly records: readonly ApprovedRecord[]; readonly checks: ReadonlyMap<string, Check> | null }) {
-  return <details className="cleanup-group" open>
+  return <details className="cleanup-group" open={Boolean(checks)}>
     <summary><strong>{title}</strong> <span className="muted">{detail}</span></summary>
     <div className="bill-audit-table-wrap"><table className="bill-audit-table cleanup-table">
       <thead><tr><th>Record</th><th>Motivazione</th><th>Dipendenze</th><th>Prova a vuoto</th></tr></thead>
