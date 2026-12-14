@@ -101,8 +101,8 @@ export function TestAreaBanner() {
   const [pending, setPending] = useState(false);
   return <div className="test-area-banner" role="status">
     <strong>{TEST_AREA_LABEL}</strong>
-    <span>Ambiente di collaudo del proprietario. I dati sono separati dalle aziende clienti e non hanno valore commerciale.</span>
-    <button className="button secondary" type="button" disabled={pending} onClick={() => { setPending(true); setError(null); void switchContext("CONTROL_ROOM").catch((cause) => { setError(message(cause)); setPending(false); }); }}>{pending ? "Rientro" : "Torna alla Control Room"}</button>
+    <span>Collaudo del proprietario · dati separati dalle aziende clienti, senza valore commerciale</span>
+    <button className="button secondary compact" type="button" disabled={pending} onClick={() => { setPending(true); setError(null); void switchContext("CONTROL_ROOM").catch((cause) => { setError(message(cause)); setPending(false); }); }}>{pending ? "Rientro" : "Torna alla Control Room"}</button>
     {error ? <small role="alert">{error}</small> : null}
   </div>;
 }
