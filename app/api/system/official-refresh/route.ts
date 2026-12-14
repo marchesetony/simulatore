@@ -2,34 +2,20 @@ import { requestPrincipal } from "../../../lib/auth/request";
 import { isPlatformOwner } from "../../../lib/access/service";
 import { officialDataTenants } from "../../../lib/automation/official-data-tenants";
 import { configuredMarketRefreshTenants } from "../../../lib/market-refresh/config";
-import { runPsvMarketRefresh } from "../../../lib/market-refresh/psv";
-import { runPunMarketRefresh } from "../../../lib/market-refresh/service";
 import { runtimeRepositories } from "../../../lib/persistence/adapter";
-import { runAreraCapacityRefresh } from "../../../lib/regulatory-refresh/arera-capacity";
-import { runRegulatoryRefresh } from "../../../lib/regulatory-refresh/service";
-import { runTernaCapacityRefresh, runTernaDispatchingRefresh } from "../../../lib/regulatory-refresh/terna";
+import { OFFICIAL_REFRESH_SOURCES, runOfficialRefreshSource, type OfficialRefreshSource } from "../../../lib/automation/official-refresh-sources";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-const failure = (error: unknown) => ({ status: "FAILED", errors: [error instanceof Error ? error.message : "REFRESH_FAILED"] });
-
 /** Runs the nightly official-data refresh now, for every company (Tony, 27/10: "come aggiorno, manca il tasto" on Dati di
  *  mercato). GME, Terna and ARERA values are the same for everyone (Tony, 28/10: "gli archivi gme, terna, arera, sono
- *  centralizzati e valgono per tutti gli utenti"), so an administrator of any company refreshes them for all. */
-const SOURCES = ["pun", "psv", "arera", "terna", "capacity", "dispatching"] as const;
-type Source = typeof SOURCES[number];
+ *  centralizzati e valgono per tutti gli utenti"), so an administrator of any company refreshes them for all.
+ *  The procedure for one source and one company lives in lib/automation/official-refresh-sources.ts (14/12/2026). */
+const SOURCES = OFFICIAL_REFRESH_SOURCES;
+type Source = OfficialRefreshSource;
 
-async function runSource(source: Source, tenantId: string, repositories: ReturnType<typeof runtimeRepositories>) {
-  const run = source === "pun" ? runPunMarketRefresh({ tenantId, repositories, trigger: "MANUAL" })
-    : source === "psv" ? runPsvMarketRefresh({ tenantId, repositories })
-    : source === "arera" ? runRegulatoryRefresh({ tenantId, repositories, trigger: "MANUAL" })
-    : source === "terna" ? runTernaCapacityRefresh({ tenantId, repositories, trigger: "MANUAL" })
-    : source === "capacity" ? runAreraCapacityRefresh({ tenantId, repositories, trigger: "MANUAL" })
-    : runTernaDispatchingRefresh({ tenantId, repositories, trigger: "MANUAL" });
-  const result = await (run as Promise<{ readonly status: string; readonly errors: readonly string[] }>).catch(failure);
-  return { status: result.status, errors: result.errors, ...("months" in result ? { months: (result as { readonly months: unknown }).months } : {}) };
-}
+const runSource = (source: Source, tenantId: string, repositories: ReturnType<typeof runtimeRepositories>) => runOfficialRefreshSource(source, tenantId, repositories);
 
 async function platformPrincipal(request: Request): Promise<Response | Awaited<ReturnType<typeof requestPrincipal>>> {
   let principal;

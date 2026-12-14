@@ -9,6 +9,8 @@ import { authorizePrincipal } from "../app/lib/auth/authorization.ts";
 import { SupabaseServerSessionAdapter, createProductionSession } from "../app/lib/production/supabase.ts";
 import { switchProductionContext } from "../app/lib/production/context-switch.ts";
 import { renderReceiptProposal } from "../app/lib/export/receipt-pdf.ts";
+import { refreshTestAreaOfficialSource, testAreaRefreshOutcome } from "../app/lib/access/test-area-refresh.ts";
+import { readFile } from "node:fs/promises";
 import { parseProposalPresentation } from "../app/lib/proposal/presentation.ts";
 
 // Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): the platform owner uses, from the Control Room, the same Simulatore EE
@@ -205,6 +207,45 @@ const switchTo = (client, who, target) => switchProductionContext(client, { prin
   ok(strip(commercial) === strip(defaulted), "COMMERCIAL_PDF_UNCHANGED");
   ok(!commercial.includes("AREA DI PROVA"), "COMMERCIAL_PDF_WITHOUT_NOTICE");
   ok(test.includes("AREA DI PROVA") && test.includes("documento di collaudo"), "TEST_PDF_CARRIES_NOTICE");
+}
+
+// ---------- 6. «Aggiorna dati ufficiali dell'Area di Prova» (Tony 14/12/2026) ----------
+{
+  const companies = memoryRepository();
+  const calls = []; const audits = [];
+  const deps = (overrides = {}) => ({ companies, run: async (source, tenantId) => { calls.push({ source, tenantId }); return { status: source === "psv" ? "PARTIAL_FAILURE" : source === "terna" ? "FAILED" : "SUCCESS", errors: source === "terna" ? ["fetch failed"] : [] }; }, audit: async (event) => { audits.push(event); }, ...overrides });
+  const platformOwner = principal("user_owner", PLATFORM_TENANT_ID, "ADMIN");
+  await rejects(refreshTestAreaOfficialSource(deps(), platformOwner, { source: "pun" }), "TEST_AREA_NOT_READY", "REFRESH_REFUSED_BEFORE_ACTIVATION");
+  await companies.put({ tenantId: PLATFORM_TENANT_ID, recordId: TEST_AREA_TENANT_ID, payload: { tenantId: TEST_AREA_TENANT_ID, name: "Area di Prova", createdBy: "x", createdAt: at } });
+  await rejects(refreshTestAreaOfficialSource(deps(), platformOwner, { source: "pun" }), "TEST_AREA_NOT_READY", "REFRESH_REFUSED_ON_A_RECORD_NOT_OF_KIND_PROVA");
+  await companies.put({ tenantId: PLATFORM_TENANT_ID, recordId: TEST_AREA_TENANT_ID, payload: { tenantId: TEST_AREA_TENANT_ID, name: "Area di Prova", kind: "PROVA", createdBy: "x", createdAt: at }, expectedVersion: 1 });
+  for (const who of [principal("user_acme-admin", "tenant_acme", "ADMIN"), principal("user_owner", TEST_AREA_TENANT_ID, "ADMIN"), principal("user_owner", PLATFORM_TENANT_ID, "ANALYST"), principal("user_owner", PLATFORM_TENANT_ID, "VIEWER")]) {
+    await rejects(refreshTestAreaOfficialSource(deps(), who, { source: "pun" }), "ACCESS_DENIED", `REFRESH_ONLY_FOR_PLATFORM_OWNER_${who.tenantId}_${who.role}`);
+  }
+  for (const body of [{ source: "pun", tenantId: "tenant_energia-priva" }, { source: "pun", tenantId: TEST_AREA_TENANT_ID }, { tenantId: "tenant_acme" }, { source: "all" }, { source: "PUN" }, null, [], "pun", {}]) {
+    await rejects(refreshTestAreaOfficialSource(deps(), platformOwner, body), "TEST_AREA_REFRESH_REQUEST_INVALID", `REFRESH_BODY_REFUSED_${JSON.stringify(body)}`);
+  }
+  ok(calls.length === 0 && audits.length === 0, "REFUSED_REQUESTS_RUN_NOTHING_AND_WRITE_NOTHING");
+  const results = [];
+  for (const source of ["pun", "psv", "arera", "terna", "capacity", "dispatching"]) results.push(await refreshTestAreaOfficialSource(deps(), platformOwner, { source }));
+  ok(calls.length === 6 && calls.every((call) => call.tenantId === TEST_AREA_TENANT_ID), "EVERY_SOURCE_RUNS_ONLY_FOR_THE_TEST_TENANT");
+  ok(results.every((result) => result.tenantId === TEST_AREA_TENANT_ID), "RESULT_NAMES_THE_TEST_TENANT");
+  ok(results.find((r) => r.source === "pun").outcome === "RIUSCITA" && results.find((r) => r.source === "psv").outcome === "PARZIALE" && results.find((r) => r.source === "terna").outcome === "FALLITA", "REAL_OUTCOME_PER_SOURCE");
+  ok(results.find((r) => r.source === "terna").errors[0] === "fetch failed", "ERRORS_REPORTED_AS_RETURNED");
+  ok(testAreaRefreshOutcome("ALREADY_RUNNING") === "FALLITA" && testAreaRefreshOutcome("anything") === "FALLITA", "UNKNOWN_STATUS_NEVER_SHOWN_AS_SUCCESS");
+  ok(audits.length === 12 && audits.filter((a) => a.action === "TEST_AREA_OFFICIAL_REFRESH_STARTED").length === 6 && audits.filter((a) => a.action === "TEST_AREA_OFFICIAL_REFRESH_COMPLETED" && a.outcome).length === 6 && audits.every((a) => a.tenantId === TEST_AREA_TENANT_ID), "AUDIT_BEFORE_AND_AFTER_EVERY_SOURCE");
+  const before = calls.length;
+  await rejects(refreshTestAreaOfficialSource(deps({ audit: async () => { throw new Error("AUDIT_DOWN"); } }), platformOwner, { source: "pun" }), "AUDIT_DOWN", "NO_AUDIT_NO_REFRESH");
+  ok(calls.length === before, "NOTHING_RUN_WITHOUT_AUDIT");
+
+  // Same ordinary procedure as the Control Room refresh, and the screen never sends a tenant.
+  const route = await readFile("app/api/system/official-refresh/route.ts", "utf8");
+  ok(/runOfficialRefreshSource\(source, tenantId, repositories\)/.test(route), "CONTROL_ROOM_REFRESH_USES_THE_SAME_PROCEDURE");
+  const testRoute = await readFile("app/api/access/test-area/official-refresh/route.ts", "utf8");
+  ok(/runOfficialRefreshSource\(source, tenantId, repositories\)/.test(testRoute) && !/officialDataTenants|tenantId: body|body\.tenantId/.test(testRoute), "TEST_AREA_ROUTE_NEVER_READS_A_TENANT_FROM_THE_REQUEST");
+  const panel = await readFile("app/components/TestAreaPanel.tsx", "utf8");
+  ok(/JSON\.stringify\(\{ source: item\.id \}\)/.test(panel) && !/tenantId: /.test(panel.slice(panel.indexOf("function TestAreaOfficialRefresh"))), "SCREEN_SENDS_ONLY_THE_SOURCE");
+  ok(/"Aggiorna dati ufficiali dell'Area di Prova"/.test(panel) && /Confermo, aggiorna/.test(panel), "BUTTON_WITH_CONFIRMATION");
 }
 
 console.log("test-area smoke: PASS");

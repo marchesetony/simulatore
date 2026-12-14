@@ -1029,3 +1029,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .test-area-banner span { flex:1 1 320px; }
 .test-area-banner small { flex-basis:100%; }
 .test-area-badge { display:inline-block; margin-right:6px; padding:2px 8px; border-radius:6px; color:#fff; background:#b42318; font-size:.75rem; letter-spacing:.06em; vertical-align:middle; }
+.test-area-refresh { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border, #e2e8f0); }
+.test-area-refresh-list li[data-state="RIUSCITA"] strong { color: #047857; }
+.test-area-refresh-list li[data-state="PARZIALE"] strong { color: #b45309; }
+.test-area-refresh-list li[data-state="FALLITA"] strong { color: #b91c1c; }

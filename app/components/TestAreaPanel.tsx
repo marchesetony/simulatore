@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ErrorState, LoadingState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
-import { TEST_AREA_LABEL } from "../lib/access/test-area";
+import { TEST_AREA_LABEL, TEST_AREA_TENANT_ID } from "../lib/access/test-area";
 
 /**
  * Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): the Control Room entry of the Area di Prova. The owner enters the same
@@ -43,14 +43,55 @@ export default function TestAreaPanel() {
         {area.ready ? <button className="button primary" type="button" disabled={pending !== null} onClick={() => void enter()}>{pending === "enter" ? "Apertura" : "Entra nell'Area di Prova"}</button> : null}</div>
       <ul className="plain-list">
         <li>Nessuna operazione dell&apos;Area di Prova legge o modifica i dati delle aziende clienti: il controllo è sul server.</li>
-        <li>I dati ufficiali (PUN, ARERA, Terna) sono quelli che le normali procedure hanno già archiviato per l&apos;Area di Prova: le prove non avviano aggiornamenti né pubblicazioni.</li>
+        <li>I dati ufficiali (PUN, ARERA, Terna) sono quelli archiviati per l&apos;Area di Prova dalla procedura ordinaria: le prove non avviano aggiornamenti né pubblicazioni; l&apos;aggiornamento si avvia solo da qui.</li>
         <li>Le schermate e le proposte PDF riportano sempre la dicitura «{TEST_AREA_LABEL}».</li>
       </ul>
       {!area.ready ? confirming
         ? <div className="warning-text">L&apos;attivazione crea nel database l&apos;azienda di prova, il tuo accesso come Amministratore e l&apos;intestazione «{TEST_AREA_LABEL}». Nessuna azienda cliente viene toccata.<div className="button-row"><button className="button primary" type="button" disabled={pending !== null} onClick={() => void create()}>{pending === "create" ? "Attivazione" : "Confermo, attiva"}</button><button className="button secondary" type="button" disabled={pending !== null} onClick={() => setConfirming(false)}>Annulla</button></div></div>
         : <div className="button-row"><button className="button secondary" type="button" onClick={() => setConfirming(true)}>Attiva l&apos;Area di Prova</button></div> : null}
       {actionError ? <p className="warning-text" role="alert">{actionError}</p> : null}
+      {area.ready ? <TestAreaOfficialRefresh /> : null}
     </section> : null}
+  </div>;
+}
+
+/**
+ * Tony (14/12/2026, «Aggiorna dati ufficiali dell'Area di Prova»): the ordinary official-data refresh for the Area di Prova
+ * only, one source at a time with its real outcome. The server decides the destination (always the Area di Prova): the
+ * browser sends only the source. Writes official data of the Area di Prova: confirmation first.
+ */
+const REFRESH_SOURCES: readonly { readonly id: string; readonly label: string }[] = [
+  { id: "pun", label: "PUN mensile e per fasce (GME)" }, { id: "psv", label: "PSV (ARERA)" }, { id: "arera", label: "Tariffe di rete, oneri e accise (ARERA)" },
+  { id: "terna", label: "Capacity (Terna)" }, { id: "capacity", label: "Capacity regolata (ARERA)" }, { id: "dispatching", label: "Dispacciamento (Terna)" },
+];
+type SourceRun = { readonly state: "ATTESA" | "IN_CORSO" | "RIUSCITA" | "PARZIALE" | "FALLITA"; readonly detail?: string };
+const RUN_LABEL: Readonly<Record<SourceRun["state"], string>> = { ATTESA: "In attesa", IN_CORSO: "In corso", RIUSCITA: "Riuscita", PARZIALE: "Parziale", FALLITA: "Non riuscita" };
+
+function TestAreaOfficialRefresh() {
+  const [confirming, setConfirming] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [runs, setRuns] = useState<Readonly<Record<string, SourceRun>> | null>(null);
+  async function start() {
+    setConfirming(false); setRunning(true);
+    setRuns(Object.fromEntries(REFRESH_SOURCES.map((item) => [item.id, { state: "ATTESA" } as SourceRun])));
+    for (const item of REFRESH_SOURCES) {
+      setRuns((current) => ({ ...current, [item.id]: { state: "IN_CORSO" } }));
+      let next: SourceRun;
+      try {
+        const result = await requestJson<{ readonly refresh: { readonly outcome: "RIUSCITA" | "PARZIALE" | "FALLITA"; readonly errors: readonly string[] } }>("/api/access/test-area/official-refresh", { method: "POST", body: JSON.stringify({ source: item.id }) });
+        next = { state: result.refresh.outcome, detail: result.refresh.errors.length ? result.refresh.errors.slice(0, 5).join(" · ") : undefined };
+      } catch (cause) { next = { state: "FALLITA", detail: message(cause) }; }
+      setRuns((current) => ({ ...current, [item.id]: next }));
+    }
+    setRunning(false);
+  }
+  return <div className="test-area-refresh">
+    <h4>Dati ufficiali dell&apos;Area di Prova</h4>
+    <p>Esegue l&apos;aggiornamento ordinario (GME, ARERA, Terna) solo per l&apos;Area di Prova: i valori sono letti e verificati dalle fonti ufficiali, con fonte, periodo e versione. Una fonte non leggibile non scrive nulla. Gli archivi delle aziende clienti non vengono toccati.</p>
+    {confirming
+      ? <div className="warning-text">Aggiorni i dati ufficiali di <strong>Area di Prova ({TEST_AREA_TENANT_ID})</strong> e di nessun&apos;altra azienda. Fonti: {REFRESH_SOURCES.map((item) => item.label).join("; ")}.<div className="button-row"><button className="button primary" type="button" onClick={() => void start()}>Confermo, aggiorna</button><button className="button secondary" type="button" onClick={() => setConfirming(false)}>Annulla</button></div></div>
+      : <div className="button-row"><button className="button secondary" type="button" disabled={running} onClick={() => setConfirming(true)}>{running ? "Aggiornamento in corso" : "Aggiorna dati ufficiali dell'Area di Prova"}</button></div>}
+    {runs ? <ul className="plain-list test-area-refresh-list">{REFRESH_SOURCES.map((item) => { const run = runs[item.id]; return <li key={item.id} data-state={run?.state}><strong>{item.label}</strong>: {run ? RUN_LABEL[run.state] : ""}{run?.detail ? <small> — {run.detail}</small> : null}</li>; })}</ul> : null}
   </div>;
 }
 
