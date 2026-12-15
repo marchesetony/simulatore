@@ -64,8 +64,10 @@ assert.ok(missing[0].instructions.length >= 3);
 assert.deepEqual(requiredTableAlerts(covered, [], retrievedAt), []);
 // The old page value (MIS1 only, not from TIME) does not count as covered.
 assert.equal(requiredTableAlerts(covered.map((item) => ({ ...item, officialIdentifier: "ARERA_MEASUREMENT_PAGE:MIS1" })), [], retrievedAt).length, 1);
-const december = requiredTableAlerts(covered, [], "2026-12-16T08:00:00.000Z");
-assert.equal(december.length, 1);
-assert.equal(december[0].year, 2027);
-assert.equal(december[0].reason, "NEXT_YEAR");
+// Tony (15/12/2026, punto 8): next year's table is not reported as missing before it applies; from 1 January it is.
+assert.deepEqual(requiredTableAlerts(covered, [], "2026-12-16T08:00:00.000Z"), []);
+const january = requiredTableAlerts(covered, [], "2027-01-02T08:00:00.000Z");
+assert.equal(january.length, 1);
+assert.equal(january[0].year, 2027);
+assert.equal(january[0].reason, "MISSING");
 console.log("required official tables: ok");

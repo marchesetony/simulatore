@@ -53,11 +53,13 @@ export function tableCoversYear(table: RequiredOfficialTable, approved: readonly
   return table.domains.every((domain) => approved.some((record) => record.componentCode === domain.componentCode && record.customerScope === domain.customerScope && record.normalizedUnit === domain.normalizedUnit && record.officialIdentifier.includes(table.identifierMark) && coversJanuary(record, year)));
 }
 
-/** "Azione richiesta": a required table with no approved value for this year; from 15 December also for next year. */
+/** "Azione richiesta": a required table with no approved value for the year in force. */
 export function requiredTableAlerts(approved: readonly RegulatoryValueRecord[], lastErrors: readonly string[], now: string): readonly RequiredTableAlert[] {
   const date = new Date(now);
   const year = date.getUTCFullYear();
-  const years = date.getUTCMonth() === 11 && date.getUTCDate() >= 15 ? [year, year + 1] : [year];
+  // Tony (15/12/2026, punto 8): next year's table is not reported as missing before it applies (1 January). The NEXT_YEAR reason
+  // stays in the type for the screen, which no longer receives it.
+  const years = [year];
   const alerts: RequiredTableAlert[] = [];
   for (const table of REQUIRED_OFFICIAL_TABLES) for (const wanted of years) {
     if (tableCoversYear(table, approved, wanted)) continue;

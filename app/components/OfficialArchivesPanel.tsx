@@ -35,7 +35,7 @@ type Pending =
 
 const when = (value: string | null) => value ? new Date(value).toLocaleString("it-IT", { timeZone: "Europe/Rome", dateStyle: "short", timeStyle: "short" }) : "mai";
 const decimal = (value: string) => value.replace(".", ",");
-const tone = (status: string) => status === "UP_TO_DATE" || status === "RESOLVED" || status === "VALIDATED" || status === "PUBLISHED" || status === "COVERED" || status === "ACQUIRED" ? "positive" : status === "NEVER_CHECKED" || status === "FILE_UPLOADED" || status === "AWAITING_PUBLICATION" ? "" : "negative";
+const tone = (status: string) => status === "UP_TO_DATE" || status === "RESOLVED" || status === "VALIDATED" || status === "PUBLISHED" || status === "COVERED" || status === "ACQUIRED" ? "positive" : status === "NEVER_CHECKED" || status === "NOT_YET_DUE" || status === "FILE_UPLOADED" || status === "AWAITING_PUBLICATION" ? "" : "negative";
 const COVERAGE_KIND_LABEL: Readonly<Record<string, string>> = { MISSING: "Dati mancanti", STALE: "Presenti ma non aggiornati", UNVERIFIED: "Dati non verificati", DIVERGENT: "Copie aziendali divergenti" };
 const MONTH_NAMES = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
 const periodText = (period: string) => /^\d{4}-\d{2}$/.test(period) ? `${MONTH_NAMES[Number(period.slice(5)) - 1]} ${period.slice(0, 4)}` : period;

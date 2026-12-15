@@ -74,6 +74,23 @@ assert.equal(isPlatformOwner({ tenantId: "tenant_piattaforma", role: "ANALYST" }
   assert.ok(OFFICIAL_CATALOG.every((entry) => entry.officialLink.startsWith("https://") && entry.instructions.length > 0 && entry.uploadPath.length > 0));
 }
 
+// --- Tony 15/12/2026, punto 8: dati futuri non ancora pubblicati non sono "mancanti"; dal 1° gennaio sì, con un solo alert ---------
+{
+  const r = repos();
+  const probes = { ARERA_TIT_TABLE5_REACTIVE: { covered: async (year) => (await publishedDocuments(r, "ARERA_TIT_TABLE5_REACTIVE")).some((doc) => doc.period === year) } };
+  const december = await runOfficialMonitor({ repositories: r, probes, now: "2026-12-16T06:00:00Z" });
+  const future = december.filter((check) => check.period === "2027");
+  assert.ok(future.length === 2 && future.every((check) => check.outcome === "NOT_YET_DUE" && check.alertId === null), "tabelle TIME e TIT 2027 non segnalate a dicembre");
+  assert.ok(!(await listAlerts(r)).some((alert) => alert.period === "2027"), "nessun alert per il 2027 prima del 1° gennaio");
+  const only = [{ code: "ARERA_TIT_TABLE5_REACTIVE", period: "2027", why: "test" }];
+  await runOfficialMonitor({ repositories: r, probes, now: "2027-01-01T06:00:00Z", only });
+  await runOfficialMonitor({ repositories: r, probes, now: "2027-01-16T06:00:00Z", only });
+  const january = (await listAlerts(r)).filter((alert) => alert.period === "2027");
+  assert.equal(january.length, 1, "dal 1° gennaio il dato in vigore che manca ha un solo alert");
+  const historical = await runOfficialMonitor({ repositories: r, probes, now: "2027-01-16T06:00:00Z", only: [{ code: "ARERA_TIT_TABLE5_REACTIVE", period: "2026", why: "test" }] });
+  assert.notEqual(historical[0].outcome, "NOT_YET_DUE", "un periodo passato non è mai \"futuro\"");
+}
+
 // --- Monitor: alert completi, nessun duplicato, esiti registrati -------------------------------------------------------
 {
   const r = repos();

@@ -29,11 +29,13 @@ export const CONTROL_ROOM_PATH = "Menu Stato sistema → Control Room Produttore
 export const OFFICIAL_CATALOG: readonly CatalogEntry[] = [
   {
     code: "GME_PUN_MONTH", source: "GME", periodKind: "MONTH", acquisition: "AUTOMATIC",
-    document: "PUN Index GME del mese: valore mensile unico e fasce F1, F2, F3 (€/MWh)",
+    // Tony (15/12/2026, punto 3): PUN Index GME mensile, prezzi medi F1/F2/F3 e parametro 300/05 sono tre serie distinte, ognuna
+    // dal proprio documento; nessuna si ricava da un'altra. Il parametro 300/05 non entra mai nell'archivio PUN.
+    document: "PUN Index GME del mese (€/MWh, Newsletter GME, Tabella 1) e prezzi medi per fasce F1, F2, F3 (€/MWh, PDF \"Prezzo medio per fasce\"): due documenti distinti",
     officialLink: "https://gme.mercatoelettrico.org/it-it/Home/Pubblicazioni/PrezzoMedioFasce",
     instructions: [
-      "Apri la pagina GME \"Prezzo medio per fasce\" (denominazione ufficiale dal 2025: PUN Index GME).",
-      "Verifica che il mese indicato sia pubblicato con il valore mensile e le fasce F1, F2, F3.",
+      "Apri la pagina GME \"Prezzo medio per fasce\": il PDF del mese riporta solo F1, F2, F3. Il valore mensile del PUN Index GME si legge dalla Newsletter GME (Tabella 1), non dalle fasce.",
+      "Verifica che il mese sia pubblicato in entrambi i documenti. Il \"Prezzo medio delibera 300/05\" è un parametro diverso e non sostituisce il PUN.",
       "Se è pubblicato, avvia l'aggiornamento da Stato sistema → Aggiorna dati ufficiali: il valore si legge solo dal GME, non si inserisce a mano.",
     ],
     uploadPath: "Menu Stato sistema → Aggiorna dati ufficiali → fonte PUN (nessun caricamento manuale: il PUN si legge solo dal GME)",
@@ -73,10 +75,13 @@ export const OFFICIAL_CATALOG: readonly CatalogEntry[] = [
   {
     code: "ARERA_TIME_TABLES", source: "ARERA", periodKind: "YEAR", acquisition: "MANUAL_UPLOAD",
     document: "Tabelle TIME (misura MIS1 INS-RAV + MIS1 RES, BT altri usi)",
-    officialLink: "https://www.arera.it/area-operatori/prezzi-e-tariffe/tariffa-per-il-servizio-di-misura",
+    // Verificato il 15/12/2026: la pagina "Tariffa per il servizio di misura" non pubblica l'Excel TIME 2024-2027; il file di
+    // ogni anno è sulla pagina "Tariffe trasmissione, distribuzione e misura - clienti domestici" (2026: 575/2025/R/eel).
+    officialLink: "https://www.arera.it/area-operatori/prezzi-e-tariffe/tariffe-trasmissione-distribuzione-e-misura-clienti-domestici",
+    linkByPeriod: { "2026": "https://www.arera.it/fileadmin/allegati/docs/25/575-2025-R-eel-TABELLE_TIME.xlsx" },
     instructions: [
-      "Apri la pagina ARERA \"Tariffa per il servizio di misura\".",
-      "Scarica il file Excel delle tabelle TIME della delibera in vigore, senza modificarlo.",
+      "Apri la pagina ARERA \"Tariffe trasmissione, distribuzione e misura - clienti domestici\" e individua la riga dell'anno.",
+      "Scarica il file Excel delle tabelle TIME della delibera di quell'anno (per il 2026: 575-2025-R-eel-TABELLE_TIME.xlsx), senza modificarlo.",
     ],
     uploadPath: "Menu Stato sistema → Azione richiesta: tabelle ARERA → Carica tabella",
   },
@@ -119,12 +124,15 @@ export const OFFICIAL_CATALOG: readonly CatalogEntry[] = [
   },
   {
     code: "ADM_EXCISE_RATES", source: "ADM", periodKind: "YEAR", acquisition: "MANUAL_VERIFICATION",
-    document: "Aliquote di accisa sull'energia elettrica (D.Lgs. 504/1995, Allegato I) e loro variazioni",
-    officialLink: "https://www.adm.gov.it/",
+    document: "Aliquote di accisa sull'energia elettrica (D.Lgs. 504/1995, Allegato I): tabella ADM \"Aliquote di imposta vigenti nel settore delle accise\", sezione \"Accise sull'energia elettrica\"",
+    // Tony (15/12/2026): fonte = PDF ADM "Aliquote nazionali", ultima versione verificata aggiornata al 07/06/2026 (sezione
+    // energia elettrica identica a quella del calcolo). Del PDF si usano solo le sezioni energia elettrica e, col motore gas,
+    // gas naturale. ADM aggiorna la tabella spesso per i carburanti: una nuova versione conta solo se cambia queste sezioni.
+    officialLink: "https://www.adm.gov.it/portale/-/aliquote-accisa-nazionali",
     instructions: [
-      "Apri il portale ADM, sezione accise sull'energia elettrica, e verifica se nell'anno sono cambiate le aliquote o gli scaglioni.",
-      "Non esiste ancora una lettura automatica da fonte ADM con formato verificato: la verifica è manuale.",
-      "Conferma la verifica nella Control Room; se le aliquote sono cambiate, l'aggiornamento del motore va richiesto.",
+      "Apri la pagina ADM \"Aliquote accisa nazionali\" e scarica il PDF \"Aliquote nazionali aggiornamento al …\" più recente.",
+      "Leggi solo la sezione \"Accise sull'energia elettrica\": abitazioni 0,0227 €/kWh; altri usi 0,0125 €/kWh sui primi 200.000 kWh del mese, 0,0075 €/kWh fino a 1.200.000 kWh, oltre 4.820,00 € mensili. Le variazioni sono evidenziate in giallo.",
+      "Se la sezione è invariata conferma la verifica nella Control Room; se è cambiata, l'aggiornamento del calcolo va richiesto. Le variazioni sui carburanti non contano.",
     ],
     uploadPath: `${CONTROL_ROOM_PATH} → archivio ADM → alert \"Accise\" → Conferma verifica`,
   },

@@ -37,6 +37,22 @@ export function testAreaRefreshSource(body: unknown): OfficialRefreshSource {
   return source as OfficialRefreshSource;
 }
 
+/**
+ * Metadata of the two audit events, in the form the runtime audit accepts (lib/persistence/audit.ts, safeMetadata): flat
+ * values, no key that names an error, a document, a request or a session. Diagnosis 15/12/2026: the route sent
+ * `errorCount` (also as null on the STARTED event) and the audit refused the whole event with AUDIT_REDACTION_REQUIRED, so
+ * no source ever started. The audit is not weakened: only the number of failures is renamed `failureCount`.
+ */
+export function testAreaAuditMetadata(event: Parameters<TestAreaRefreshDependencies["audit"]>[0]): Readonly<Record<string, string | number>> {
+  return {
+    source: event.source,
+    tenantId: event.tenantId,
+    ...(event.outcome !== undefined ? { outcome: event.outcome } : {}),
+    ...(event.status !== undefined ? { status: event.status.slice(0, 64) } : {}),
+    ...(event.errorCount !== undefined ? { failureCount: event.errorCount } : {}),
+  };
+}
+
 export function testAreaRefreshOutcome(status: string): TestAreaRefreshOutcome {
   return status === "SUCCESS" ? "RIUSCITA" : status === "PARTIAL_FAILURE" ? "PARZIALE" : "FALLITA";
 }

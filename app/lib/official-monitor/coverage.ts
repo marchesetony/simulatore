@@ -166,7 +166,9 @@ export function formatPeriods(periods: readonly string[]): string {
 function expectedPeriods(latest: Latest, now: string): readonly string[] {
   const local = new Date(new Date(now).toLocaleString("en-US", { timeZone: "Europe/Rome" }));
   const year = local.getFullYear(); const month = local.getMonth() + 1; const day = local.getDate();
-  if (latest === "YEAR") return month === 12 && day >= 15 ? [String(year), String(year + 1)] : [String(year)];
+  // Tony (15/12/2026, punto 8): next year's tables are not expected before they apply (1 January); before then their absence is
+  // not a missing datum. Earlier the window opened on 15 December.
+  if (latest === "YEAR") return [String(year)];
   // Tony (17/11/2026): PUN and PSV are expected only inside the six operational months the calculations read (the same
   // window as operationalMarketView); the previous month only from the 15th, after the GME check of the 5th–14th.
   if (latest === "MARKET_WINDOW") { const months = [...operationalMarketMonths(romeToday(new Date(now)))].reverse(); return day >= 15 ? months : months.slice(0, -1); }

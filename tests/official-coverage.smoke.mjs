@@ -101,10 +101,13 @@ const adm = component("ADM:EXCISE");
 assert.equal(adm.lastAvailable, "2026"); assert.deepEqual(adm.issues.map((issue) => `${issue.kind}/${issue.severity}`), ["UNVERIFIED/INFO"]);
 const verified = computeCoverage({ now: NOW, copies, publications, checks: [], alerts: [{ code: "ADM_EXCISE_RATES", period: "2026", status: "RESOLVED" }] });
 assert.equal(verified.archives.find((archive) => archive.source === "ADM").status, "COMPLETE");
+// Tony (15/12/2026, punto 8): in December next year's data are not yet in force, so they are not "missing"; from 1 January they are.
 const december = computeCoverage({ now: "2026-12-20T10:00:00Z", copies, publications, checks: [], alerts: [] });
-const adm27 = december.archives.find((archive) => archive.source === "ADM").components[0].issues.find((issue) => issue.kind === "MISSING");
+assert.ok(!december.alerts.some((issue) => issue.periods.includes("2027")), "nessun dato 2027 segnalato prima del 1° gennaio");
+const january = computeCoverage({ now: "2027-01-05T10:00:00Z", copies, publications, checks: [], alerts: [] });
+const adm27 = january.archives.find((archive) => archive.source === "ADM").components[0].issues.find((issue) => issue.kind === "MISSING");
 assert.deepEqual([adm27.periods, adm27.severity], [["2027"], "CRITICAL"]); assert.match(adm27.detail, /non determinabili/);
-assert.ok(december.archives.find((archive) => archive.source === "ARERA").components.find((item) => item.key === "ARERA:TIT_TABLE5").issues.some((issue) => issue.kind === "MISSING" && issue.periods.includes("2027")));
+assert.ok(january.archives.find((archive) => archive.source === "ARERA").components.find((item) => item.key === "ARERA:TIT_TABLE5").issues.some((issue) => issue.kind === "MISSING" && issue.periods.includes("2027")));
 
 // Un archivio non è "completo" solo perché un documento è pubblicato; alert ordinati dal più grave; conteggi per tipo.
 assert.notEqual(report.archives.find((archive) => archive.source === "ARERA").status, "COMPLETE");

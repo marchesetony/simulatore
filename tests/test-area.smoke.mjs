@@ -9,7 +9,8 @@ import { authorizePrincipal } from "../app/lib/auth/authorization.ts";
 import { SupabaseServerSessionAdapter, createProductionSession } from "../app/lib/production/supabase.ts";
 import { switchProductionContext } from "../app/lib/production/context-switch.ts";
 import { renderReceiptProposal } from "../app/lib/export/receipt-pdf.ts";
-import { refreshTestAreaOfficialSource, testAreaRefreshOutcome } from "../app/lib/access/test-area-refresh.ts";
+import { refreshTestAreaOfficialSource, testAreaAuditMetadata, testAreaRefreshOutcome } from "../app/lib/access/test-area-refresh.ts";
+import { createAuditEvent } from "../app/lib/persistence/audit.ts";
 import { readFile } from "node:fs/promises";
 import { parseProposalPresentation } from "../app/lib/proposal/presentation.ts";
 
@@ -237,6 +238,18 @@ const switchTo = (client, who, target) => switchProductionContext(client, { prin
   const before = calls.length;
   await rejects(refreshTestAreaOfficialSource(deps({ audit: async () => { throw new Error("AUDIT_DOWN"); } }), platformOwner, { source: "pun" }), "AUDIT_DOWN", "NO_AUDIT_NO_REFRESH");
   ok(calls.length === before, "NOTHING_RUN_WITHOUT_AUDIT");
+
+  // Diagnosis 15/12/2026 (AUDIT_REDACTION_REQUIRED in the Area di Prova): the events go through the real runtime audit. The old
+  // metadata (key `errorCount`, also null on STARTED) is refused by the audit, which stays as strict as before; the new one passes.
+  const auditOf = (metadata) => createAuditEvent({ tenantId: PLATFORM_TENANT_ID, principal: platformOwner, action: "TEST_AREA_OFFICIAL_REFRESH_STARTED", resourceType: "OFFICIAL_DATA", resourceId: TEST_AREA_TENANT_ID, outcome: "ALLOWED", correlationId: "foundation-test_area_official_refresh_started", metadata });
+  assert.throws(() => auditOf({ source: "pun", tenantId: TEST_AREA_TENANT_ID, outcome: null, status: null, errorCount: null }), /AUDIT_REDACTION_REQUIRED/, "OLD_METADATA_REPRODUCES_AUDIT_REDACTION_REQUIRED");
+  for (const event of audits) {
+    const recorded = auditOf(testAreaAuditMetadata(event));
+    ok(recorded.metadata.source === event.source && recorded.metadata.tenantId === TEST_AREA_TENANT_ID && !("errorCount" in recorded.metadata), `AUDIT_ACCEPTS_${event.action}_${event.source}`);
+    if (event.action.endsWith("COMPLETED")) ok(recorded.metadata.failureCount === event.errorCount && recorded.metadata.outcome === event.outcome, `AUDIT_KEEPS_OUTCOME_AND_FAILURES_${event.source}`);
+  }
+  assert.throws(() => auditOf({ errorCount: 1 }), /AUDIT_REDACTION_REQUIRED/, "AUDIT_NOT_WEAKENED");
+  ok(/metadata: testAreaAuditMetadata\(event\)/.test(await readFile("app/api/access/test-area/official-refresh/route.ts", "utf8")), "ROUTE_USES_THE_AUDITED_METADATA");
 
   // Same ordinary procedure as the Control Room refresh, and the screen never sends a tenant.
   const route = await readFile("app/api/system/official-refresh/route.ts", "utf8");

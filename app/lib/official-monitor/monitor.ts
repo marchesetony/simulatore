@@ -34,7 +34,8 @@ export interface OfficialAlert {
   readonly history: readonly { readonly at: string; readonly status: AlertStatus; readonly note: string }[];
 }
 
-export type CheckOutcome = "COVERED" | "ACQUIRED" | "FAILED" | "MANUAL_REQUIRED";
+/** NOT_YET_DUE: the period is not yet in force (e.g. next year's tables before 1 January); absent data is not reported. */
+export type CheckOutcome = "COVERED" | "ACQUIRED" | "FAILED" | "MANUAL_REQUIRED" | "NOT_YET_DUE";
 export interface OfficialCheck { readonly checkId: string; readonly code: OfficialDocumentCode; readonly period: string; readonly at: string; readonly why: string; readonly outcome: CheckOutcome; readonly detail: string; readonly alertId: string | null }
 
 /** What the monitor needs from the rest of the app for one document: is it in the archive, and how to try to get it. */
@@ -87,11 +88,27 @@ async function logCheck(repositories: MonitorRepositories, check: Omit<OfficialC
   return payload;
 }
 
+/**
+ * Tony (15/12/2026, punto 8): dati futuri non ancora pubblicati non si segnalano come mancanti. A year or month after the
+ * current one (Europe/Rome calendar) is not yet in force: if the archive lacks it, the check is logged without an alert. From
+ * the first day the period applies, the ordinary check raises the one alert as before. Past periods are never "future".
+ */
+export function periodNotYetInForce(period: string, now: string): boolean {
+  const local = new Date(new Date(now).toLocaleString("en-US", { timeZone: "Europe/Rome" }));
+  const year = local.getFullYear(); const month = `${year}-${String(local.getMonth() + 1).padStart(2, "0")}`;
+  if (/^\d{4}$/.test(period)) return Number(period) > year;
+  if (/^\d{4}-\d{2}$/.test(period)) return period > month;
+  return false;
+}
+
 async function runOne(repositories: MonitorRepositories, probes: DocumentProbes, due: DueCheck, now: string): Promise<OfficialCheck> {
   const entry = catalogEntry(due.code);
   const probe = probes[due.code];
   const base = { code: due.code, period: due.period, at: now, why: due.why };
+  const notYetDue = periodNotYetInForce(due.period, now);
+  const waiting = () => logCheck(repositories, { ...base, outcome: "NOT_YET_DUE", detail: "periodo non ancora in vigore: se il documento non è ancora pubblicato non è un dato mancante", alertId: null });
   if (entry.acquisition === "MANUAL_VERIFICATION") {
+    if (notYetDue) return waiting();
     const existing = await repositories.alerts.get(OFFICIAL_MONITOR_TENANT, alertIdFor(due.code, due.period));
     if ((existing?.payload as OfficialAlert | undefined)?.status === "RESOLVED") return logCheck(repositories, { ...base, outcome: "COVERED", detail: "verifica manuale già confermata per il periodo", alertId: null });
     const alert = await upsertAlert(repositories, { code: due.code, period: due.period, reason: "nessuna fonte ufficiale con formato verificato per l'acquisizione automatica: serve la verifica manuale", now });
@@ -102,6 +119,7 @@ async function runOne(repositories: MonitorRepositories, probes: DocumentProbes,
     await setAlertStatus(repositories, due.code, due.period, "RESOLVED", "documento presente in archivio", now);
     return logCheck(repositories, { ...base, outcome: "COVERED", detail: "documento del periodo già presente e verificato", alertId: null });
   }
+  if (notYetDue && entry.acquisition !== "AUTOMATIC") return waiting();
   let errors: readonly string[] = [];
   if (entry.acquisition === "AUTOMATIC" && probe?.acquire) {
     const attempt = await probe.acquire(due.period).catch((error: unknown) => ({ ok: false, errors: [error instanceof Error ? error.message : "ACQUISITION_FAILED"] }));
@@ -116,6 +134,7 @@ async function runOne(repositories: MonitorRepositories, probes: DocumentProbes,
   } else {
     errors = ["documento assente dall'archivio: va scaricato dalla fonte ufficiale e caricato a mano"];
   }
+  if (notYetDue) return waiting();
   const reason = errors.slice(0, 3).map((error) => error.replace(/[\r\n\t]+/g, " ").slice(0, 200)).join("; ");
   const alert = await upsertAlert(repositories, { code: due.code, period: due.period, reason, now });
   return logCheck(repositories, { ...base, outcome: entry.acquisition === "AUTOMATIC" ? "FAILED" : "MANUAL_REQUIRED", detail: reason, alertId: alert.alertId });

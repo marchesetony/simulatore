@@ -4,7 +4,7 @@ import { accessError } from "../../../../lib/access/api";
 import { recordMutationAudit } from "../../../../lib/auth/mutation-audit";
 import { runtimeRepositories } from "../../../../lib/persistence/adapter";
 import { runOfficialRefreshSource } from "../../../../lib/automation/official-refresh-sources";
-import { refreshTestAreaOfficialSource } from "../../../../lib/access/test-area-refresh";
+import { refreshTestAreaOfficialSource, testAreaAuditMetadata } from "../../../../lib/access/test-area-refresh";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -21,7 +21,7 @@ export async function POST(request: Request): Promise<Response> {
     const result = await refreshTestAreaOfficialSource({
       companies: repositories.companies,
       run: (source, tenantId) => runOfficialRefreshSource(source, tenantId, repositories),
-      audit: (event) => recordMutationAudit({ principal, action: event.action, resourceType: "OFFICIAL_DATA", resourceId: event.tenantId, metadata: { source: event.source, tenantId: event.tenantId, outcome: event.outcome ?? null, status: event.status ?? null, errorCount: event.errorCount ?? null } }),
+      audit: (event) => recordMutationAudit({ principal, action: event.action, resourceType: "OFFICIAL_DATA", resourceId: event.tenantId, metadata: testAreaAuditMetadata(event) }),
     }, principal, body);
     return Response.json({ refresh: result }, { headers: { "cache-control": "no-store, private" } });
   } catch (error) { return accessError(error); }
