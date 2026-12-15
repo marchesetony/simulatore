@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { activeServiceJob, MANUAL_COMMANDS, serviceTriggerConfig, triggerServiceJob } from "../app/lib/official-monitor/service-trigger.ts";
+import { activeServiceJob, commandLease, MANUAL_COMMANDS, punMonthReadings, serviceTriggerConfig, triggerServiceJob } from "../app/lib/official-monitor/service-trigger.ts";
 import { officialDataOverview } from "../app/lib/official-monitor/service-overview.ts";
 
 // Control Room → Dati ufficiali, comandi manuali (Tony 23/11/2026): the server starts the service's job with a secret the browser
@@ -25,7 +25,32 @@ for (const [command, query] of [["gme", "job=gme"], ["arera", "job=regulatory&sc
   assert.equal(calls.at(-1).auth, `Bearer ${SECRET}`); assert.equal(calls.at(-1).redirect, "error");
   assert.ok(!JSON.stringify(result).includes(SECRET), "the secret never travels back");
 }
-assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna"]);
+assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna", "pun-area-prova"]);
+
+// 2b. Tony 15/12/2026, «Prova a vuoto PUN» (Area di Prova): the service's job gme-area-prova, with no other parameter (the service
+// fixes the destination), under the GME lease; the panel receives mode, destination and documented months, never the secret.
+{
+  const months = [
+    { month: "2026-10", state: "READY_DRY_RUN", monthly: { value: 230.82, newsletter: "208", url: "https://www.mercatoelettrico.org/n208.pdf", sha256: "a".repeat(64) }, bands: { f1: 240.1, f2: 230.2, f3: 220.3, hours: [1, 2, 3], url: "https://gme.mercatoelettrico.org/fasce-ottobre.pdf", sha256: "b".repeat(64) }, tenants: [{ tenantId: "tenant_area-prova", outcome: "WOULD_PUBLISH_IF_CHANGED" }], errors: [] },
+    { month: "2026-11", state: "INCOMPLETE", monthly: null, bands: { f1: 120.1, f2: 130.2, f3: 110.3, hours: [], url: "https://gme.mercatoelettrico.org/fasce-novembre.pdf", sha256: "c".repeat(64) }, tenants: [], errors: ["GME_NEWSLETTER_NOT_PUBLISHED_YET"] },
+    { month: "rotto", state: "X" },
+  ];
+  const result = await triggerServiceJob({ command: "pun-area-prova", config, fetchImpl: service(ok("OK", { mode: "DRY_RUN", tenant: "tenant_area-prova", months, downloads: [{ url: "x", sha256: "y" }] })) });
+  assert.equal(calls.at(-1).url, "https://servizio.example/api/run?job=gme-area-prova", "nessun tenant, mese o altro parametro");
+  assert.equal(calls.at(-1).auth, `Bearer ${SECRET}`);
+  assert.equal(result.status, "COMPLETED"); assert.equal(result.mode, "DRY_RUN"); assert.equal(result.tenant, "tenant_area-prova"); assert.match(result.message, /modalità prova/);
+  assert.deepEqual(result.months.map((row) => row.month), ["2026-10", "2026-11"], "mesi validi soltanto");
+  assert.deepEqual(result.months[0].monthly, { value: 230.82, newsletter: "208", url: "https://www.mercatoelettrico.org/n208.pdf" }, "PUN Index dalla Newsletter, distinto dalle fasce");
+  assert.deepEqual(result.months[0].bands, { f1: 240.1, f2: 230.2, f3: 220.3, url: "https://gme.mercatoelettrico.org/fasce-ottobre.pdf" });
+  assert.equal(result.months[1].monthly, null, "novembre senza Newsletter: nessun valore provvisorio");
+  assert.ok(!JSON.stringify(result).includes(SECRET) && !JSON.stringify(result).includes("sha256"), "niente segreto né dati superflui");
+  assert.equal(commandLease("pun-area-prova"), "gme", "stesso turno del lavoro GME"); assert.equal(commandLease("terna"), "regulatory");
+  const published = await triggerServiceJob({ command: "pun-area-prova", config, fetchImpl: service(ok("OK", { mode: "PUBLISH", tenant: "tenant_area-prova", months: [] })) });
+  assert.match(published.message, /PUBBLICAZIONE/, "una pubblicazione non è mai descritta come prova");
+  const ordinary = await triggerServiceJob({ command: "gme", config, fetchImpl: service(ok("OK", { mode: "DRY_RUN", months })) });
+  assert.equal(ordinary.months, undefined, "i comandi ordinari restano come prima");
+  assert.deepEqual(punMonthReadings(null), []);
+}
 
 // 3. Outcomes in Italian: anomalies, already running, refused, unreachable, still running.
 const partial = await triggerServiceJob({ command: "terna", config, fetchImpl: service(ok("PARTIAL", { errors: ["tenant_x TERNA_CAPACITY:2026Q4:TERNA_CAPACITY_VALUE_NOT_FOUND"] })) });

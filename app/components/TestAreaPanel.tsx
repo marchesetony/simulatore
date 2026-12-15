@@ -51,6 +51,7 @@ export default function TestAreaPanel() {
         : <div className="button-row"><button className="button secondary" type="button" onClick={() => setConfirming(true)}>Attiva l&apos;Area di Prova</button></div> : null}
       {actionError ? <p className="warning-text" role="alert">{actionError}</p> : null}
       {area.ready ? <TestAreaOfficialRefresh /> : null}
+      {area.ready ? <TestAreaPunDryRun /> : null}
     </section> : null}
   </div>;
 }
@@ -92,6 +93,45 @@ function TestAreaOfficialRefresh() {
       ? <div className="warning-text">Aggiorni i dati ufficiali di <strong>Area di Prova ({TEST_AREA_TENANT_ID})</strong> e di nessun&apos;altra azienda. Fonti: {REFRESH_SOURCES.map((item) => item.label).join("; ")}.<div className="button-row"><button className="button primary" type="button" onClick={() => void start()}>Confermo, aggiorna</button><button className="button secondary" type="button" onClick={() => setConfirming(false)}>Annulla</button></div></div>
       : <div className="button-row"><button className="button secondary" type="button" disabled={running} onClick={() => setConfirming(true)}>{running ? "Aggiornamento in corso" : "Aggiorna dati ufficiali dell'Area di Prova"}</button></div>}
     {runs ? <ul className="plain-list test-area-refresh-list">{REFRESH_SOURCES.map((item) => { const run = runs[item.id]; return <li key={item.id} data-state={run?.state}><strong>{item.label}</strong>: {run ? RUN_LABEL[run.state] : ""}{run?.detail ? <small> — {run.detail}</small> : null}</li>; })}</ul> : null}
+  </div>;
+}
+
+/**
+ * Tony (15/12/2026, «Prova a vuoto PUN»): asks the official data service, from the server, to read the PUN Index GME monthly
+ * (Newsletter, Tabella 1) and the F1/F2/F3 bands for the Area di Prova. The service fixes the destination and, without its own
+ * switch, publishes nothing: the panel shows the mode the service declares, months, documents and documented values.
+ */
+type PunReading = { readonly month: string; readonly state: string; readonly monthly: { readonly value: number; readonly newsletter: string | null; readonly url: string } | null; readonly bands: { readonly f1: number; readonly f2: number; readonly f3: number; readonly url: string } | null; readonly errors: readonly string[] };
+type PunDryRun = { readonly status: string; readonly outcome: string | null; readonly message: string; readonly errors: readonly unknown[]; readonly mode?: string | null; readonly tenant?: string | null; readonly months?: readonly PunReading[] };
+const euro = (value: number) => value.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 5 });
+const errorText = (item: unknown) => { if (typeof item === "string") return item; const error = item as { message?: string; code?: string; scope?: string | null }; return `${error?.scope ? `${error.scope}: ` : ""}${error?.message ?? error?.code ?? ""}`; };
+
+function TestAreaPunDryRun() {
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<PunDryRun | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  async function start() {
+    setRunning(true); setFailure(null); setResult(null);
+    try { setResult(await requestJson<PunDryRun>("/api/system/official-data/run", { method: "POST", body: JSON.stringify({ command: "pun-area-prova" }) })); }
+    catch (cause) { setFailure(message(cause)); }
+    finally { setRunning(false); }
+  }
+  const published = result?.mode === "PUBLISH";
+  return <div className="test-area-refresh">
+    <h4>Prova a vuoto PUN (servizio dati ufficiali)</h4>
+    <p>Il servizio dati ufficiali legge dai documenti GME il PUN Index mensile (Newsletter, Tabella 1) e i prezzi F1/F2/F3, solo per l&apos;Area di Prova, e mostra cosa pubblicherebbe. Non scrive valori PUN né approvazioni: registra solo il proprio rapporto di esecuzione.</p>
+    <div className="button-row"><button className="button secondary" type="button" disabled={running} onClick={() => void start()}>{running ? "Prova in corso" : "Prova a vuoto PUN"}</button></div>
+    {failure ? <p className="warning-text" role="alert">{failure}</p> : null}
+    {result ? <div>
+      <p className={published ? "warning-text" : "muted"}>{published ? "ATTENZIONE: il servizio ha risposto in modalità PUBBLICAZIONE (interruttore attivo)." : result.mode === "DRY_RUN" ? "Modalità del servizio: prova a vuoto, nulla pubblicato." : ""} {result.message}{result.tenant ? ` Destinatario fissato dal servizio: ${result.tenant}.` : ""}</p>
+      {result.months?.length ? <table className="data-table"><thead><tr><th>Mese</th><th>PUN Index GME (€/MWh)</th><th>F1 / F2 / F3 (€/MWh)</th><th>Esito</th></tr></thead><tbody>
+        {result.months.map((row) => <tr key={row.month}><td>{row.month}</td>
+          <td>{row.monthly ? <>{euro(row.monthly.value)} <small><a href={row.monthly.url} target="_blank" rel="noreferrer">Newsletter{row.monthly.newsletter ? ` n. ${row.monthly.newsletter}` : ""}</a></small></> : "non documentato"}</td>
+          <td>{row.bands ? <>{euro(row.bands.f1)} / {euro(row.bands.f2)} / {euro(row.bands.f3)} <small><a href={row.bands.url} target="_blank" rel="noreferrer">PDF fasce</a></small></> : "non disponibili"}</td>
+          <td>{row.state}{row.errors.length ? <small> — {row.errors.join(" · ")}</small> : null}</td></tr>)}
+      </tbody></table> : null}
+      {result.errors.length ? <p className="muted">Anomalie: {result.errors.map(errorText).filter(Boolean).slice(0, 8).join(" · ")}</p> : null}
+    </div> : null}
   </div>;
 }
 

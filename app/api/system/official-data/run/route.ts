@@ -2,14 +2,14 @@ import { isPlatformOwner } from "../../../../lib/access/service";
 import { requestPrincipal } from "../../../../lib/auth/request";
 import { runtimeRepositories } from "../../../../lib/persistence/adapter";
 import { describeServiceError } from "../../../../lib/official-monitor/service-overview";
-import { activeServiceJob, isManualCommand, MANUAL_COMMANDS, serviceTriggerConfig, triggerServiceJob } from "../../../../lib/official-monitor/service-trigger";
+import { activeServiceJob, commandLease, isManualCommand, serviceTriggerConfig, triggerServiceJob } from "../../../../lib/official-monitor/service-trigger";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 /**
  * Control Room → Dati ufficiali, comandi manuali (Tony 23/11/2026): «Aggiorna GME», «Aggiorna ARERA», «Aggiorna Terna».
- * POST { command: "gme" | "arera" | "terna" }. Only the producer (ADMIN of tenant_piattaforma, from the session). The call to the
+ * POST { command: "gme" | "arera" | "terna" | "pun-area-prova" } (the last one: «Prova a vuoto PUN» of the Area di Prova, Tony 15/12/2026). Only the producer (ADMIN of tenant_piattaforma, from the session). The call to the
  * independent service happens here, on the server, with a secret the browser never sees; the service stays in its own mode
  * (test mode: nothing is published) and a job already running is never started again.
  */
@@ -24,7 +24,7 @@ export async function POST(request: Request): Promise<Response> {
   const command = body.command;
   const config = serviceTriggerConfig();
   if (!config) return fail(503, "OFFICIAL_SERVICE_NOT_CONNECTED", "Comandi non attivi: il collegamento tra Simulatore e servizio dati ufficiali non è configurato in questo ambiente.");
-  const active = await activeServiceJob(runtimeRepositories().officialServiceLocks, MANUAL_COMMANDS[command].job, new Date().toISOString()).catch(() => null);
+  const active = await activeServiceJob(runtimeRepositories().officialServiceLocks, commandLease(command), new Date().toISOString()).catch(() => null);
   if (active) return Response.json({ command, status: "ALREADY_RUNNING", outcome: null, message: "Il servizio sta già eseguendo questo aggiornamento: attendi la fine.", errors: [] }, { headers });
   const result = await triggerServiceJob({ command, config });
   // The outcome travels in the body (COMPLETED, RUNNING, ALREADY_RUNNING, FAILED): the panel shows it as it is.

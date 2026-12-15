@@ -12,7 +12,15 @@ export const MANUAL_COMMANDS = {
   gme: { job: "gme", scope: null, label: "Aggiorna GME", source: "GME" },
   arera: { job: "regulatory", scope: "arera", label: "Aggiorna ARERA", source: "ARERA" },
   terna: { job: "regulatory", scope: "terna", label: "Aggiorna Terna", source: "TERNA" },
+  /**
+   * Tony 15/12/2026 («Prova a vuoto PUN», Control Room → Area di Prova): the service's manual job gme-area-prova. The service fixes
+   * the destination (tenant_area-prova, checked as PROVA) and refuses any parameter; it writes PUN values only with its own switch
+   * OFFICIAL_DATA_TEST_AREA_PUN=publish, absent today, so the run reads and checks only. It shares the lease of the GME job.
+   */
+  "pun-area-prova": { job: "gme-area-prova", scope: null, label: "Prova a vuoto PUN", source: "GME" },
 } as const;
+/** The service lease a command uses: the Area di Prova job runs under the GME job's lease. */
+export const commandLease = (command: ManualCommand): string => MANUAL_COMMANDS[command].job === "gme-area-prova" ? "gme" : MANUAL_COMMANDS[command].job;
 export type ManualCommand = keyof typeof MANUAL_COMMANDS;
 export const isManualCommand = (value: unknown): value is ManualCommand => typeof value === "string" && Object.prototype.hasOwnProperty.call(MANUAL_COMMANDS, value);
 
@@ -40,7 +48,29 @@ export async function activeServiceJob(locks: TenantRecordRepository<unknown>, j
 }
 
 export type TriggerStatus = "COMPLETED" | "ALREADY_RUNNING" | "RUNNING" | "FAILED";
-export interface TriggerResult { readonly command: ManualCommand; readonly status: TriggerStatus; readonly outcome: string | null; readonly message: string; readonly errors: readonly string[] }
+/** One month of the PUN read by the service for the Area di Prova: documented values and their GME documents, nothing else. */
+export interface PunMonthReading {
+  readonly month: string; readonly state: string;
+  readonly monthly: { readonly value: number; readonly newsletter: string | null; readonly url: string } | null;
+  readonly bands: { readonly f1: number; readonly f2: number; readonly f3: number; readonly url: string } | null;
+  readonly errors: readonly string[];
+}
+export interface TriggerResult { readonly command: ManualCommand; readonly status: TriggerStatus; readonly outcome: string | null; readonly message: string; readonly errors: readonly string[]; readonly mode?: string | null; readonly tenant?: string | null; readonly months?: readonly PunMonthReading[] }
+
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const text = (value: unknown): string | null => typeof value === "string" ? value.slice(0, 300) : null;
+/** The months of the service's answer, reduced to what the panel shows (no document bytes, no secret). */
+export function punMonthReadings(value: unknown): readonly PunMonthReading[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 12).flatMap((item): PunMonthReading[] => {
+    const row = item as { month?: unknown; state?: unknown; monthly?: { value?: unknown; newsletter?: unknown; url?: unknown } | null; bands?: { f1?: unknown; f2?: unknown; f3?: unknown; url?: unknown } | null; errors?: unknown };
+    const month = text(row?.month); if (!month || !/^\d{4}-\d{2}$/.test(month)) return [];
+    const monthly = row.monthly && finite(row.monthly.value) && text(row.monthly.url) ? { value: row.monthly.value, newsletter: text(row.monthly.newsletter), url: text(row.monthly.url)! } : null;
+    const bands = row.bands && finite(row.bands.f1) && finite(row.bands.f2) && finite(row.bands.f3) && text(row.bands.url) ? { f1: row.bands.f1, f2: row.bands.f2, f3: row.bands.f3, url: text(row.bands.url)! } : null;
+    const errors = Array.isArray(row.errors) ? row.errors.filter((error): error is string => typeof error === "string").slice(0, 10) : [];
+    return [{ month, state: text(row.state) ?? "", monthly, bands, errors }];
+  });
+}
 
 const OUTCOME_MESSAGE: Readonly<Record<string, string>> = {
   OK: "Esecuzione completata senza anomalie (modalità prova: nulla è stato pubblicato).",
@@ -54,7 +84,7 @@ const HTTP_MESSAGE: Readonly<Record<number, string>> = {
 
 /** In-flight commands of this server instance, so a double click does not reach the service twice. */
 const inFlight = new Set<string>();
-export const commandKey = (command: ManualCommand) => MANUAL_COMMANDS[command].job;
+export const commandKey = (command: ManualCommand) => commandLease(command);
 
 /**
  * Starts one command and waits for the service's answer up to `timeoutMs`; a longer run keeps going on the service and is shown as
@@ -71,12 +101,16 @@ export async function triggerServiceJob(input: { readonly command: ManualCommand
   if (spec.scope) url.searchParams.set("scope", spec.scope);
   try {
     const response = await (input.fetchImpl ?? fetch)(url.toString(), { method: "GET", redirect: "error", cache: "no-store", headers: { authorization: `Bearer ${config.secret}` }, signal: AbortSignal.timeout(input.timeoutMs ?? 50_000) });
-    const body = await response.json().catch(() => null) as { readonly outcome?: unknown; readonly errors?: unknown; readonly error?: unknown } | null;
+    const body = await response.json().catch(() => null) as { readonly outcome?: unknown; readonly errors?: unknown; readonly error?: unknown; readonly mode?: unknown; readonly tenant?: unknown; readonly months?: unknown } | null;
+    // The Area di Prova command carries the service's mode, its fixed destination and the months it read.
+    const reading = command === "pun-area-prova" ? { mode: text(body?.mode), tenant: text(body?.tenant), months: punMonthReadings(body?.months) } : {};
     const outcome = typeof body?.outcome === "string" ? body.outcome : null;
     const errors = Array.isArray(body?.errors) ? body!.errors.filter((item): item is string => typeof item === "string").slice(0, 50) : typeof body?.error === "string" ? [body.error] : [];
     if (outcome === "ALREADY_RUNNING") return { command, status: "ALREADY_RUNNING", outcome, message: "Il servizio sta già eseguendo questo aggiornamento: attendi la fine.", errors: [] };
-    if (response.status === 200 && (outcome === "OK" || outcome === "PARTIAL")) return { command, status: "COMPLETED", outcome, message: OUTCOME_MESSAGE[outcome], errors };
-    if (outcome === "FAILED") return { command, status: "FAILED", outcome, message: OUTCOME_MESSAGE.FAILED, errors };
+    // The service's own mode decides: a run that published is never described as a test run.
+    const published = "mode" in reading && reading.mode === "PUBLISH";
+    if (response.status === 200 && (outcome === "OK" || outcome === "PARTIAL")) return { command, status: "COMPLETED", outcome, message: published ? "Esecuzione completata in modalità PUBBLICAZIONE: il servizio ha scritto i valori documentati." : OUTCOME_MESSAGE[outcome], errors, ...reading };
+    if (outcome === "FAILED") return { command, status: "FAILED", outcome, message: OUTCOME_MESSAGE.FAILED, errors, ...reading };
     return { command, status: "FAILED", outcome, message: HTTP_MESSAGE[response.status] ?? `Il servizio ha risposto con un errore (HTTP ${response.status}).`, errors };
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
