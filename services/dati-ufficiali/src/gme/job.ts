@@ -13,6 +13,7 @@ import { fetchDocument, type FetchedDocument, type OfficialFetch } from "../offi
 import { GME_NEWSLETTER_CHART_SOURCE_ID, GME_NEWSLETTER_SOURCE_ID, resolveMonthNewsletter } from "./newsletter";
 import { raiseAnomaly, recordCheck, resolveAnomaly, type ServiceMode } from "../status";
 import { SERVICE_ACTOR } from "../identity";
+import { TEST_AREA_TENANT_ID } from "../test-area";
 import { GME_PUNOP_300_MEANING, GME_PUNOP_300_PAGE, GME_PUNOP_300_SERIES_ID, findPunopPdf, readPunopPdf } from "./punop";
 
 /**
@@ -205,7 +206,19 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
    * "ALL" or a list of months; it writes only the replacement of computed monthly values (and conserves their documents), even
    * in test mode. Anything else of the service stays as the mode says.
    */
-  readonly replaceMonths?: "ALL" | readonly string[] | null }): Promise<readonly MonthResult[]> {
+  readonly replaceMonths?: "ALL" | readonly string[] | null;
+  /**
+   * Tony (15/12/2026, «PUN Index mensile solo nell'Area di Prova»): a run for the Area di Prova alone. The tenants must be exactly
+   * [tenant_area-prova]; the platform monitor (checks and alerts of tenant_piattaforma) is not written, the 300/05 parameter is
+   * read and checked but not conserved, and no replacement of computed values is possible. Documents of the PUN are conserved.
+   */
+  readonly testAreaOnly?: boolean }): Promise<readonly MonthResult[]> {
+  if (input.testAreaOnly && (input.tenants.length !== 1 || input.tenants[0] !== TEST_AREA_TENANT_ID || input.replaceDerived || input.replaceMonths)) throw new Error("TEST_AREA_RUN_SCOPE_INVALID");
+  type MonitorWrites = { readonly recordCheck: (...args: Parameters<typeof recordCheck>) => Promise<unknown>; readonly raiseAnomaly: (...args: Parameters<typeof raiseAnomaly>) => Promise<string | null>; readonly resolveAnomaly: (...args: Parameters<typeof resolveAnomaly>) => Promise<unknown> };
+  const status: MonitorWrites = input.testAreaOnly
+    ? { recordCheck: async () => undefined, raiseAnomaly: async () => null, resolveAnomaly: async () => undefined }
+    : { recordCheck, raiseAnomaly, resolveAnomaly };
+  const punopMode: ServiceMode = input.testAreaOnly ? "DRY_RUN" : input.mode;
   const market = input.store.market();
   const months = input.months ?? operationalMarketMonths(romeToday(new Date(input.now)));
   const window = operationalMarketMonths(romeToday(new Date(input.now)));
@@ -216,7 +229,7 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
     const errors: string[] = [];
     const before = results.length;
     // The 300/05 parameter is acquired for every month of the window, separately: its outcome never blocks or changes the PUN.
-    const punop = window.includes(month) ? await acquirePunop({ store: input.store, fetcher: input.fetcher, recorded: input.recorded, month, mode: input.mode, pageHtml }).catch((error): PunopResult => ({ seriesId: GME_PUNOP_300_SERIES_ID, meaning: GME_PUNOP_300_MEANING, value: null, unit: "EUR_PER_MWH", label: null, url: null, sha256: null, conserved: null, errors: [`GME_PUNOP_FAILED:${error instanceof Error ? error.message : "errore"}`] })) : undefined;
+    const punop = window.includes(month) ? await acquirePunop({ store: input.store, fetcher: input.fetcher, recorded: input.recorded, month, mode: punopMode, pageHtml }).catch((error): PunopResult => ({ seriesId: GME_PUNOP_300_SERIES_ID, meaning: GME_PUNOP_300_MEANING, value: null, unit: "EUR_PER_MWH", label: null, url: null, sha256: null, conserved: null, errors: [`GME_PUNOP_FAILED:${error instanceof Error ? error.message : "errore"}`] })) : undefined;
     try {
       if (!window.includes(month)) { results.push({ month, state: "FAILED", bands: null, monthly: null, tenants: [], errors: ["OFFICIAL_PUBLISH_OUTSIDE_WINDOW"] }); continue; }
       const currents = await Promise.all(input.tenants.map(async (tenantId) => {
@@ -302,8 +315,8 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
       if (replaceable) { results.push(await replaceMonth({ input, market, month, currents, bands, monthly, bandsComponent, monthlyComponent, errors, blocking, replace })); continue; }
       if ((!bands && !monthly) || blocking.length) {
         const pending = !blocking.length;
-        const alertId = input.mode === "PUBLISH" && !pending ? await raiseAnomaly(input.store, "GME_PUN_MONTH", month, `servizio automatico: ${blocking.join("; ")}`, input.now) : null;
-        if (input.mode === "PUBLISH") await recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: pending ? "COVERED" : "FAILED", detail: pending ? "documenti GME del mese non ancora pubblicati" : `nessuna pubblicazione: ${blocking.join("; ")}`, nextCheckAt: input.nextCheckAt, alertId });
+        const alertId = input.mode === "PUBLISH" && !pending ? await status.raiseAnomaly(input.store, "GME_PUN_MONTH", month, `servizio automatico: ${blocking.join("; ")}`, input.now) : null;
+        if (input.mode === "PUBLISH") await status.recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: pending ? "COVERED" : "FAILED", detail: pending ? "documenti GME del mese non ancora pubblicati" : `nessuna pubblicazione: ${blocking.join("; ")}`, nextCheckAt: input.nextCheckAt, alertId });
         results.push({ month, state: pending ? "INCOMPLETE" : "FAILED", bands, monthly, tenants: [], errors }); continue;
       }
       if (input.mode === "DRY_RUN") { results.push({ month, state: "READY_DRY_RUN", bands, monthly, tenants: serviceTargets.map((item) => ({ tenantId: item.tenantId, outcome: "WOULD_PUBLISH_IF_CHANGED" })), errors }); continue; }
@@ -319,9 +332,9 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
       const missing = [!bands ? "fasce F1, F2, F3" : null, !monthly ? "PUN mensile (newsletter non ancora pubblicata o non verificata)" : null].filter(Boolean).join(" e ");
       const detail = `${bands ? `F1 ${bands.f1} · F2 ${bands.f2} · F3 ${bands.f3} €/MWh (PDF fasce)` : ""}${bands && monthly ? "; " : ""}${monthly ? `mensile ${monthly.value} €/MWh (Newsletter GME n. ${monthly.newsletter ?? "?"})` : ""}${missing ? `; manca: ${missing}` : ""}`;
       let alertId: string | null = null;
-      if (blocking.length) alertId = await raiseAnomaly(input.store, "GME_PUN_MONTH", month, `servizio automatico: ${blocking.join("; ")}`, input.now);
-      else if (!missing) await resolveAnomaly(input.store, "GME_PUN_MONTH", month, "acquisito e pubblicato dal servizio automatico", input.now);
-      await recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: blocking.length ? "FAILED" : published ? "ACQUIRED" : "COVERED", detail, nextCheckAt: input.nextCheckAt, alertId });
+      if (blocking.length) alertId = await status.raiseAnomaly(input.store, "GME_PUN_MONTH", month, `servizio automatico: ${blocking.join("; ")}`, input.now);
+      else if (!missing) await status.resolveAnomaly(input.store, "GME_PUN_MONTH", month, "acquisito e pubblicato dal servizio automatico", input.now);
+      await status.recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: blocking.length ? "FAILED" : published ? "ACQUIRED" : "COVERED", detail, nextCheckAt: input.nextCheckAt, alertId });
       results.push({ month, state: blocking.length ? "FAILED" : published ? "PUBLISHED" : missing ? "INCOMPLETE" : "UNCHANGED", bands, monthly, tenants, errors });
     } catch (error) {
       results.push({ month, state: "FAILED", bands: null, monthly: null, tenants: [], errors: [...errors, error instanceof Error ? error.message : "GME_JOB_FAILED"] });

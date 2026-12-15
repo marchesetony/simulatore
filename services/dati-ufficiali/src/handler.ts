@@ -10,6 +10,8 @@ import { runRegulatoryJob, type RegulatoryScope } from "./regulatory/job";
 import { nextDailyRun, recordRun, withJobLease, type ServiceMode } from "./status";
 import { SERVICE_IDENTITY } from "./identity";
 import { PLATFORM_TENANT } from "./documents";
+import { TEST_AREA_TENANT_ID } from "./test-area";
+import type { RecordBackend } from "./store";
 
 /**
  * Entry point of the independent official data service (Tony 21/11/2026, opzione A). Called only by its own scheduled jobs with
@@ -24,7 +26,34 @@ export const SCHEDULE = {
   regulatory: { path: "/api/run?job=regulatory", cron: "40 3 * * *", hour: 3, minute: 40 },
   "audit-pun": { path: "/api/run?job=audit-pun", cron: "0 6 * * 1", hour: 6, minute: 0 },
 } as const;
-export type JobName = keyof typeof SCHEDULE;
+export type JobName = keyof typeof SCHEDULE | typeof TEST_AREA_PUN_JOB;
+/**
+ * Tony (15/12/2026, «PUN Index mensile solo nell'Area di Prova»): a manual job, never scheduled (it is not in SCHEDULE nor in
+ * vercel.json crons, so no cron can call it). It publishes the documented PUN (bands PDF + Newsletter Tabella 1) only to the
+ * tenant fixed here, tenant_area-prova, after checking on the server that it exists as a company of kind PROVA. The request
+ * names no tenant: any parameter other than `job` is refused. It writes only with OFFICIAL_DATA_TEST_AREA_PUN=publish;
+ * otherwise it is a dry run like the others, whatever OFFICIAL_DATA_SERVICE_MODE says. Every write outside the Area di Prova's
+ * PUN archive and the service's own records is refused by the store guard below, whatever the code asks.
+ */
+export const TEST_AREA_PUN_JOB = "gme-area-prova" as const;
+/** Writes the Area di Prova job may make: its PUN archive, and the service's own documents, run report and lease (platform). */
+export const TEST_AREA_PUN_WRITES: Readonly<Record<string, string>> = {
+  "market-archives": TEST_AREA_TENANT_ID,
+  "official-service-documents": PLATFORM_TENANT,
+  "official-service-runs": PLATFORM_TENANT,
+  "official-service-locks": PLATFORM_TENANT,
+};
+/** The store guard of the Area di Prova job: a write to any other collection or tenant is refused before it reaches the backend. */
+export function testAreaPunBackend(base: RecordBackend): RecordBackend {
+  return {
+    get: (collection, tenantId, recordId) => base.get(collection, tenantId, recordId),
+    list: (collection, tenantId) => base.list(collection, tenantId),
+    async write(collection, input, appendOnly) {
+      if (TEST_AREA_PUN_WRITES[collection] !== input.tenantId) throw new Error(`TEST_AREA_WRITE_FORBIDDEN:${collection}:${input.tenantId}`);
+      return base.write(collection, input, appendOnly);
+    },
+  };
+}
 export const AUDIT_MONTHS = ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"] as const;
 
 export interface ServiceEnvironment extends ServiceDatabaseEnvironment {
@@ -38,8 +67,10 @@ export interface ServiceEnvironment extends ServiceDatabaseEnvironment {
    * comma-separated list of months (2026-05,2026-06). Anything else is refused and nothing is replaced.
    */
   readonly OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY?: string;
+  /** Tony 15/12/2026: "publish" lets the manual job gme-area-prova write the PUN of the Area di Prova only; anything else = dry run. */
+  readonly OFFICIAL_DATA_TEST_AREA_PUN?: string;
 }
-export interface HandlerDependencies { readonly store?: ServiceStore; readonly fetchImpl?: typeof fetch; readonly now?: () => string; readonly sleep?: (ms: number) => Promise<void> }
+export interface HandlerDependencies { readonly store?: ServiceStore; readonly backend?: RecordBackend; readonly fetchImpl?: typeof fetch; readonly now?: () => string; readonly sleep?: (ms: number) => Promise<void> }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const safeEqual = (left: string, right: string) => { const a = createHash("sha256").update(left).digest(); const b = createHash("sha256").update(right).digest(); return timingSafeEqual(a, b); };
@@ -69,19 +100,29 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
   if (request.method !== "GET") return json(405, { error: "METHOD_NOT_ALLOWED" });
   if (!authorized(request, env.CRON_SECRET)) return json(401, { error: "CRON_UNAUTHORIZED" });
   const job = new URL(request.url).searchParams.get("job") as JobName | null;
-  if (!job || !(job in SCHEDULE)) return json(400, { error: "JOB_UNKNOWN" });
+  if (!job || !(job in SCHEDULE || job === TEST_AREA_PUN_JOB)) return json(400, { error: "JOB_UNKNOWN" });
+  const testArea = job === TEST_AREA_PUN_JOB;
+  // The destination is fixed on the server: a request that names a tenant, a month or anything else is refused.
+  if (testArea && [...new URL(request.url).searchParams.keys()].some((key) => key !== "job")) return json(400, { error: "TEST_AREA_REQUEST_INVALID" });
   // Manual commands of the Control Room (Tony 23/11/2026) may run only ARERA or only Terna; the cron runs both.
   const scopeParam = new URL(request.url).searchParams.get("scope");
   if (scopeParam !== null && !(job === "regulatory" && (scopeParam === "arera" || scopeParam === "terna"))) return json(400, { error: "SCOPE_UNKNOWN" });
   const scope = scopeParam as RegulatoryScope;
-  const mode: ServiceMode = env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
+  const mode: ServiceMode = testArea ? (env.OFFICIAL_DATA_TEST_AREA_PUN === "publish" ? "PUBLISH" : "DRY_RUN") : env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
   const now = (dependencies.now ?? (() => new Date().toISOString()))();
   // Fase B (Tony 21/11/2026): only the database role svc_dati_ufficiali, never a Supabase key.
   let store: ServiceStore;
   let database: ServiceDatabaseBackend | null = null;
   try {
+    // The Area di Prova job always goes through the guarded backend: a ready-made store would bypass the guard.
+    if (testArea && dependencies.store) throw new Error("TEST_AREA_STORE_UNGUARDED");
     if (dependencies.store) store = dependencies.store;
-    else { database = postgresBackend(serviceDatabaseConfig(env)); store = createServiceStore(database); }
+    else {
+      let backend: RecordBackend;
+      if (dependencies.backend) backend = dependencies.backend;
+      else { database = postgresBackend(serviceDatabaseConfig(env)); backend = database; }
+      store = createServiceStore(testArea ? testAreaPunBackend(backend) : backend);
+    }
   } catch (error) { return json(500, { error: error instanceof Error ? error.message : "SERVICE_CONFIGURATION_INVALID" }); }
   try { return await runJob(job, mode, env, store, dependencies, now, scope); }
   finally { await database?.close().catch(() => undefined); }
@@ -89,12 +130,20 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
 
 async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null): Promise<Response> {
   const runId = `svc_${job}_${randomUUID()}`;
-  const nextCheckAt = nextDailyRun(now, SCHEDULE[job].hour, SCHEDULE[job].minute);
+  const timing = SCHEDULE[job === TEST_AREA_PUN_JOB ? "gme" : job];
+  const nextCheckAt = nextDailyRun(now, timing.hour, timing.minute);
   const official = createOfficialFetch({ fetchImpl: dependencies.fetchImpl, now: () => (dependencies.now ?? (() => new Date().toISOString()))(), sleep: dependencies.sleep });
   try {
     const companies = { list: (tenantId: string) => store.readOnly<Company>("companies").list(tenantId) } as never;
     const clientTenants = await officialDataTenants(() => configuredTenants(env), companies);
-    const lease = await withJobLease(store, job, runId, now, async () => {
+    // The Area di Prova job shares the lease of the GME job: the two never run together.
+    const lease = await withJobLease(store, job === TEST_AREA_PUN_JOB ? "gme" : job, runId, now, async () => {
+      if (job === TEST_AREA_PUN_JOB) {
+        const company = await store.readOnly<Company>("companies").get(PLATFORM_TENANT, TEST_AREA_TENANT_ID);
+        if (!company || company.payload.tenantId !== TEST_AREA_TENANT_ID || (company.payload as Company & { readonly kind?: string }).kind !== "PROVA") throw new Error("TEST_AREA_NOT_READY");
+        const months = await runGmeJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: [TEST_AREA_TENANT_ID], now, mode, nextCheckAt, testAreaOnly: true });
+        return { tenant: TEST_AREA_TENANT_ID, months, errors: months.flatMap((month) => month.errors.filter((error) => !/NOT_PUBLISHED_YET/.test(error)).map((error) => `${month.month}:${error}`)) };
+      }
       if (job === "gme") {
         const months = await runGmeJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: [PLATFORM_TENANT, ...clientTenants], now, mode, nextCheckAt, auditedMonths: AUDIT_MONTHS, replaceDerived: env.OFFICIAL_DATA_REPLACE_DERIVED_PUN === "enabled", replaceMonths: replaceMonthsOf(env).months });
         const sources = await gmeSourcePages(official.fetch, official.recorded);
