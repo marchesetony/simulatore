@@ -319,6 +319,9 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
         if (input.mode === "PUBLISH") await status.recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: pending ? "COVERED" : "FAILED", detail: pending ? "documenti GME del mese non ancora pubblicati" : `nessuna pubblicazione: ${blocking.join("; ")}`, nextCheckAt: input.nextCheckAt, alertId });
         results.push({ month, state: pending ? "INCOMPLETE" : "FAILED", bands, monthly, tenants: [], errors }); continue;
       }
+      // Tony 16/12/2026 (Area di Prova): a month is published only when both the PUN Index GME (Newsletter) and F1/F2/F3 (bands PDF)
+      // are documented; otherwise nothing is written (no bands-only month, no provisional value). Ordinary jobs are unchanged.
+      if (input.testAreaOnly && (!bands || !monthly)) { results.push({ month, state: "INCOMPLETE", bands, monthly, tenants: [], errors }); continue; }
       if (input.mode === "DRY_RUN") { results.push({ month, state: "READY_DRY_RUN", bands, monthly, tenants: serviceTargets.map((item) => ({ tenantId: item.tenantId, outcome: "WOULD_PUBLISH_IF_CHANGED" })), errors }); continue; }
 
       const components: ServiceComponents = { ...(bandsComponent ? { bands: bandsComponent } : {}), ...(monthlyComponent ? { monthly: monthlyComponent } : {}) };

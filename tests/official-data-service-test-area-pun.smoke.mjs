@@ -86,6 +86,24 @@ const onlyServiceRecords = (backend) => backend.writes.every((write) => write.te
 }
 console.log("TEST_AREA_PUN_DRY_RUN_WITHOUT_SWITCH=PASS");
 
+// 2b. Tony 16/12/2026: a month is published only with the PUN Index AND F1/F2/F3 documented. Newsletter missing (November 2026
+// today) or bands missing: nothing written, state INCOMPLETE, in the dry run and with the switch.
+for (const missing of [NEWSLETTER, BANDS]) {
+  const partialFetch = async (url, init = {}) => url === missing ? new Response("not found", { status: 404, headers: { "content-type": "text/html" } }) : fetchImpl(url, init);
+  for (const env of [ENV, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT }]) {
+    const backend = memoryBackend(seed());
+    const response = await handle(request(`job=${TEST_AREA_PUN_JOB}`), env, { backend, fetchImpl: partialFetch, now: () => NOW, sleep: async () => undefined });
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    const november = body.months.find((month) => month.month === "2026-11");
+    // Newsletter not out yet: INCOMPLETE; a bands PDF linked but not downloadable is an anomaly (FAILED). Either way nothing written.
+    assert.equal(november.state, missing === NEWSLETTER ? "INCOMPLETE" : "FAILED", `${missing} ${env.OFFICIAL_DATA_TEST_AREA_PUN ?? "dry"}: ${JSON.stringify(november.errors)}`);
+    assert.deepEqual(pun(backend, TEST_AREA), [], "nessun mese parziale scritto");
+    assert.ok(!backend.writes.some((write) => write.collection === "market-archives"));
+  }
+}
+console.log("TEST_AREA_PUN_ONLY_FULLY_DOCUMENTED_MONTHS=PASS");
+
 // 3. Direct calls cannot choose a tenant, a month or another destination.
 for (const query of [`job=${TEST_AREA_PUN_JOB}&tenant=${CLIENT}`, `job=${TEST_AREA_PUN_JOB}&tenantId=${CLIENT}`, `job=${TEST_AREA_PUN_JOB}&month=2026-11`, `job=${TEST_AREA_PUN_JOB}&scope=arera`]) {
   const { response, body, backend } = await call(query);
