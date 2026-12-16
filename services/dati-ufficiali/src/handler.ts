@@ -139,8 +139,11 @@ async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, 
     // The Area di Prova job shares the lease of the GME job: the two never run together.
     const lease = await withJobLease(store, job === TEST_AREA_PUN_JOB ? "gme" : job, runId, now, async () => {
       if (job === TEST_AREA_PUN_JOB) {
-        const company = await store.readOnly<Company>("companies").get(PLATFORM_TENANT, TEST_AREA_TENANT_ID);
-        if (!company || company.payload.tenantId !== TEST_AREA_TENANT_ID || (company.payload as Company & { readonly kind?: string }).kind !== "PROVA") throw new Error("TEST_AREA_NOT_READY");
+        // The service's database role cannot read company records (servizio_dati.leggi refuses "companies" with
+        // SERVIZIO_COLLEZIONE_NEGATA): it sees only the identifiers of the registered companies (aziende_clienti()). The Area di
+        // Prova must be one of them; its kind PROVA is checked by the Control Room before the call (official-data/run).
+        const registered = await store.readOnly<Company>("companies").list(PLATFORM_TENANT);
+        if (!registered.some((company) => company.payload.tenantId === TEST_AREA_TENANT_ID)) throw new Error("TEST_AREA_NOT_READY");
         const months = await runGmeJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: [TEST_AREA_TENANT_ID], now, mode, nextCheckAt, testAreaOnly: true });
         return { tenant: TEST_AREA_TENANT_ID, months, errors: months.flatMap((month) => month.errors.filter((error) => !/NOT_PUBLISHED_YET/.test(error)).map((error) => `${month.month}:${error}`)) };
       }
