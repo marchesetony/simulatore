@@ -19,6 +19,14 @@ export const MANUAL_COMMANDS = {
    */
   "pun-area-prova": { job: "gme-area-prova", scope: null, label: "Prova a vuoto PUN", source: "GME" },
 } as const;
+/**
+ * «Prova a vuoto PUN»: the service sees only company identifiers (servizio_dati.aziende_clienti), so the Control Room checks on its
+ * server, from the company record, that the Area di Prova exists with kind PROVA before calling it. A commercial company is refused.
+ */
+export async function testAreaReadyForPun(companies: { get(tenantId: string, recordId: string): Promise<{ readonly payload: { readonly tenantId?: unknown; readonly kind?: unknown } } | null> }): Promise<boolean> {
+  const company = await companies.get("tenant_piattaforma", "tenant_area-prova").catch(() => null);
+  return Boolean(company && company.payload.tenantId === "tenant_area-prova" && company.payload.kind === "PROVA");
+}
 /** The service lease a command uses: the Area di Prova job runs under the GME job's lease. */
 export const commandLease = (command: ManualCommand): string => MANUAL_COMMANDS[command].job === "gme-area-prova" ? "gme" : MANUAL_COMMANDS[command].job;
 export type ManualCommand = keyof typeof MANUAL_COMMANDS;

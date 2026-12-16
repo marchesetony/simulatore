@@ -89,7 +89,7 @@ for (const query of [`job=${TEST_AREA_PUN_JOB}&tenant=${CLIENT}`, `job=${TEST_AR
   assert.equal(response.status, 400, query); assert.ok(["TEST_AREA_REQUEST_INVALID", "SCOPE_UNKNOWN"].includes(body.error), query); assert.deepEqual(backend.writes, [], query);
 }
 // The Area di Prova must exist as a company of kind PROVA on the server.
-for (const backend of [memoryBackend(seed("COMMERCIALE")), memoryBackend(seed().filter((item) => item.recordId !== TEST_AREA))]) {
+for (const backend of [memoryBackend(seed().filter((item) => item.recordId !== TEST_AREA))]) {
   const { body } = await call(`job=${TEST_AREA_PUN_JOB}`, ENV, backend);
   assert.equal(body.outcome, "FAILED"); assert.equal(body.error, "TEST_AREA_NOT_READY");
   assert.ok(!backend.writes.some((write) => write.collection === "market-archives"), "nulla pubblicato senza Area di Prova");
@@ -110,6 +110,33 @@ for (const backend of [memoryBackend(seed("COMMERCIALE")), memoryBackend(seed().
   for (const tenants of [[CLIENT], [TEST_AREA, CLIENT], [PLATFORM, TEST_AREA], []]) {
     await assert.rejects(runGmeJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants, now: NOW, mode: "PUBLISH", nextCheckAt: NOW, testAreaOnly: true }), /TEST_AREA_RUN_SCOPE_INVALID/, JSON.stringify(tenants));
   }
+}
+// Like the real database (servizio_dati): company records are not readable by the service (SERVIZIO_COLLEZIONE_NEGATA), only the
+// identifiers of the registered companies. The job must work with those alone (Prova a vuoto PUN, 15/12/2026 15:26Z).
+{
+  const base = memoryBackend(seed());
+  const forbidden = [];
+  const database = {
+    get: async (collection, tenantId, recordId) => { if (collection === "companies") { forbidden.push(recordId); throw new Error("SERVIZIO_COLLEZIONE_NEGATA"); } return base.get(collection, tenantId, recordId); },
+    list: async (collection, tenantId) => collection === "companies" ? (tenantId === PLATFORM ? [TEST_AREA, CLIENT].map((t) => ({ schemaVersion: 1, recordId: `azienda-${t}`, tenantId, version: 1, createdAt: NOW, updatedAt: NOW, payload: { tenantId: t } })) : []) : base.list(collection, tenantId),
+    write: (collection, input, appendOnly) => base.write(collection, input, appendOnly),
+  };
+  const { response, body } = await call(`job=${TEST_AREA_PUN_JOB}`, ENV, database);
+  assert.equal(response.status, 200, JSON.stringify(body)); assert.equal(body.tenant, TEST_AREA);
+  assert.ok(pun(base, TEST_AREA).some((item) => item.month === "2026-11"), "pubblicato solo nell'Area di Prova");
+  assert.deepEqual(pun(base, CLIENT), []);
+  // The dry run (no switch) with the same database: it runs, reads no forbidden collection and writes no PUN.
+  const dryBase = memoryBackend(seed());
+  const dry = { ...database, get: async (collection, tenantId, recordId) => { if (collection === "companies") { forbidden.push(recordId); throw new Error("SERVIZIO_COLLEZIONE_NEGATA"); } return dryBase.get(collection, tenantId, recordId); }, write: (collection, input, appendOnly) => dryBase.write(collection, input, appendOnly) };
+  const dryRun = await call(`job=${TEST_AREA_PUN_JOB}`, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT }, dry);
+  assert.equal(dryRun.response.status, 200, JSON.stringify(dryRun.body)); assert.equal(dryRun.body.mode, "DRY_RUN"); assert.notEqual(dryRun.body.outcome, "FAILED", JSON.stringify(dryRun.body.errors));
+  assert.ok(dryRun.body.months.some((month) => month.month === "2026-11" && month.state === "READY_DRY_RUN"), "la prova a vuoto legge i documenti GME");
+  assert.ok(!dryBase.writes.some((write) => write.collection === "market-archives"), "nessuna scrittura PUN nella prova a vuoto");
+  assert.deepEqual(forbidden, [], "nessuna lettura vietata di companies");
+  // A company list without the Area di Prova (only commercial companies): refused before any GME download.
+  const onlyClients = { ...database, list: async (collection, tenantId) => collection === "companies" ? [{ schemaVersion: 1, recordId: `azienda-${CLIENT}`, tenantId, version: 1, createdAt: NOW, updatedAt: NOW, payload: { tenantId: CLIENT } }] : base.list(collection, tenantId) };
+  const refused = await call(`job=${TEST_AREA_PUN_JOB}`, ENV, onlyClients);
+  assert.equal(refused.body.error, "TEST_AREA_NOT_READY"); assert.equal(refused.body.downloads, undefined);
 }
 console.log("TEST_AREA_PUN_NO_OTHER_TENANT_EVEN_BY_DIRECT_CALL=PASS");
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { activeServiceJob, commandLease, MANUAL_COMMANDS, punMonthReadings, serviceTriggerConfig, triggerServiceJob } from "../app/lib/official-monitor/service-trigger.ts";
+import { activeServiceJob, commandLease, MANUAL_COMMANDS, punMonthReadings, serviceTriggerConfig, testAreaReadyForPun, triggerServiceJob } from "../app/lib/official-monitor/service-trigger.ts";
 import { officialDataOverview } from "../app/lib/official-monitor/service-overview.ts";
 
 // Control Room → Dati ufficiali, comandi manuali (Tony 23/11/2026): the server starts the service's job with a secret the browser
@@ -50,6 +50,15 @@ assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna", "pun-ar
   const ordinary = await triggerServiceJob({ command: "gme", config, fetchImpl: service(ok("OK", { mode: "DRY_RUN", months })) });
   assert.equal(ordinary.months, undefined, "i comandi ordinari restano come prima");
   assert.deepEqual(punMonthReadings(null), []);
+  // The Control Room checks the kind PROVA on its server before calling the service (15/12/2026): commercial or missing → refused.
+  const companies = (payload, fail = false) => ({ get: async (tenantId, recordId) => { if (fail) throw new Error("x"); return tenantId === "tenant_piattaforma" && recordId === "tenant_area-prova" && payload ? { payload } : null; } });
+  assert.equal(await testAreaReadyForPun(companies({ tenantId: "tenant_area-prova", kind: "PROVA" })), true);
+  assert.equal(await testAreaReadyForPun(companies({ tenantId: "tenant_area-prova", kind: "COMMERCIALE" })), false, "tenant commerciale rifiutato");
+  assert.equal(await testAreaReadyForPun(companies({ tenantId: "tenant_area-prova" })), false);
+  assert.equal(await testAreaReadyForPun(companies({ tenantId: "tenant_energia-priva", kind: "PROVA" })), false);
+  assert.equal(await testAreaReadyForPun(companies(null)), false); assert.equal(await testAreaReadyForPun(companies(null, true)), false);
+  const route = await (await import("node:fs/promises")).readFile("app/api/system/official-data/run/route.ts", "utf8");
+  assert.ok(route.indexOf("testAreaReadyForPun(") > 0 && route.indexOf("testAreaReadyForPun(") < route.indexOf("triggerServiceJob({"), "controllo PROVA prima della chiamata al servizio");
 }
 
 // 3. Outcomes in Italian: anomalies, already running, refused, unreachable, still running.
