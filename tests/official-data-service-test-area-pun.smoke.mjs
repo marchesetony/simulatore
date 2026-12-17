@@ -6,6 +6,8 @@ import { createOfficialFetch } from "../services/dati-ufficiali/src/official-fet
 import { runGmeJob } from "../services/dati-ufficiali/src/gme/job.ts";
 import { syntheticGmeBandsPdf } from "./fixtures/official-monitor/synthetic-gme-bands-pdf.mjs";
 import { syntheticGmeNewsletterPdf } from "./fixtures/official-data-service/synthetic-gme-newsletter-pdf.mjs";
+import { syntheticGmePunopPdf } from "./fixtures/official-data-service/synthetic-gme-punop-pdf.mjs";
+import { GME_PUNOP_300_PAGE } from "../services/dati-ufficiali/src/gme/punop.ts";
 
 /**
  * Tony (15/12/2026, «PUN Index mensile solo nell'Area di Prova»): the official data service acquires the PUN Index GME monthly value
@@ -25,7 +27,13 @@ const link = `<a href="/Portals/0/Documents/it-IT/20261201PrezzomedioperfasceNov
 const bandsPdf = syntheticGmeBandsPdf({ month: "Novembre 2026", f1: "120,10", f2: "130,20", f3: "110,30", hours: [231, 198, 291] });
 const newsletterPdf = syntheticGmeNewsletterPdf({ number: "209", issueMonth: "DICEMBRE 2026", reportMonth: "Novembre 2026", baseload: "119,57", prose: "119,57" });
 
+// Parameter art. 5.2 delib. ARERA 300/05, November 2026 (published by GME from 01/12/2026): its own page and PDF. Synthetic value.
+const PUNOP_PDF = "https://gme.mercatoelettrico.org/Portals/0/Documents/it-IT/20261201Indice%205.2%20delibera%20ARERA%20300.05%20-%20Novembre%202026.pdf";
+const punopPage = `<html><h1>Prezzo medio delibera 300/05</h1><a href="${PUNOP_PDF.replace("https://gme.mercatoelettrico.org", "")}">Prezzo medio delibera ARERA 300/05 - Novembre 2026</a></html>`;
+const punopPdf = syntheticGmePunopPdf({ month: "Novembre 2026", label: "PUNopNov2026", value: "118,44" });
 const fetchImpl = async (url, init = {}) => {
+  if (url === GME_PUNOP_300_PAGE) return new Response(punopPage, { headers: { "content-type": "text/html" } });
+  if (url === PUNOP_PDF) return (init.method ?? "GET") === "HEAD" ? new Response(null, { headers: { "content-type": "application/pdf" } }) : new Response(punopPdf, { headers: { "content-type": "application/pdf" } });
   if (url === PAGE) return new Response(`<html><body>${link}</body></html>`, { headers: { "content-type": "text/html" } });
   const file = url === BANDS ? bandsPdf : url === NEWSLETTER ? newsletterPdf : null;
   if (!file) return new Response("not found", { status: 404, headers: { "content-type": "text/html" } });
@@ -68,7 +76,13 @@ const pun = (backend, tenantId) => [...backend.rows.values()].filter((row) => ro
   for (const write of backend.writes) assert.equal(TEST_AREA_PUN_WRITES[write.collection], write.tenantId, `scrittura ammessa: ${write.collection}/${write.tenantId}`);
   assert.ok(!backend.writes.some((write) => write.collection === "official-alerts" || write.collection === "official-checks"), "monitor della piattaforma non scritto");
   const documents = [...backend.rows.values()].filter((row) => row.collection === "official-service-documents").map((row) => row.payload.kind).sort();
-  assert.deepEqual(documents, ["GME_NEWSLETTER_PDF", "GME_PUN_BANDS_PDF"], "documenti conservati: solo fasce e newsletter, 300/05 non conservato");
+  assert.deepEqual(documents, ["GME_ARERA_300_05_PDF", "GME_NEWSLETTER_PDF", "GME_PUN_BANDS_PDF"], "tre documenti distinti: fasce, newsletter, 300/05");
+  // Tony 17/12/2026: the third GME series, separate: value, unit, label, document; conserved only as a document of the service.
+  const punop = body.months.find((m) => m.month === "2026-11").punop;
+  assert.equal(punop.seriesId, "ARERA_300_05_ART_5_2"); assert.equal(punop.value, 118.44); assert.equal(punop.unit, "EUR_PER_MWH"); assert.equal(punop.label, "PUNopNov2026");
+  assert.equal(punop.url, PUNOP_PDF); assert.match(punop.sha256, /^[a-f0-9]{64}$/); assert.ok(punop.conserved, "PDF 300/05 conservato");
+  assert.notEqual(punop.value, november.record.monthly.value, "il 300/05 non sostituisce il PUN Index");
+  assert.ok(!backend.writes.some((write) => write.collection === "market-archives" && write.tenantId !== TEST_AREA), "nessun archivio fuori dall'Area di Prova");
   // Second run: same documents, nothing duplicated, the version stays.
   const again = await handle(request(`job=${TEST_AREA_PUN_JOB}`), ENV, { backend, fetchImpl, now: () => "2026-12-15T11:00:00.000Z", sleep: async () => undefined });
   assert.equal(again.status, 200);
@@ -83,6 +97,8 @@ const onlyServiceRecords = (backend) => backend.writes.every((write) => write.te
   const { body, backend } = await call(`job=${TEST_AREA_PUN_JOB}`, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT, OFFICIAL_DATA_SERVICE_MODE: "publish" });
   assert.equal(body.mode, "DRY_RUN", "la modalità publish generale non basta"); assert.ok(onlyServiceRecords(backend), JSON.stringify(backend.writes));
   assert.ok(body.months.some((month) => month.month === "2026-11" && month.state === "READY_DRY_RUN" && month.monthly?.value === 119.57), "la prova a vuoto mostra cosa verrebbe pubblicato");
+  const dryPunop = body.months.find((month) => month.month === "2026-11").punop;
+  assert.equal(dryPunop.value, 118.44, "300/05 visibile nella prova a vuoto"); assert.equal(dryPunop.conserved, null, "prova a vuoto: nulla conservato");
 }
 console.log("TEST_AREA_PUN_DRY_RUN_WITHOUT_SWITCH=PASS");
 
