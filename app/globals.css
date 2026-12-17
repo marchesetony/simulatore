@@ -1066,3 +1066,21 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .company-nav .nav-group-items .nav-more { margin-top:6px; }
 .company-nav .nav-advanced { display:grid; gap:5px; padding-top:6px; }
 @media (max-width:760px) { .company-nav .nav-advanced { display:flex; flex-wrap:wrap; } .company-nav .nav-advanced .nav-item span:last-child { display:inline; } .company-nav .nav-advanced .nav-icon { display:none; } .page-tabs { width:auto; } }
+
+/* Tony 17/12/2026 (15:32Z): GME readings of «Prova a vuoto PUN», one readable table; horizontal scroll on narrow screens. */
+.gme-readings { margin-top: 0.75rem; }
+.gme-table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+.gme-table { border-collapse: collapse; min-width: 560px; width: 100%; font-size: 0.92rem; }
+.gme-table th, .gme-table td { border: 1px solid #cbd5e1; padding: 0.45rem 0.7rem; white-space: nowrap; text-align: left; }
+.gme-table thead th { background: #f1f5f9; font-weight: 600; }
+.gme-table thead .gme-unit { text-align: center; font-weight: 500; color: #475569; }
+.gme-table tbody tr:nth-child(even) { background: #f8fafc; }
+.gme-table tbody th { font-weight: 500; }
+.gme-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.gme-status[data-status="Pronto"] { color: #047857; }
+.gme-status[data-status="Parziale"] { color: #b45309; }
+.gme-status[data-status="Non disponibile"] { color: #b91c1c; }
+.gme-note { margin: 0.5rem 0 0; color: #475569; font-size: 0.9rem; }
+.gme-sources { margin-top: 0.5rem; font-size: 0.9rem; }
+.gme-sources summary { cursor: pointer; }
+.gme-sources li { margin: 0.25rem 0; overflow-wrap: anywhere; }

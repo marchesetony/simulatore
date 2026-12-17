@@ -5,6 +5,7 @@ import { ErrorState, LoadingState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
 import { TEST_AREA_LABEL, TEST_AREA_TENANT_ID } from "../lib/access/test-area";
 import { TEST_AREA_PUBLISH_CONFIRMATION } from "../lib/official-monitor/service-trigger";
+import { gmeDryRunRows, gmeDryRunSources, gmeMonthName } from "../lib/ui/gme-dry-run-table";
 
 /**
  * Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): the Control Room entry of the Area di Prova. The owner enters the same
@@ -104,17 +105,32 @@ function TestAreaOfficialRefresh() {
  */
 type PunReading = { readonly month: string; readonly state: string; readonly monthly: { readonly value: number; readonly newsletter: string | null; readonly url: string } | null; readonly bands: { readonly f1: number; readonly f2: number; readonly f3: number; readonly url: string } | null; readonly punop?: { readonly value: number | null; readonly label: string | null; readonly url: string | null; readonly errors: readonly string[] } | null; readonly errors: readonly string[] };
 type PunDryRun = { readonly status: string; readonly outcome: string | null; readonly message: string; readonly errors: readonly unknown[]; readonly mode?: string | null; readonly tenant?: string | null; readonly months?: readonly PunReading[] };
-const euro = (value: number) => value.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 5 });
 const errorText = (item: unknown) => { if (typeof item === "string") return item; const error = item as { message?: string; code?: string; scope?: string | null }; return `${error?.scope ? `${error.scope}: ` : ""}${error?.message ?? error?.code ?? ""}`; };
 
+/** Tony (17/12/2026, 15:32Z): one readable table of the values read, then the PUN Index note, then documents and provenance apart. */
 function PunTable({ months }: { readonly months: readonly PunReading[] }) {
-  return <table className="data-table"><thead><tr><th>Mese</th><th>PUN Index GME</th><th>F1 / F2 / F3 (€/MWh)</th><th>PUNop delib. 300/05 (€/MWh)</th><th>Esito</th></tr></thead><tbody>
-    {months.map((row) => <tr key={row.month}><td>{row.month}</td>
-      <td>Fonte non configurata</td>
-      <td>{row.bands ? <>{euro(row.bands.f1)} / {euro(row.bands.f2)} / {euro(row.bands.f3)} <small><a href={row.bands.url} target="_blank" rel="noreferrer">PDF fasce</a></small></> : "non disponibili"}</td>
-      <td>{row.punop?.value != null ? <>{euro(row.punop.value)}{row.punop.url ? <> <small><a href={row.punop.url} target="_blank" rel="noreferrer">PDF 300/05{row.punop.label ? ` (${row.punop.label})` : ""}</a></small></> : null}</> : <>non disponibile{row.punop?.errors.length ? <small> — {row.punop.errors.join(" · ")}</small> : null}</>}</td>
-      <td>{row.state}{row.errors.length ? <small> — {row.errors.join(" · ")}</small> : null}</td></tr>)}
-  </tbody></table>;
+  const rows = gmeDryRunRows(months);
+  const sources = gmeDryRunSources(months);
+  return <div className="gme-readings">
+    <div className="gme-table-scroll" role="region" aria-label="Valori GME letti" tabIndex={0}>
+      <table className="gme-table">
+        <thead>
+          <tr><th scope="col" rowSpan={2}>Mese</th><th scope="colgroup" colSpan={4} className="gme-unit">Prezzi in €/MWh</th><th scope="col" rowSpan={2}>Stato</th></tr>
+          <tr><th scope="col" className="num">F1</th><th scope="col" className="num">F2</th><th scope="col" className="num">F3</th><th scope="col" className="num">PUNop 300/05</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => <tr key={row.month}><th scope="row">{row.monthLabel}</th><td className="num">{row.f1}</td><td className="num">{row.f2}</td><td className="num">{row.f3}</td><td className="num">{row.punop}</td><td><span className="gme-status" data-status={row.status}>{row.status}</span></td></tr>)}
+        </tbody>
+      </table>
+    </div>
+    <p className="gme-note">PUN Index GME: fonte non configurata</p>
+    <details className="gme-sources">
+      <summary>Documenti ufficiali e provenienza</summary>
+      <ul className="plain-list">
+        {sources.map((item) => <li key={item.month}><strong>{item.monthLabel}</strong>: {item.documents.length ? item.documents.map((doc, index) => <span key={doc.url}>{index ? " · " : ""}<a href={doc.url} target="_blank" rel="noreferrer">{doc.label}</a></span>) : "nessun documento letto"}{item.outcome ? <small className="muted"> — esito del servizio: {item.outcome}</small> : null}</li>)}
+      </ul>
+    </details>
+  </div>;
 }
 
 function TestAreaPunDryRun() {
@@ -164,8 +180,8 @@ function TestAreaPunPublish({ preview }: { readonly preview: PunDryRun }) {
   return <div className="test-area-refresh">
     <h4>Pubblica PUN nell&apos;Area di Prova</h4>
     <p>Destinatario: <strong>Area di Prova ({TEST_AREA_TENANT_ID})</strong>, nessun&apos;altra azienda. Il servizio pubblica solo se il suo interruttore di pubblicazione è attivo; altrimenti rifiuta senza leggere né scrivere.</p>
-    <p>Mesi che verrebbero pubblicati (F1/F2/F3 documentati; PUN Index GME: Fonte non configurata): {ready.length ? ready.map((row) => row.month).join(", ") : "nessuno"}.</p>
-    <p className="muted">Non pubblicati: {notReady.length ? notReady.map((row) => `${row.month} (${row.bands ? row.state : "F1/F2/F3 non disponibili"})`).join("; ") : "nessuno"}. I documenti ufficiali disponibili (PDF fasce, PDF PUNop 300/05) sono conservati come documenti del servizio; il PUNop non entra mai nell&apos;archivio PUN.</p>
+    <p>Mesi che verrebbero pubblicati (F1/F2/F3 documentati; PUN Index GME: Fonte non configurata): {ready.length ? ready.map((row) => gmeMonthName(row.month)).join(", ") : "nessuno"}.</p>
+    <p className="muted">Non pubblicati: {notReady.length ? notReady.map((row) => `${gmeMonthName(row.month)} (${row.bands ? "non pronto" : "F1/F2/F3 non disponibili"})`).join("; ") : "nessuno"}. I documenti ufficiali disponibili (PDF fasce, PDF PUNop 300/05) sono conservati come documenti del servizio; il PUNop non entra mai nell&apos;archivio PUN.</p>
     <label>Per confermare scrivi <strong>{TEST_AREA_PUBLISH_CONFIRMATION}</strong> <input type="text" value={typed} autoComplete="off" onChange={(event) => setTyped(event.target.value)} /></label>
     <div className="button-row"><button className="button primary" type="button" disabled={running || !ready.length || typed.trim() !== TEST_AREA_PUBLISH_CONFIRMATION} onClick={() => void publish()}>{running ? "Pubblicazione in corso" : "Pubblica PUN nell'Area di Prova"}</button></div>
     {failure ? <p className="warning-text" role="alert">{failure}</p> : null}
