@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { activeServiceJob, commandLease, MANUAL_COMMANDS, punMonthReadings, serviceTriggerConfig, testAreaReadyForPun, triggerServiceJob } from "../app/lib/official-monitor/service-trigger.ts";
+import { activeServiceJob, commandLease, MANUAL_COMMANDS, punMonthReadings, serviceTriggerConfig, TEST_AREA_PUBLISH_CONFIRMATION, testAreaReadyForPun, triggerServiceJob } from "../app/lib/official-monitor/service-trigger.ts";
 import { officialDataOverview } from "../app/lib/official-monitor/service-overview.ts";
 
 // Control Room → Dati ufficiali, comandi manuali (Tony 23/11/2026): the server starts the service's job with a secret the browser
@@ -25,7 +25,7 @@ for (const [command, query] of [["gme", "job=gme"], ["arera", "job=regulatory&sc
   assert.equal(calls.at(-1).auth, `Bearer ${SECRET}`); assert.equal(calls.at(-1).redirect, "error");
   assert.ok(!JSON.stringify(result).includes(SECRET), "the secret never travels back");
 }
-assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna", "pun-area-prova"]);
+assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna", "pun-area-prova", "pubblica-pun-area-prova"]);
 
 // 2b. Tony 15/12/2026, «Prova a vuoto PUN» (Area di Prova): the service's job gme-area-prova, with no other parameter (the service
 // fixes the destination), under the GME lease; the panel receives mode, destination and documented months, never the secret.
@@ -61,6 +61,20 @@ assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna", "pun-ar
   assert.equal(await testAreaReadyForPun(companies(null)), false); assert.equal(await testAreaReadyForPun(companies(null, true)), false);
   const route = await (await import("node:fs/promises")).readFile("app/api/system/official-data/run/route.ts", "utf8");
   assert.ok(route.indexOf("testAreaReadyForPun(") > 0 && route.indexOf("testAreaReadyForPun(") < route.indexOf("triggerServiceJob({"), "controllo PROVA prima della chiamata al servizio");
+  // Tony 17/12/2026: «Pubblica PUN nell'Area di Prova», a separate command: its own job, the GME lease, the written confirmation
+  // checked on the server before the PROVA check and the call; the switch-off refusal of the service is told as such.
+  assert.equal(TEST_AREA_PUBLISH_CONFIRMATION, "PUBBLICA");
+  assert.equal(commandLease("pubblica-pun-area-prova"), "gme");
+  const publish = await triggerServiceJob({ command: "pubblica-pun-area-prova", config, fetchImpl: service(ok("OK", { mode: "PUBLISH", tenant: "tenant_area-prova", months })) });
+  assert.equal(calls.at(-1).url, "https://servizio.example/api/run?job=gme-area-prova-pubblica", "comando distinto, senza tenant né altri parametri");
+  assert.equal(publish.mode, "PUBLISH"); assert.equal(publish.tenant, "tenant_area-prova"); assert.match(publish.message, /PUBBLICAZIONE/);
+  const switchOff = await triggerServiceJob({ command: "pubblica-pun-area-prova", config, fetchImpl: service(async () => new Response(JSON.stringify({ job: "gme-area-prova-pubblica", error: "TEST_AREA_PUBLISH_SWITCH_OFF" }), { status: 409 })) });
+  assert.equal(switchOff.status, "FAILED"); assert.match(switchOff.message, /interruttore .* spento/);
+  const confirmation = route.indexOf("body.confirmation !== TEST_AREA_PUBLISH_CONFIRMATION");
+  assert.ok(confirmation > 0 && confirmation < route.indexOf("testAreaReadyForPun(") && confirmation < route.indexOf("triggerServiceJob({"), "conferma scritta verificata sul server prima di ogni chiamata");
+  assert.ok(route.indexOf("isPlatformOwner(") > 0 && route.indexOf("isPlatformOwner(") < confirmation, "solo il proprietario");
+  const panel = await (await import("node:fs/promises")).readFile("app/components/TestAreaPanel.tsx", "utf8");
+  assert.ok(panel.includes('command: "pun-area-prova"') && panel.includes('command: "pubblica-pun-area-prova", confirmation'), "due pulsanti distinti");
 }
 
 // 3. Outcomes in Italian: anomalies, already running, refused, unreachable, still running.

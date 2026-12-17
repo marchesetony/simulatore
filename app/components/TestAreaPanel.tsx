@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ErrorState, LoadingState } from "./UiStates";
 import { requestJson, toUiError } from "../lib/ui/client";
 import { TEST_AREA_LABEL, TEST_AREA_TENANT_ID } from "../lib/access/test-area";
+import { TEST_AREA_PUBLISH_CONFIRMATION } from "../lib/official-monitor/service-trigger";
 
 /**
  * Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): the Control Room entry of the Area di Prova. The owner enters the same
@@ -106,6 +107,16 @@ type PunDryRun = { readonly status: string; readonly outcome: string | null; rea
 const euro = (value: number) => value.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 5 });
 const errorText = (item: unknown) => { if (typeof item === "string") return item; const error = item as { message?: string; code?: string; scope?: string | null }; return `${error?.scope ? `${error.scope}: ` : ""}${error?.message ?? error?.code ?? ""}`; };
 
+function PunTable({ months }: { readonly months: readonly PunReading[] }) {
+  return <table className="data-table"><thead><tr><th>Mese</th><th>PUN Index GME (€/MWh)</th><th>F1 / F2 / F3 (€/MWh)</th><th>PUNop delib. 300/05 (€/MWh)</th><th>Esito</th></tr></thead><tbody>
+    {months.map((row) => <tr key={row.month}><td>{row.month}</td>
+      <td>{row.monthly ? <>{euro(row.monthly.value)} <small><a href={row.monthly.url} target="_blank" rel="noreferrer">Newsletter{row.monthly.newsletter ? ` n. ${row.monthly.newsletter}` : ""}</a></small></> : "non documentato"}</td>
+      <td>{row.bands ? <>{euro(row.bands.f1)} / {euro(row.bands.f2)} / {euro(row.bands.f3)} <small><a href={row.bands.url} target="_blank" rel="noreferrer">PDF fasce</a></small></> : "non disponibili"}</td>
+      <td>{row.punop?.value != null ? <>{euro(row.punop.value)}{row.punop.url ? <> <small><a href={row.punop.url} target="_blank" rel="noreferrer">PDF 300/05{row.punop.label ? ` (${row.punop.label})` : ""}</a></small></> : null}</> : <>non disponibile{row.punop?.errors.length ? <small> — {row.punop.errors.join(" · ")}</small> : null}</>}</td>
+      <td>{row.state}{row.errors.length ? <small> — {row.errors.join(" · ")}</small> : null}</td></tr>)}
+  </tbody></table>;
+}
+
 function TestAreaPunDryRun() {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<PunDryRun | null>(null);
@@ -119,18 +130,48 @@ function TestAreaPunDryRun() {
   const published = result?.mode === "PUBLISH";
   return <div className="test-area-refresh">
     <h4>Prova a vuoto PUN (servizio dati ufficiali)</h4>
-    <p>Il servizio dati ufficiali legge dai documenti GME il PUN Index mensile (Newsletter, Tabella 1), i prezzi F1/F2/F3 e, come serie separata, il parametro PUNop della delibera ARERA 300/05, solo per l&apos;Area di Prova, e mostra cosa pubblicherebbe. Non scrive valori PUN né approvazioni: registra solo il proprio rapporto di esecuzione.</p>
+    <p>Il servizio dati ufficiali legge dai documenti GME il PUN Index mensile (Newsletter, Tabella 1), i prezzi F1/F2/F3 e, come serie separata, il parametro PUNop della delibera ARERA 300/05, solo per l&apos;Area di Prova, e mostra cosa pubblicherebbe. È sempre una prova: non scrive valori PUN, documenti né approvazioni, nemmeno con l&apos;interruttore di pubblicazione attivo; registra solo il proprio rapporto di esecuzione.</p>
     <div className="button-row"><button className="button secondary" type="button" disabled={running} onClick={() => void start()}>{running ? "Prova in corso" : "Prova a vuoto PUN"}</button></div>
     {failure ? <p className="warning-text" role="alert">{failure}</p> : null}
     {result ? <div>
-      <p className={published ? "warning-text" : "muted"}>{published ? "ATTENZIONE: il servizio ha risposto in modalità PUBBLICAZIONE (interruttore attivo)." : result.mode === "DRY_RUN" ? "Modalità del servizio: prova a vuoto, nulla pubblicato." : ""} {result.message}{result.tenant ? ` Destinatario fissato dal servizio: ${result.tenant}.` : ""}</p>
-      {result.months?.length ? <table className="data-table"><thead><tr><th>Mese</th><th>PUN Index GME (€/MWh)</th><th>F1 / F2 / F3 (€/MWh)</th><th>PUNop delib. 300/05 (€/MWh)</th><th>Esito</th></tr></thead><tbody>
-        {result.months.map((row) => <tr key={row.month}><td>{row.month}</td>
-          <td>{row.monthly ? <>{euro(row.monthly.value)} <small><a href={row.monthly.url} target="_blank" rel="noreferrer">Newsletter{row.monthly.newsletter ? ` n. ${row.monthly.newsletter}` : ""}</a></small></> : "non documentato"}</td>
-          <td>{row.bands ? <>{euro(row.bands.f1)} / {euro(row.bands.f2)} / {euro(row.bands.f3)} <small><a href={row.bands.url} target="_blank" rel="noreferrer">PDF fasce</a></small></> : "non disponibili"}</td>
-          <td>{row.punop?.value != null ? <>{euro(row.punop.value)}{row.punop.url ? <> <small><a href={row.punop.url} target="_blank" rel="noreferrer">PDF 300/05{row.punop.label ? ` (${row.punop.label})` : ""}</a></small></> : null}</> : <>non disponibile{row.punop?.errors.length ? <small> — {row.punop.errors.join(" · ")}</small> : null}</>}</td>
-          <td>{row.state}{row.errors.length ? <small> — {row.errors.join(" · ")}</small> : null}</td></tr>)}
-      </tbody></table> : null}
+      <p className={published ? "warning-text" : "muted"}>{published ? "ATTENZIONE: il servizio ha risposto in modalità PUBBLICAZIONE: versione del servizio non aggiornata." : result.mode === "DRY_RUN" ? "Modalità del servizio: prova a vuoto, nulla pubblicato." : ""} {result.message}{result.tenant ? ` Destinatario fissato dal servizio: ${result.tenant}.` : ""}</p>
+      {result.months?.length ? <PunTable months={result.months} /> : null}
+      {result.errors.length ? <p className="muted">Anomalie: {result.errors.map(errorText).filter(Boolean).slice(0, 8).join(" · ")}</p> : null}
+    </div> : null}
+    {result?.mode === "DRY_RUN" && result.tenant === TEST_AREA_TENANT_ID && result.months?.length ? <TestAreaPunPublish preview={result} /> : null}
+  </div>;
+}
+
+/**
+ * Tony (17/12/2026, «Pubblica PUN nell'Area di Prova»): a separate command, offered only after a dry run. It shows the destination,
+ * the months the service would publish (PUN Index AND F1/F2/F3 documented) with their series, the months that stay unpublished, and
+ * asks the owner to type PUBBLICA. The server checks the confirmation again; the service publishes only with its own switch on.
+ */
+function TestAreaPunPublish({ preview }: { readonly preview: PunDryRun }) {
+  const [typed, setTyped] = useState("");
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<PunDryRun | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const months = preview.months ?? [];
+  const ready = months.filter((row) => row.state === "READY_DRY_RUN" && row.monthly && row.bands);
+  const notReady = months.filter((row) => !ready.includes(row));
+  async function publish() {
+    setRunning(true); setFailure(null); setResult(null);
+    try { setResult(await requestJson<PunDryRun>("/api/system/official-data/run", { method: "POST", body: JSON.stringify({ command: "pubblica-pun-area-prova", confirmation: typed.trim() }) })); }
+    catch (cause) { setFailure(message(cause)); }
+    finally { setRunning(false); setTyped(""); }
+  }
+  return <div className="test-area-refresh">
+    <h4>Pubblica PUN nell&apos;Area di Prova</h4>
+    <p>Destinatario: <strong>Area di Prova ({TEST_AREA_TENANT_ID})</strong>, nessun&apos;altra azienda. Il servizio pubblica solo se il suo interruttore di pubblicazione è attivo; altrimenti rifiuta senza leggere né scrivere.</p>
+    <p>Mesi che verrebbero pubblicati (PUN Index GME e F1/F2/F3 documentati, serie distinte): {ready.length ? ready.map((row) => row.month).join(", ") : "nessuno"}.</p>
+    <p className="muted">Non pubblicati: {notReady.length ? notReady.map((row) => `${row.month} (${row.monthly ? "" : "PUN Index non documentato"}${!row.monthly && !row.bands ? ", " : ""}${row.bands ? "" : "F1/F2/F3 non disponibili"})`).join("; ") : "nessuno"}. I documenti ufficiali disponibili (PDF fasce, PDF PUNop 300/05) sono conservati come documenti del servizio; il PUNop non entra mai nell&apos;archivio PUN.</p>
+    <label>Per confermare scrivi <strong>{TEST_AREA_PUBLISH_CONFIRMATION}</strong> <input type="text" value={typed} autoComplete="off" onChange={(event) => setTyped(event.target.value)} /></label>
+    <div className="button-row"><button className="button primary" type="button" disabled={running || !ready.length || typed.trim() !== TEST_AREA_PUBLISH_CONFIRMATION} onClick={() => void publish()}>{running ? "Pubblicazione in corso" : "Pubblica PUN nell'Area di Prova"}</button></div>
+    {failure ? <p className="warning-text" role="alert">{failure}</p> : null}
+    {result ? <div>
+      <p className={result.mode === "PUBLISH" ? "warning-text" : "muted"}>{result.message}{result.tenant ? ` Destinatario: ${result.tenant}.` : ""}</p>
+      {result.months?.length ? <PunTable months={result.months} /> : null}
       {result.errors.length ? <p className="muted">Anomalie: {result.errors.map(errorText).filter(Boolean).slice(0, 8).join(" · ")}</p> : null}
     </div> : null}
   </div>;

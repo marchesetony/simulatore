@@ -14,10 +14,16 @@ export const MANUAL_COMMANDS = {
   terna: { job: "regulatory", scope: "terna", label: "Aggiorna Terna", source: "TERNA" },
   /**
    * Tony 15/12/2026 («Prova a vuoto PUN», Control Room → Area di Prova): the service's manual job gme-area-prova. The service fixes
-   * the destination (tenant_area-prova, checked as PROVA) and refuses any parameter; it writes PUN values only with its own switch
-   * OFFICIAL_DATA_TEST_AREA_PUN=publish, absent today, so the run reads and checks only. It shares the lease of the GME job.
+   * the destination (tenant_area-prova, checked as PROVA) and refuses any parameter. Since 17/12/2026 it is ALWAYS a dry run,
+   * whatever the switch says. It shares the lease of the GME job.
    */
   "pun-area-prova": { job: "gme-area-prova", scope: null, label: "Prova a vuoto PUN", source: "GME" },
+  /**
+   * Tony 17/12/2026 («Pubblica PUN nell'Area di Prova»): a separate command, owner only, with a written confirmation checked on
+   * the server (TEST_AREA_PUBLISH_CONFIRMATION). The service publishes only to tenant_area-prova and only with its switch
+   * OFFICIAL_DATA_TEST_AREA_PUN=publish; with the switch off it refuses (409) before reading or writing anything.
+   */
+  "pubblica-pun-area-prova": { job: "gme-area-prova-pubblica", scope: null, label: "Pubblica PUN nell'Area di Prova", source: "GME" },
 } as const;
 /**
  * «Prova a vuoto PUN»: the service sees only company identifiers (servizio_dati.aziende_clienti), so the Control Room checks on its
@@ -27,8 +33,12 @@ export async function testAreaReadyForPun(companies: { get(tenantId: string, rec
   const company = await companies.get("tenant_piattaforma", "tenant_area-prova").catch(() => null);
   return Boolean(company && company.payload.tenantId === "tenant_area-prova" && company.payload.kind === "PROVA");
 }
-/** The service lease a command uses: the Area di Prova job runs under the GME job's lease. */
-export const commandLease = (command: ManualCommand): string => MANUAL_COMMANDS[command].job === "gme-area-prova" ? "gme" : MANUAL_COMMANDS[command].job;
+/** The written confirmation the owner types before «Pubblica PUN nell'Area di Prova»; checked on the server. */
+export const TEST_AREA_PUBLISH_CONFIRMATION = "PUBBLICA";
+/** The two commands of the Area di Prova (dry run and publication). */
+export const isTestAreaPunCommand = (command: ManualCommand): boolean => command === "pun-area-prova" || command === "pubblica-pun-area-prova";
+/** The service lease a command uses: the Area di Prova jobs run under the GME job's lease. */
+export const commandLease = (command: ManualCommand): string => isTestAreaPunCommand(command) ? "gme" : MANUAL_COMMANDS[command].job;
 export type ManualCommand = keyof typeof MANUAL_COMMANDS;
 export const isManualCommand = (value: unknown): value is ManualCommand => typeof value === "string" && Object.prototype.hasOwnProperty.call(MANUAL_COMMANDS, value);
 
@@ -114,7 +124,7 @@ export async function triggerServiceJob(input: { readonly command: ManualCommand
     const response = await (input.fetchImpl ?? fetch)(url.toString(), { method: "GET", redirect: "error", cache: "no-store", headers: { authorization: `Bearer ${config.secret}` }, signal: AbortSignal.timeout(input.timeoutMs ?? 50_000) });
     const body = await response.json().catch(() => null) as { readonly outcome?: unknown; readonly errors?: unknown; readonly error?: unknown; readonly mode?: unknown; readonly tenant?: unknown; readonly months?: unknown } | null;
     // The Area di Prova command carries the service's mode, its fixed destination and the months it read.
-    const reading = command === "pun-area-prova" ? { mode: text(body?.mode), tenant: text(body?.tenant), months: punMonthReadings(body?.months) } : {};
+    const reading = isTestAreaPunCommand(command) ? { mode: text(body?.mode), tenant: text(body?.tenant), months: punMonthReadings(body?.months) } : {};
     const outcome = typeof body?.outcome === "string" ? body.outcome : null;
     const errors = Array.isArray(body?.errors) ? body!.errors.filter((item): item is string => typeof item === "string").slice(0, 50) : typeof body?.error === "string" ? [body.error] : [];
     if (outcome === "ALREADY_RUNNING") return { command, status: "ALREADY_RUNNING", outcome, message: "Il servizio sta già eseguendo questo aggiornamento: attendi la fine.", errors: [] };
@@ -122,6 +132,7 @@ export async function triggerServiceJob(input: { readonly command: ManualCommand
     const published = "mode" in reading && reading.mode === "PUBLISH";
     if (response.status === 200 && (outcome === "OK" || outcome === "PARTIAL")) return { command, status: "COMPLETED", outcome, message: published ? "Esecuzione completata in modalità PUBBLICAZIONE: il servizio ha scritto i valori documentati." : OUTCOME_MESSAGE[outcome], errors, ...reading };
     if (outcome === "FAILED") return { command, status: "FAILED", outcome, message: OUTCOME_MESSAGE.FAILED, errors, ...reading };
+    if (response.status === 409 && body?.error === "TEST_AREA_PUBLISH_SWITCH_OFF") return { command, status: "FAILED", outcome: null, message: "Pubblicazione non eseguita: l'interruttore di pubblicazione dell'Area di Prova è spento sul servizio. Nessun dato letto o scritto.", errors };
     return { command, status: "FAILED", outcome, message: HTTP_MESSAGE[response.status] ?? `Il servizio ha risposto con un errore (HTTP ${response.status}).`, errors };
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
