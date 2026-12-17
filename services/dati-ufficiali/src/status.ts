@@ -53,7 +53,7 @@ export async function recordRun(store: ServiceStore, run: ServiceRun): Promise<v
 
 /** Next daily run at hh:mm UTC after `now`. */
 /**
- * Tony 17/12/2026: the GME prices (F1/F2/F3, 300/05 PUNop, PUN Index Newsletter) are checked on days 1, 3, 5 and 10 of each
+ * Tony 17/12/2026: the GME prices (F1/F2/F3 and 300/05 PUNop only; the PUN Index has no authorised source) are checked on days 1, 3, 5 and 10 of each
  * month, Europe/Rome. The job runs at 05:20 UTC, which is always the same calendar day in Rome (06:20 or 07:20).
  */
 export const GME_CHECK_DAYS = [1, 3, 5, 10] as const;

@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServiceStore, memoryBackend, WRITABLE_COLLECTIONS } from "../services/dati-ufficiali/src/store.ts";
 import { handle, SCHEDULE, AUDIT_MONTHS } from "../services/dati-ufficiali/src/handler.ts";
-import { readNewsletterPdf, newsletterCandidates, readNewsletterChartText } from "../services/dati-ufficiali/src/gme/newsletter.ts";
+import { GME_SOURCE_PAGES } from "../services/dati-ufficiali/src/gme/job.ts";
+import { PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../app/lib/market/pun-index-source.ts";
 import { assertOfficialUrl, createOfficialFetch } from "../services/dati-ufficiali/src/official-fetch.ts";
 import { conservedBytes } from "../services/dati-ufficiali/src/documents.ts";
 import { RegulatoryApprovalDomainService, OFFICIAL_DATA_SERVICE_PRINCIPAL } from "../app/lib/regulatory-approval-domain.ts";
@@ -17,6 +18,10 @@ import { syntheticGmeNewsletterPdf } from "./fixtures/official-data-service/synt
  * distinct series from distinct conserved documents; nothing is derived; nothing is published unless every check passes;
  * May 2026 becomes a new version and the rejected one stays as it is; June–October are only audited. Synthetic documents and
  * archive; no network, no Supabase.
+ * Tony (17/12/2026, regola definitiva, nessuna eccezione nemmeno agosto 2026): the only authorised GME sources are «Prezzo medio
+ * per fasce» (F1/F2/F3) and «Prezzo medio delibera 300/05» (PUNop). The Newsletter (Tabella 1, Grafico 1) is never downloaded nor
+ * reused; the monthly PUN Index GME is «Fonte non configurata» (PUN_INDEX_SOURCE_NOT_CONFIGURED) and no series takes its place.
+ * The synthetic site still serves the newsletters, to prove that the service never asks for them.
  */
 const NOW = "2026-11-21T05:20:00.000Z";
 const SECRET = "test-cron-secret-0123456789";
@@ -91,6 +96,8 @@ const run = async (job, backend, site, env = ENV, now = NOW) => {
 const pun = (backend, tenantId, month) => [...backend.rows.values()].filter((row) => row.collection === "market-archives" && row.tenantId === tenantId && row.payload.month === month).map((row) => row.payload).sort((a, b) => Number(a.record.version) - Number(b.record.version));
 const rows = (backend, collection) => [...backend.rows.values()].filter((row) => row.collection === collection);
 
+const newsletterCalls = (site) => site.calls.filter((call) => /Newsletter/i.test(call.url));
+
 // 1. Guard: only the official data collections, no delete, append-only documents and runs.
 {
   const store = createServiceStore(memoryBackend());
@@ -129,37 +136,36 @@ const rows = (backend, collection) => [...backend.rows.values()].filter((row) =>
   assert.equal(attempts, 1, "a 404 is not retried");
 }
 
-// 4. Newsletter reader: the monthly value only from Tabella 1 of the report on that month.
+// 4. Authorised GME sources only: bands and 300/05. The newsletter reader no longer exists; no page is checked for the PUN Index.
 {
-  const ok = await readNewsletterPdf(syntheticGmeNewsletterPdf(), "2026-05");
-  assert.equal(ok.monthly, 119.35); assert.equal(ok.number, "204");
-  assert.equal((await readNewsletterPdf(syntheticGmeNewsletterPdf(), "2026-06")).monthly, null, "report on May is not June");
-  assert.equal((await readNewsletterPdf(syntheticGmeNewsletterPdf({ withTable: false }), "2026-05")).monthly, null, "a chart or commentary alone is not a source");
-  assert.equal((await readNewsletterPdf(syntheticGmeNewsletterPdf({ prose: "118,90" }), "2026-05")).monthly, null, "commentary and table must agree");
-  assert.equal((await readNewsletterPdf(syntheticGmeNewsletterPdf({ extraReport: "Aprile 2026" }), "2026-05")).monthly, null, "two report months: ambiguous");
-  assert.equal((await readNewsletterPdf(new TextEncoder().encode("<html>404</html>"), "2026-05")).monthly, null);
-  assert.ok(newsletterCandidates("2026-05").includes(NL("20260615")) && newsletterCandidates("2026-05").every((url) => /^https:\/\/(?:www|gme)\.mercatoelettrico\.org\/Portals\/0\/Documents\/Newsletter\/202606\d\dNewsletter\.pdf$/.test(url)));
+  assert.equal(fs.existsSync(new URL("../services/dati-ufficiali/src/gme/newsletter.ts", import.meta.url)), false, "newsletter reader removed");
+  assert.deepEqual(GME_SOURCE_PAGES.map((page) => page.url), ["https://gme.mercatoelettrico.org/it-it/Home/Pubblicazioni/PrezzoMedioFasce", "https://gme.mercatoelettrico.org/it-it/Home/Pubblicazioni/PrezzoMedioDel300"]);
+  for (const file of fs.readdirSync(new URL("../services/dati-ufficiali/src/", import.meta.url), { recursive: true }).filter((name) => /\.ts$/.test(name))) {
+    const text = fs.readFileSync(new URL(`../services/dati-ufficiali/src/${file}`, import.meta.url), "utf8");
+    assert.ok(!/from\s+"[^"]*newsletter"/.test(text) && !/Documents\/Newsletter/.test(text), `${file}: no newsletter acquisition path`);
+  }
 }
 
-// 5. Dry run (default mode): downloads and checks, writes nothing to archives or documents.
+// 5. Dry run (default mode): downloads and checks the bands, writes nothing; the monthly value is «Fonte non configurata».
 {
   const backend = memoryBackend(seed()); const site = gmeSite();
   const before = structuredClone([...backend.rows.entries()]);
   const { status, body } = await run("gme", backend, site, { ...ENV, OFFICIAL_DATA_SERVICE_MODE: undefined });
   assert.equal(status, 200); assert.equal(body.mode, "DRY_RUN");
   const may = body.months.find((month) => month.month === "2026-05");
-  assert.equal(may.state, "READY_DRY_RUN"); assert.deepEqual([may.bands.f1, may.bands.f2, may.bands.f3, may.monthly.value], [107.17, 131.44, 120.81, 119.35]);
-  // June–October hold a monthly value computed from the bands: read and checked every day, replacement reported, never written.
-  for (const month of ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"]) assert.equal(body.months.find((item) => item.month === month).state, "REPLACEMENT_READY", month);
-  assert.equal(body.replacement, "NOT_ENABLED");
+  assert.equal(may.state, "READY_DRY_RUN"); assert.deepEqual([may.bands.f1, may.bands.f2, may.bands.f3], [107.17, 131.44, 120.81]);
+  assert.equal(may.monthly, null); assert.ok(may.errors.includes(PUN_INDEX_SOURCE_NOT_CONFIGURED));
+  // June–October hold a monthly value computed by the earlier automation: no replacement is possible without an authorised source.
+  for (const month of AUDIT_MONTHS) assert.equal(body.months.find((item) => item.month === month).state, "LEGACY_AUDIT", month);
+  assert.deepEqual(newsletterCalls(site), [], "the newsletter is never downloaded");
   assert.deepEqual(new Set(backend.writes.map((write) => write.collection)), new Set(["official-service-locks", "official-service-runs"]), "dry run: only the lease and the run report");
   for (const [key, row] of before) if (!key.startsWith("official-service-")) assert.deepEqual(backend.rows.get(key), row);
 }
 
-// 6. Publication: May 2026 = new version with F1/F2/F3 from the bands PDF and the monthly value from the newsletter.
+// 6. Publication: May 2026 = new version with F1/F2/F3 from the bands PDF only; no monthly value, no newsletter document.
 const backend = memoryBackend(seed()); const site = gmeSite();
 const rejectedBefore = structuredClone(pun(backend, "tenant_energia-priva", "2026-05")[0]);
-const legacyBefore = Object.fromEntries(["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"].map((month) => [month, structuredClone(pun(backend, "tenant_energia-priva", month))]));
+const legacyBefore = Object.fromEntries(AUDIT_MONTHS.map((month) => [month, structuredClone(pun(backend, "tenant_energia-priva", month))]));
 {
   const { status, body } = await run("gme", backend, site);
   assert.equal(status, 200); assert.equal(body.mode, "PUBLISH"); assert.equal(body.identity, OFFICIAL_DATA_SERVICE_PRINCIPAL);
@@ -167,28 +173,22 @@ const legacyBefore = Object.fromEntries(["2026-06", "2026-07", "2026-08", "2026-
   assert.equal(may.length, 2);
   assert.deepEqual(may[0], rejectedBefore, "the rejected version and its history stay exactly as they were");
   const v2 = may[1];
-  assert.equal(v2.archiveId, "gme-pun-2026-05-v2"); assert.equal(v2.status, "APPROVED"); assert.equal(v2.record.version, "2"); assert.equal(v2.record.parentVersionId, "gme-pun-2026-05");
+  assert.equal(v2.archiveId, "gme-pun-2026-05-v2"); assert.equal(v2.status, "APPROVED"); assert.equal(v2.record.parentVersionId, "gme-pun-2026-05");
   assert.deepEqual([v2.record.f1.value, v2.record.f2.value, v2.record.f3.value], [107.17, 131.44, 120.81]);
-  assert.equal(v2.record.monthly.value, 119.35, "monthly value as printed by GME, not 119,35126 nor a mean of the bands");
-  assert.notEqual(v2.record.source.sourceSha256, ZIP_SHA);
-  const components = v2.record.officialComponents;
-  assert.equal(components.bands.sha256, sha(site.files.get(BANDS_URL(BAND_FILES["2026-05"])).body));
-  assert.equal(components.monthly.sha256, sha(site.files.get(NL("20260615")).body));
-  assert.equal(components.monthly.url, NL("20260615")); assert.equal(components.monthly.newsletter, "204");
-  assert.ok(v2.approvals.every((approval) => approval.reviewer === OFFICIAL_DATA_SERVICE_PRINCIPAL) && v2.history.every((event) => event.actor === OFFICIAL_DATA_SERVICE_PRINCIPAL));
-  const platform = pun(backend, "tenant_piattaforma", "2026-05");
-  assert.equal(platform.length, 1); assert.equal(platform[0].archiveId, "gme-pun-2026-05"); assert.equal(platform[0].status, "APPROVED");
-  for (const month of Object.keys(legacyBefore)) assert.deepEqual(pun(backend, "tenant_energia-priva", month), legacyBefore[month], `${month} untouched`);
-  // The two documents are conserved byte for byte with their fingerprint.
-  const documents = rows(backend, "official-service-documents").map((row) => row.payload).filter((doc) => doc.period === "2026-05");
-  assert.deepEqual(documents.map((doc) => doc.kind).sort(), ["GME_NEWSLETTER_PDF", "GME_PUN_BANDS_PDF"]);
-  for (const doc of documents) { assert.equal(sha(conservedBytes(doc)), doc.sha256); assert.equal(doc.retrievedBy, OFFICIAL_DATA_SERVICE_PRINCIPAL); assert.ok(doc.checks.every((check) => check.ok)); }
-  // Control Room: a check with source, values and next check; no open alert for May.
+  assert.equal(v2.record.monthly, undefined, "no monthly PUN Index: source not configured, never derived from the bands");
+  assert.equal(v2.record.officialComponents.monthly, undefined);
+  assert.equal(v2.record.officialComponents.bands.sha256, sha(site.files.get(BANDS_URL(BAND_FILES["2026-05"])).body));
+  assert.ok(!Object.keys(v2.record).some((key) => /300|punop/i.test(key)), "300/05 never in the PUN archive");
+  for (const month of AUDIT_MONTHS) assert.deepEqual(pun(backend, "tenant_energia-priva", month), legacyBefore[month], `${month} untouched`);
+  const documents = rows(backend, "official-service-documents").map((row) => row.payload);
+  assert.ok(documents.some((doc) => doc.kind === "GME_PUN_BANDS_PDF" && doc.period === "2026-05"));
+  assert.ok(!documents.some((doc) => /NEWSLETTER/.test(doc.kind)), "no newsletter conserved");
+  for (const doc of documents) assert.equal(sha(conservedBytes(doc)), doc.sha256);
   const checks = rows(backend, "official-checks").map((row) => row.payload).filter((check) => check.period === "2026-05");
-  assert.equal(checks.length, 1); assert.equal(checks[0].outcome, "ACQUIRED"); assert.match(checks[0].detail, /F1 107\.17 · F2 131\.44 · F3 120\.81/); assert.match(checks[0].detail, /mensile 119\.35/); assert.match(checks[0].detail, /prossima verifica/);
-  // Bills and CTE never touched.
+  assert.equal(checks.length, 1); assert.equal(checks[0].outcome, "ACQUIRED"); assert.match(checks[0].detail, /F1 107\.17 · F2 131\.44 · F3 120\.81/); assert.match(checks[0].detail, /PUN Index mensile: Fonte non configurata/);
+  assert.ok(!rows(backend, "official-alerts").some((row) => row.payload.period === "2026-05" && row.payload.status === "OPEN"), "a source not configured is not an anomaly of the month");
+  assert.deepEqual(newsletterCalls(site), []);
   assert.ok(!backend.writes.some((write) => /bill|cte|compan/.test(write.collection)));
-  assert.ok(rows(backend, "official-service-runs").length >= 1);
 }
 
 // 7. Idempotent: the next day the same documents give no new version.
@@ -200,40 +200,38 @@ const legacyBefore = Object.fromEntries(["2026-06", "2026-07", "2026-08", "2026-
   assert.equal(pun(backend, "tenant_energia-priva", "2026-05").length, 2);
 }
 
-// 8. Bands first, monthly later: a document with only F1/F2/F3 publishes only those; the newsletter adds the monthly value.
+// 8. A version approved earlier with a monthly value read from the newsletter keeps it as history: not changed, not superseded by a
+// bands-only version, its conserved newsletter never reused.
 {
-  const early = memoryBackend(seed()); const noNewsletter = gmeSite({ files: { [NL("20260615")]: null } });
-  const { body } = await run("gme", early, noNewsletter);
+  const earlier = memoryBackend(seed()); await run("gme", earlier, gmeSite());
+  for (const [key, row] of earlier.rows) if (row.collection === "market-archives" && row.payload.archiveId === "gme-pun-2026-05-v2") {
+    row.payload.record.monthly = rate(119.35);
+    row.payload.record.officialComponents.monthly = { sourceId: "GME_NEWSLETTER", documentId: "svcdoc_old", url: NL("20260615"), sha256: "b".repeat(64), retrievedAt: NOW, newsletter: "204" };
+    earlier.rows.set(key, row);
+  }
+  const before = structuredClone(pun(earlier, "tenant_energia-priva", "2026-05"));
+  const later = gmeSite();
+  const { body } = await run("gme", earlier, later, ENV, "2026-11-22T05:20:00.000Z");
   const may = body.months.find((month) => month.month === "2026-05");
-  assert.equal(may.state, "PUBLISHED"); assert.equal(may.monthly, null);
-  const v2 = pun(early, "tenant_energia-priva", "2026-05")[1];
-  assert.equal(v2.record.monthly, undefined, "no monthly value without its document");
-  assert.deepEqual([v2.record.f1.value, v2.record.f2.value, v2.record.f3.value], [107.17, 131.44, 120.81]);
-  assert.ok(!rows(early, "official-alerts").some((row) => row.payload.period === "2026-05" && row.payload.status === "OPEN"), "a newsletter not yet published is not an anomaly");
-  await run("gme", early, gmeSite(), ENV, "2026-11-22T05:20:00.000Z");
-  const versions = pun(early, "tenant_energia-priva", "2026-05");
-  assert.equal(versions.length, 3); assert.equal(versions[2].record.parentVersionId, "gme-pun-2026-05-v2");
-  assert.equal(versions[2].record.monthly.value, 119.35); assert.equal(versions[2].record.officialComponents.bands.sha256, v2.record.officialComponents.bands.sha256);
+  assert.equal(may.state, "UNCHANGED"); assert.equal(may.monthly, null);
+  assert.deepEqual(pun(earlier, "tenant_energia-priva", "2026-05"), before, "approved data never changed");
+  assert.deepEqual(newsletterCalls(later), []);
 }
 
 // 9. Checks that fail block publication and open an alert; nothing presumed.
 {
-  const inconsistent = memoryBackend(seed());
-  await run("gme", inconsistent, gmeSite({ files: { [NL("20260615")]: { body: syntheticGmeNewsletterPdf({ baseload: "150,00", prose: "150,00" }), type: "application/pdf" } } }));
-  assert.equal(pun(inconsistent, "tenant_energia-priva", "2026-05").length, 1, "documents inconsistent with each other: nothing published");
-  assert.ok(rows(inconsistent, "official-alerts").some((row) => row.payload.period === "2026-05" && row.payload.status === "OPEN" && /GME_MONTHLY_INCONSISTENT/.test(row.payload.reason)));
-
-  const down = memoryBackend(seed()); const siteDown = gmeSite({ status: { [BANDS_URL(BAND_FILES["2026-05"])]: 503 }, files: { [NL("20260615")]: null } });
+  const down = memoryBackend(seed()); const siteDown = gmeSite({ status: { [BANDS_URL(BAND_FILES["2026-05"])]: 503 } });
   const { body } = await run("gme", down, siteDown);
   assert.equal(body.months.find((month) => month.month === "2026-05").state, "FAILED");
   assert.equal(siteDown.calls.filter((call) => call.url === BANDS_URL(BAND_FILES["2026-05"])).length, 3, "bounded retries");
   assert.equal(pun(down, "tenant_energia-priva", "2026-05").length, 1, "no data presumed");
   assert.ok(rows(down, "official-alerts").some((row) => row.payload.period === "2026-05" && row.payload.status === "OPEN" && /503/.test(row.payload.reason)));
   assert.ok(rows(down, "official-checks").some((row) => row.payload.period === "2026-05" && row.payload.outcome === "FAILED"));
+  assert.deepEqual(newsletterCalls(siteDown), [], "no fallback to the newsletter when the bands are missing");
 
   const wrongMonth = memoryBackend(seed());
   await run("gme", wrongMonth, gmeSite({ files: { [BANDS_URL(BAND_FILES["2026-05"])]: { body: syntheticGmeBandsPdf({ month: "Giugno 2026" }), type: "application/pdf" } }, pageLinks: `<a href="/Portals/0/Documents/it-IT/${BAND_FILES["2026-05"]}">Prezzo medio per fasce - Maggio 2026</a>` }));
-  assert.equal(pun(wrongMonth, "tenant_energia-priva", "2026-05").length, 1, "bands of another month: nothing published, not even the monthly value");
+  assert.equal(pun(wrongMonth, "tenant_energia-priva", "2026-05").length, 1, "bands of another month: nothing published");
   assert.ok(rows(wrongMonth, "official-alerts").some((row) => row.payload.period === "2026-05" && /GME_BANDS_CHECKS/.test(row.payload.reason)));
 
   const foreign = memoryBackend(seed()); const foreignSite = gmeSite({ pageLinks: `<a href="https://evil.example/20260601PrezzomedioperfasceMaggio2026.pdf">Prezzo medio per fasce - Maggio 2026</a>` });
@@ -249,25 +247,21 @@ const legacyBefore = Object.fromEntries(["2026-06", "2026-07", "2026-08", "2026-
   assert.equal(pun(december, "tenant_energia-priva", "2026-05").length, 1);
 }
 
-// 11. Audit June–October: compares, records, prepares; never writes the PUN archive.
+// 11. Audit June–October: compares F1/F2/F3 only; the archived monthly value is neither compared nor corrected; no newsletter.
 {
   const audited = memoryBackend(seed({ augustMonthly: 179.5 })); const site2 = gmeSite();
   const before = Object.fromEntries(AUDIT_MONTHS.map((month) => [month, structuredClone(pun(audited, "tenant_energia-priva", month))]));
   const { status, body } = await run("audit-pun", audited, site2);
   assert.equal(status, 200);
-  const byMonth = Object.fromEntries(body.audits.map((audit) => [audit.month, audit]));
-  for (const month of ["2026-07", "2026-09", "2026-10"]) assert.equal(byMonth[month].outcome, "MATCH", month);
-  // June: a monthly value derived from the bands (132,50647 → 132,51) differs from the one GME prints (132,50) by one cent.
-  assert.equal(byMonth["2026-06"].outcome, "DIVERGENT");
-  assert.deepEqual(byMonth["2026-06"].findings.filter((finding) => finding.outcome === "DIVERGENT").map((finding) => finding.field), ["monthly"]);
-  assert.equal(byMonth["2026-08"].outcome, "DIVERGENT");
-  const divergence = byMonth["2026-08"].findings.find((finding) => finding.field === "monthly" && finding.tenantId === "tenant_energia-priva");
-  assert.deepEqual([divergence.archived, divergence.official], [179.5, 180]);
-  assert.deepEqual(byMonth["2026-08"].preparedVersion.monthly, 180);
+  for (const audit of body.audits) {
+    assert.equal(audit.outcome, "MATCH", audit.month);
+    assert.ok(audit.findings.every((finding) => /^f[123]$/.test(finding.field)), `${audit.month}: bands only`);
+    assert.equal(audit.official.monthly, null); assert.equal(audit.official.monthlySource, PUN_INDEX_SOURCE_NOT_CONFIGURED);
+  }
   for (const month of AUDIT_MONTHS) assert.deepEqual(pun(audited, "tenant_energia-priva", month), before[month], `${month} not corrected silently`);
   assert.ok(!audited.writes.some((write) => write.collection === "market-archives"));
   assert.equal(rows(audited, "official-service-audits").length, 5);
-  assert.ok(rows(audited, "official-alerts").some((row) => row.payload.period === "2026-08" && /audit PUN/.test(row.payload.reason)));
+  assert.deepEqual(newsletterCalls(site2), []);
 }
 
 // 12. Technical identity: accepted only for its own principal and role, written as such in the approval audit.
@@ -320,210 +314,21 @@ const legacyBefore = Object.fromEntries(["2026-06", "2026-07", "2026-08", "2026-
 }
 
 
-// 20. Tony (23/11/2026, riconciliazione): May 2026 approved in the producer's archive by the manual refresh of the commercial
-// application, with a monthly value computed from the bands (119,348…). The service does not publish over it (legacy month) but
-// reads and checks both documents, so the Control Room compares the archive with the newsletter; nothing is conserved or written.
+// 20. Tony (17/12/2026): no replacement of a derived monthly value is possible without an authorised source. The replacement
+// switches (general or month by month) write nothing for legacy months, August 2026 included; no newsletter, no chart, no PDF.
 {
   const derivedMay = archive("tenant_piattaforma", "gme-pun-2026-05", "2026-05", 1, "APPROVED", { monthly: rate((107.17 * 220 + 131.44 * 180 + 120.81 * 344) / 744), f1: rate(107.17), f2: rate(131.44), f3: rate(120.81) }, { sourceId: "GME_PREZZO_MEDIO_FASCE", name: "GME Prezzo medio per fasce (mensile)", url: BANDS_URL(BAND_FILES["2026-05"]), authority: "GME", sourceType: "OFFICIAL", sourceSha256: "8".repeat(64) });
-  for (const mode of [undefined, "publish"]) {
+  for (const env of [{ ...ENV, OFFICIAL_DATA_REPLACE_DERIVED_PUN: "enabled" }, { ...ENV, OFFICIAL_DATA_SERVICE_MODE: undefined, OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY: "2026-05,2026-08" }]) {
     const backend = memoryBackend([...seed(), derivedMay]); const site = gmeSite();
-    const before = structuredClone([...backend.rows.entries()].filter(([key]) => !key.startsWith("official-service-")));
-    const { status, body } = await run("gme", backend, site, { ...ENV, OFFICIAL_DATA_SERVICE_MODE: mode });
+    const before = structuredClone([...backend.rows.entries()].filter(([key]) => key.startsWith("market-archives")));
+    const { status, body } = await run("gme", backend, site, env);
     assert.equal(status, 200);
-    const may = body.months.find((month) => month.month === "2026-05");
-    // 24/11/2026: a computed monthly value is replaceable; without the replacement switch it is reported, never written.
-    assert.equal(may.state, "REPLACEMENT_READY", mode ?? "dry");
-    assert.deepEqual([may.bands.f1, may.bands.f2, may.bands.f3], [107.17, 131.44, 120.81]);
-    assert.equal(may.monthly.value, 119.35); assert.equal(may.monthly.newsletter, "204"); assert.equal(may.monthly.url, NL("20260615"));
-    const platform = may.tenants.find((item) => item.tenantId === "tenant_piattaforma");
-    assert.equal(platform.archived.sourceId, "GME_PREZZO_MEDIO_FASCE"); assert.ok(Math.abs(platform.archived.monthly - 119.34844086021506) < 1e-9);
-    // The replacement switch is off: June–October are read every day, reported as replaceable, nothing written.
-    for (const month of AUDIT_MONTHS) { const item = body.months.find((entry) => entry.month === month); assert.equal(item.state, "REPLACEMENT_READY", month); assert.equal(item.monthly.value, num(MONTHLY[month]), month); }
+    for (const month of ["2026-05", ...AUDIT_MONTHS]) assert.equal(body.months.find((m) => m.month === month).state, "LEGACY_AUDIT", month);
     for (const [key, row] of before) assert.deepEqual(backend.rows.get(key), row, `${key} untouched`);
-    assert.ok(!backend.writes.some((write) => write.collection === "market-archives" || write.collection === "official-service-documents"), "nothing published or conserved for a legacy month");
+    assert.ok(!backend.writes.some((write) => write.collection === "market-archives"), "nothing replaced");
+    assert.deepEqual(newsletterCalls(site), []);
   }
-  console.log("LEGACY_MONTH_READ_AND_COMPARED_NOT_PUBLISHED=PASS");
-}
-
-// 21. Tony (24/11/2026, automazione PUN ufficiale): a computed monthly value is replaced by a new version documented by the GME
-// PDFs, for the producer and every enabled company, only when the service publishes AND the replacement is enabled. The old
-// versions stay approved and untouched; documents conserved with SHA-256; F1/F2/F3, monthly and 300/05 stay distinct.
-{
-  const derivedMay = archive("tenant_piattaforma", "gme-pun-2026-05", "2026-05", 1, "APPROVED", { monthly: rate((107.17 * 220 + 131.44 * 180 + 120.81 * 344) / 744), f1: rate(107.17), f2: rate(131.44), f3: rate(120.81) }, { sourceId: "GME_PREZZO_MEDIO_FASCE", name: "GME Prezzo medio per fasce (mensile)", url: BANDS_URL(BAND_FILES["2026-05"]), authority: "GME", sourceType: "OFFICIAL", sourceSha256: "8".repeat(64) });
-  const REPLACE = { ...ENV, OFFICIAL_DATA_REPLACE_DERIVED_PUN: "enabled" };
-  // a) enabled but test mode: nothing written.
-  {
-    const backend = memoryBackend([...seed(), derivedMay]);
-    const { body } = await run("gme", backend, gmeSite(), { ...REPLACE, OFFICIAL_DATA_SERVICE_MODE: undefined });
-    assert.equal(body.replacement, "NOT_ENABLED");
-    assert.equal(body.months.find((m) => m.month === "2026-05").state, "REPLACEMENT_READY");
-    assert.ok(!backend.writes.some((write) => write.collection === "market-archives" || write.collection === "official-service-documents"));
-  }
-  // b) enabled and publishing: new documented versions, old ones intact.
-  const backend = memoryBackend([...seed(), derivedMay]);
-  const before = structuredClone([...backend.rows.entries()].filter(([key]) => key.startsWith("market-archives")));
-  const { status, body } = await run("gme", backend, gmeSite(), REPLACE);
-  assert.equal(status, 200); assert.equal(body.replacement, "ENABLED");
-  for (const [key, row] of before) assert.deepEqual(backend.rows.get(key), row, `${key}: replaced version neither deleted nor changed`);
-  const may = body.months.find((m) => m.month === "2026-05");
-  assert.equal(may.state, "REPLACED");
-  const platform = pun(backend, "tenant_piattaforma", "2026-05");
-  assert.deepEqual(platform.map((item) => [item.record.version, item.status]), [["1", "APPROVED"], ["2", "APPROVED"]]);
-  const documented = platform[1].record;
-  assert.equal(documented.monthly.value, 119.35); assert.deepEqual([documented.f1.value, documented.f2.value, documented.f3.value], [107.17, 131.44, 120.81]);
-  assert.equal(documented.parentVersionId, "gme-pun-2026-05");
-  assert.deepEqual(documented.replaces, { archiveId: "gme-pun-2026-05", version: "1", monthly: (107.17 * 220 + 131.44 * 180 + 120.81 * 344) / 744, sourceId: "GME_PREZZO_MEDIO_FASCE" });
-  assert.equal(documented.officialComponents.monthly.newsletter, "204"); assert.equal(documented.officialComponents.monthly.url, NL("20260615"));
-  assert.match(documented.officialComponents.monthly.sha256, /^[0-9a-f]{64}$/); assert.match(documented.officialComponents.bands.sha256, /^[0-9a-f]{64}$/);
-  assert.ok(!("punop" in documented) && !Object.keys(documented).some((key) => /300|punop/i.test(key)), "300/05 never in the PUN archive");
-  // Energia Priva: May had only a rejected version; it gets the documented one, the rejected one stays as it is.
-  const energia = pun(backend, "tenant_energia-priva", "2026-05");
-  assert.deepEqual(energia.map((item) => [item.record.version, item.status]), [["1", "REJECTED"], ["2", "APPROVED"]]);
-  assert.equal(energia[1].record.monthly.value, 119.35);
-  // June–October: replaced in Energia Priva, v2 (computed) kept, v3 documented.
-  for (const month of AUDIT_MONTHS) {
-    const versions = pun(backend, "tenant_energia-priva", month);
-    assert.deepEqual(versions.map((item) => [item.record.version, item.status]), [["2", "APPROVED"], ["3", "APPROVED"]], month);
-    assert.equal(versions[1].record.monthly.value, num(MONTHLY[month]), month);
-    assert.equal(versions[1].record.replaces.archiveId, `gme-pun-${month}-v2`);
-  }
-  const documents = rows(backend, "official-service-documents");
-  assert.ok(documents.some((row) => row.payload.kind === "GME_NEWSLETTER_PDF" && row.payload.period === "2026-05"));
-  // Idempotent: the next day the same documents give no new version.
-  const again = await run("gme", backend, gmeSite(), REPLACE, "2026-11-22T05:20:00.000Z");
-  assert.equal(again.body.months.find((m) => m.month === "2026-05").state, "UNCHANGED");
-  assert.equal(pun(backend, "tenant_piattaforma", "2026-05").length, 2);
-  console.log("DERIVED_MONTHLY_REPLACED_WITH_DOCUMENTED_VERSION=PASS");
-}
-
-// 22. Replacement blocked: newsletter missing, or archived bands different from the PDF → nothing written for any company.
-{
-  const REPLACE = { ...ENV, OFFICIAL_DATA_REPLACE_DERIVED_PUN: "enabled" };
-  const noNewsletter = memoryBackend(seed());
-  // August has no issue of its own: its document is n. 207 (September report); without it August is not replaced.
-  const { body } = await run("gme", noNewsletter, gmeSite({ files: { [NL(NEWSLETTER_DATES["2026-09"])]: null } }), REPLACE);
-  const august = body.months.find((m) => m.month === "2026-08");
-  assert.equal(august.state, "REPLACEMENT_BLOCKED"); assert.equal(august.monthly, null);
-  assert.deepEqual(pun(noNewsletter, "tenant_energia-priva", "2026-08").map((item) => item.record.version), ["2"], "August not replaced without its newsletter");
-  assert.ok(rows(noNewsletter, "official-alerts").some((row) => row.payload.period === "2026-08" && /sostituzione/.test(row.payload.reason)));
-  const differentBands = memoryBackend(seed().map((row) => row.recordId === "gme-pun-2026-09-v2" ? { ...row, payload: { ...row.payload, record: { ...row.payload.record, f1: rate(201.2) } } } : row));
-  const second = await run("gme", differentBands, gmeSite(), REPLACE);
-  const september = second.body.months.find((m) => m.month === "2026-09");
-  assert.equal(september.state, "REPLACEMENT_BLOCKED");
-  assert.ok(september.errors.some((error) => /REPLACEMENT_ARCHIVE_DIFFERS/.test(error) && /F1/.test(error)));
-  assert.deepEqual(pun(differentBands, "tenant_energia-priva", "2026-09").map((item) => item.record.version), ["2"]);
-  // A legacy version with a documented monthly value (another source) is never replaced: it stays with the audit.
-  const documentedLegacy = memoryBackend(seed().map((row) => row.recordId === "gme-pun-2026-07-v2" ? { ...row, payload: { ...row.payload, record: { ...row.payload.record, source: { ...row.payload.record.source, sourceId: "GME_NEWSLETTER" } } } } : row));
-  const third = await run("gme", documentedLegacy, gmeSite(), REPLACE);
-  assert.equal(third.body.months.find((m) => m.month === "2026-07").state, "LEGACY_AUDIT");
-  assert.deepEqual(pun(documentedLegacy, "tenant_energia-priva", "2026-07").map((item) => item.record.version), ["2"]);
-  console.log("DERIVED_MONTHLY_REPLACEMENT_BLOCKED=PASS");
-}
-
-// 23. Tony (24/11/2026, prima dell'attivazione definitiva): the replacement authorised on its own. In test mode, with only
-// OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY, the authorised months are replaced; everything else stays a dry run (no general publication).
-{
-  const derivedMay = archive("tenant_piattaforma", "gme-pun-2026-05", "2026-05", 1, "APPROVED", { monthly: rate((107.17 * 220 + 131.44 * 180 + 120.81 * 344) / 744), f1: rate(107.17), f2: rate(131.44), f3: rate(120.81) }, { sourceId: "GME_PREZZO_MEDIO_FASCE", name: "GME Prezzo medio per fasce (mensile)", url: BANDS_URL(BAND_FILES["2026-05"]), authority: "GME", sourceType: "OFFICIAL", sourceSha256: "8".repeat(64) });
-  const DRY = { ...ENV, OFFICIAL_DATA_SERVICE_MODE: undefined };
-  const backend = memoryBackend([...seed(), derivedMay]);
-  const { body } = await run("gme", backend, gmeSite(), { ...DRY, OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY: "2026-05,2026-06" });
-  assert.equal(body.mode, "DRY_RUN"); assert.equal(body.replacement, "ENABLED_REPLACEMENT_ONLY:2026-05,2026-06");
-  assert.equal(body.months.find((m) => m.month === "2026-05").state, "REPLACED");
-  assert.equal(body.months.find((m) => m.month === "2026-06").state, "REPLACED");
-  assert.equal(body.months.find((m) => m.month === "2026-07").state, "REPLACEMENT_READY", "a month not authorised is not written");
-  assert.deepEqual(pun(backend, "tenant_piattaforma", "2026-05").map((item) => item.record.version), ["1", "2"]);
-  assert.deepEqual(pun(backend, "tenant_energia-priva", "2026-07").map((item) => item.record.version), ["2"]);
-  const archived = backend.writes.filter((write) => write.collection === "market-archives").map((write) => write.recordId);
-  assert.ok(archived.every((id) => /2026-0[56]/.test(id)), `only the authorised replacements are written: ${archived}`);
-  assert.ok(rows(backend, "official-service-documents").every((row) => /2026-0[56]/.test(row.payload.period)), "documents conserved only for the replaced months");
-  // Invalid value: nothing replaced, reported.
-  const invalid = memoryBackend([...seed(), derivedMay]);
-  const bad = await run("gme", invalid, gmeSite(), { ...DRY, OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY: "maggio" });
-  assert.equal(bad.body.replacement, "INVALID_CONFIGURATION"); assert.ok(bad.body.errors.includes("REPLACEMENT_CONFIGURATION_INVALID"));
-  assert.ok(!invalid.writes.some((write) => write.collection === "market-archives"));
-  console.log("REPLACEMENT_AUTHORISED_WITHOUT_GENERAL_PUBLICATION=PASS");
-}
-
-// 24. Partial failure across companies: preparation fails → nothing approved anywhere; approval fails after its retry → the
-// next run takes it up, no version created twice.
-{
-  const derivedMay = archive("tenant_piattaforma", "gme-pun-2026-05", "2026-05", 1, "APPROVED", { monthly: rate((107.17 * 220 + 131.44 * 180 + 120.81 * 344) / 744), f1: rate(107.17), f2: rate(131.44), f3: rate(120.81) }, { sourceId: "GME_PREZZO_MEDIO_FASCE", name: "GME Prezzo medio per fasce (mensile)", url: BANDS_URL(BAND_FILES["2026-05"]), authority: "GME", sourceType: "OFFICIAL", sourceSha256: "8".repeat(64) });
-  const ONLY = { ...ENV, OFFICIAL_DATA_SERVICE_MODE: undefined, OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY: "2026-05" };
-  const failing = (backend, rule) => { const write = backend.write.bind(backend); let armed = true; backend.write = async (collection, input, appendOnly) => { if (armed && collection === "market-archives" && rule(input)) throw new Error("DB_DOWN"); return write(collection, input, appendOnly); }; return { backend, disarm: () => { armed = false; } }; };
-  // a) creation fails for Energia Priva: the platform's version is prepared but not approved; the engine still reads v1.
-  {
-    const { backend, disarm } = failing(memoryBackend([...seed(), derivedMay]), (input) => input.tenantId === "tenant_energia-priva" && input.payload.status !== "APPROVED");
-    const first = await run("gme", backend, gmeSite(), ONLY);
-    assert.equal(first.body.months.find((m) => m.month === "2026-05").state, "REPLACEMENT_BLOCKED");
-    assert.ok(pun(backend, "tenant_piattaforma", "2026-05").filter((item) => item.status === "APPROVED").every((item) => item.record.version === "1"), "nothing approved");
-    disarm();
-    const second = await run("gme", backend, gmeSite(), ONLY, "2026-11-22T05:20:00.000Z");
-    assert.equal(second.body.months.find((m) => m.month === "2026-05").state, "REPLACED");
-    assert.deepEqual(pun(backend, "tenant_piattaforma", "2026-05").map((item) => [item.record.version, item.status]), [["1", "APPROVED"], ["2", "APPROVED"]], "prepared version taken up, not duplicated");
-    assert.deepEqual(pun(backend, "tenant_energia-priva", "2026-05").map((item) => [item.record.version, item.status]), [["1", "REJECTED"], ["2", "APPROVED"]]);
-  }
-  // b) approval fails twice for Energia Priva: partial, signalled; next run completes.
-  {
-    let left = 2;
-    const backend = memoryBackend([...seed(), derivedMay]); const write = backend.write.bind(backend);
-    backend.write = async (collection, input, appendOnly) => { if (collection === "market-archives" && input.tenantId === "tenant_energia-priva" && input.payload.status === "APPROVED" && left > 0) { left -= 1; throw new Error("DB_DOWN"); } return write(collection, input, appendOnly); };
-    const first = await run("gme", backend, gmeSite(), ONLY);
-    const may = first.body.months.find((m) => m.month === "2026-05");
-    assert.equal(may.state, "REPLACEMENT_PARTIAL");
-    assert.deepEqual(may.tenants.map((item) => item.outcome), ["REPLACED", "PREPARED_NOT_APPROVED"]);
-    assert.ok(rows(backend, "official-alerts").some((row) => row.payload.period === "2026-05" && /incompleta/.test(row.payload.reason)));
-    const second = await run("gme", backend, gmeSite(), ONLY, "2026-11-22T05:20:00.000Z");
-    assert.equal(second.body.months.find((m) => m.month === "2026-05").state, "REPLACED");
-    assert.deepEqual(second.body.months.find((m) => m.month === "2026-05").tenants.map((item) => item.outcome), ["UNCHANGED", "PUBLISHED"]);
-    assert.equal(pun(backend, "tenant_energia-priva", "2026-05").length, 2); assert.equal(pun(backend, "tenant_piattaforma", "2026-05").length, 2);
-  }
-  console.log("REPLACEMENT_PARTIAL_FAILURE_RESUMED_WITHOUT_DUPLICATES=PASS");
-}
-
-// 25. Tony (24/11/2026, "PUN AGOSTO 2026"): GME published no newsletter on August 2026 (n. 206 July, n. 207 September). August's
-// PUN Index GME is the label printed in Grafico 1 of n. 207, read from the PDF and identified by Tabella 1 (207,54) and the
-// commentary (+27,54 su agosto), never computed; source, issue, month, page, URL and SHA-256 recorded; ambiguous → refused.
-// The daily job and the weekly audit share the criterion and neither looks for a September issue that does not exist.
-{
-  const CHART = ["set ott nov dic gen feb mar apr mag giu lug ago set", "2025 2026", "109.08 157.04 132.50 119.35 180,00 207.54 98.47"];
-  const n207 = (chart = CHART) => syntheticGmeNewsletterPdf({ number: "207", issueMonth: "OTTOBRE 2026", reportMonth: "Settembre 2026", baseload: "207,54", prose: "207,54", chartLines: ["(+27,54 EUR/MWh su agosto, il massimo da gennaio 2023)", ...chart] });
-  const text = (chart = CHART) => ["n.207 OTTOBRE 2026", "NEWSLETTER DEL GME | 2026 | NUMERO 207", "REPORT | Settembre 2026", "Il Pun Index GME mostra ancora una crescita, portandosi a 207,54 €/MWh (+27,54 €/MWh su agosto, il massimo da gennaio 2023)", "Tabella 1: MGP, dati di sintesi Fonte: GME", "PUN INDEX GME", "Baseload 207,54 109,08 +98,47", "Grafico 1: MGP, Pun Index GME Fonte: GME", ...chart].join(" ");
-  const pages = (chart) => ["n.207 OTTOBRE 2026 NEWSLETTER DEL GME | 2026 | NUMERO 207", text(chart)];
-  const ok = readNewsletterChartText(text(), "2026-08", pages());
-  assert.equal(ok.monthly, 180); assert.equal(ok.number, "207"); assert.equal(ok.page, 2); assert.ok(ok.checks.every((check) => check.ok), JSON.stringify(ok.checks));
-  assert.equal(readNewsletterChartText(text(), "2026-08", null).monthly, null, "page not determinable: refused");
-  const missing = ["set ott nov dic gen feb mar apr mag giu lug ago set", "109.08 157.04 207.54"];
-  assert.equal(readNewsletterChartText(text(missing), "2026-08", pages(missing)).monthly, null, "label not printed: nothing computed");
-  const twice = [...CHART, "Grafico 2: 180,00 180.01"];
-  assert.equal(readNewsletterChartText(text(twice), "2026-08", pages(twice)).monthly, 180, "the same label printed twice is one label");
-  assert.equal(readNewsletterChartText(text().replace("su agosto", "su luglio"), "2026-08", pages()).monthly, null, "no change on August in the commentary");
-  assert.equal(readNewsletterChartText(text(), "2026-07", pages()).monthly, null, "the September issue never gives July");
-  const realSite = (chart) => gmeSite({ files: { [NL(NEWSLETTER_DATES["2026-08"])]: null, [NL(NEWSLETTER_DATES["2026-09"])]: { body: n207(chart), type: "application/pdf" } } });
-  const septemberDated = (calls) => calls.filter((call) => /\/Newsletter\/202609\d\dNewsletter\.pdf$/.test(call.url));
-  // Daily job, test mode: August ready with 180,00 from the chart, archive unchanged, no September-dated file looked for.
-  const site = realSite(CHART); const backend = memoryBackend(seed());
-  const { body } = await run("gme", backend, site);
-  const august = body.months.find((m) => m.month === "2026-08");
-  assert.equal(august.state, "REPLACEMENT_READY", JSON.stringify(august.errors)); assert.equal(august.monthly.value, 180);
-  assert.deepEqual([august.monthly.sourceId, august.monthly.newsletter, august.monthly.page, august.monthly.url], ["GME_NEWSLETTER_PUN_INDEX_CHART", "207", 1, NL("20261014")]);
-  assert.equal(august.monthly.sha256, sha(site.files.get(NL("20261014")).body));
-  assert.equal(body.months.find((m) => m.month === "2026-09").monthly.value, 207.54, "September still from its own Tabella 1");
-  assert.equal(body.months.find((m) => m.month === "2026-09").monthly.sourceId, undefined, "other months: criterion unchanged");
-  assert.deepEqual(pun(backend, "tenant_energia-priva", "2026-08").map((item) => item.record.version), ["2"], "test mode: archive unchanged");
-  assert.deepEqual(septemberDated(site.calls), [], "no September issue looked for");
-  // Weekly audit: same criterion and record of source, issue, page, URL and SHA-256.
-  const auditSite = realSite(CHART);
-  const audited = await run("audit-pun", memoryBackend(seed()), auditSite);
-  const augustAudit = audited.body.audits.find((audit) => audit.month === "2026-08");
-  assert.deepEqual([augustAudit.official.monthly, augustAudit.official.monthlySource, augustAudit.official.newsletter, augustAudit.official.page, augustAudit.official.newsletterUrl], [180, "GME_NEWSLETTER_PUN_INDEX_CHART", "207", 1, NL("20261014")]);
-  assert.equal(augustAudit.official.newsletterSha256, sha(auditSite.files.get(NL("20261014")).body));
-  assert.ok(!augustAudit.errors.includes("NEWSLETTER_NOT_FOUND")); assert.deepEqual(septemberDated(auditSite.calls), [], "the audit does not look for a September issue");
-  assert.equal(audited.body.audits.find((audit) => audit.month === "2026-09").official.monthlySource, "GME_NEWSLETTER_PUN_INDEX", "September audited on its own Tabella 1");
-  // Ambiguous chart (no label for August): nothing acquired, reported, archive unchanged.
-  const ambiguous = await run("gme", memoryBackend(seed()), realSite(missing));
-  const augustBlocked = ambiguous.body.months.find((m) => m.month === "2026-08");
-  assert.equal(augustBlocked.monthly, null); assert.ok(augustBlocked.errors.some((error) => /GME_NEWSLETTER_MONTH_NOT_PUBLISHED/.test(error) && /CHART_LABEL/.test(error)));
-  console.log("AUGUST_FROM_N207_CHART_JOB_AND_AUDIT=PASS");
+  console.log("NO_REPLACEMENT_WITHOUT_AUTHORISED_SOURCE=PASS");
 }
 
 console.log("official-data-service smoke: OK");
