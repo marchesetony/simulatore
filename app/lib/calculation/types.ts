@@ -110,7 +110,9 @@ export type CalculationExclusionCode =
   | "FEE_UNIT_MISMATCH"
   | "IMBALANCE_UNAVAILABLE"
   | "ONE_OFF_FEE_UNIT_INVALID"
-  | "COMPARISON_INCOMPATIBLE";
+  | "COMPARISON_INCOMPATIBLE"
+  /** Tony 17/12/2026: CTE on the 300/05 parameter (PUNop), an index the engine does not support yet. */
+  | "PRICE_INDEX_UNSUPPORTED";
 
 export interface CalculationExclusion {
   readonly archiveId: string;

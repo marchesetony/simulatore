@@ -32,7 +32,7 @@ assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna", "pun-ar
 {
   const months = [
     { month: "2026-10", state: "READY_DRY_RUN", monthly: { value: 230.82, newsletter: "208", url: "https://www.mercatoelettrico.org/n208.pdf", sha256: "a".repeat(64) }, bands: { f1: 240.1, f2: 230.2, f3: 220.3, hours: [1, 2, 3], url: "https://gme.mercatoelettrico.org/fasce-ottobre.pdf", sha256: "b".repeat(64) }, tenants: [{ tenantId: "tenant_area-prova", outcome: "WOULD_PUBLISH_IF_CHANGED" }], errors: [] },
-    { month: "2026-11", state: "INCOMPLETE", monthly: null, bands: { f1: 120.1, f2: 130.2, f3: 110.3, hours: [], url: "https://gme.mercatoelettrico.org/fasce-novembre.pdf", sha256: "c".repeat(64) }, tenants: [], errors: ["GME_NEWSLETTER_NOT_PUBLISHED_YET"] },
+    { month: "2026-11", state: "INCOMPLETE", punop: { seriesId: "ARERA_300_05_ART_5_2", value: 118.44, label: "PUNopNov2026", url: "https://gme.mercatoelettrico.org/300-05-novembre.pdf", sha256: "d".repeat(64), conserved: null, errors: [] }, monthly: null, bands: { f1: 120.1, f2: 130.2, f3: 110.3, hours: [], url: "https://gme.mercatoelettrico.org/fasce-novembre.pdf", sha256: "c".repeat(64) }, tenants: [], errors: ["GME_NEWSLETTER_NOT_PUBLISHED_YET"] },
     { month: "rotto", state: "X" },
   ];
   const result = await triggerServiceJob({ command: "pun-area-prova", config, fetchImpl: service(ok("OK", { mode: "DRY_RUN", tenant: "tenant_area-prova", months, downloads: [{ url: "x", sha256: "y" }] })) });
@@ -43,6 +43,8 @@ assert.deepEqual(Object.keys(MANUAL_COMMANDS), ["gme", "arera", "terna", "pun-ar
   assert.deepEqual(result.months[0].monthly, { value: 230.82, newsletter: "208", url: "https://www.mercatoelettrico.org/n208.pdf" }, "PUN Index dalla Newsletter, distinto dalle fasce");
   assert.deepEqual(result.months[0].bands, { f1: 240.1, f2: 230.2, f3: 220.3, url: "https://gme.mercatoelettrico.org/fasce-ottobre.pdf" });
   assert.equal(result.months[1].monthly, null, "novembre senza Newsletter: nessun valore provvisorio");
+  assert.deepEqual(result.months[1].punop, { value: 118.44, label: "PUNopNov2026", url: "https://gme.mercatoelettrico.org/300-05-novembre.pdf", errors: [] }, "PUNop serie distinta, mai al posto del PUN Index");
+  assert.equal(result.months[0].punop, null);
   assert.ok(!JSON.stringify(result).includes(SECRET) && !JSON.stringify(result).includes("sha256"), "niente segreto né dati superflui");
   assert.equal(commandLease("pun-area-prova"), "gme", "stesso turno del lavoro GME"); assert.equal(commandLease("terna"), "regulatory");
   const published = await triggerServiceJob({ command: "pun-area-prova", config, fetchImpl: service(ok("OK", { mode: "PUBLISH", tenant: "tenant_area-prova", months: [] })) });

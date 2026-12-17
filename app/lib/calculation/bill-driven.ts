@@ -47,6 +47,7 @@ import { buildTrustedElectricitySupplyContext, type ElectricitySupplyContext } f
 import type { BillEconomicComponentInput } from "../foundation/bill-economic-analysis.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { buildCurrentBillEconomicAnalysis } from "../foundation/bill-economic-analysis.ts";
+import { unsupportedPriceIndex } from "../cte/price-index-support";
 
 export class BillDrivenSimulationError extends Error {
   readonly code: string;
@@ -494,6 +495,8 @@ async function evaluateCte(repository: BillDrivenRepositories["marketArchiveRepo
     offer = toCalculationReadyOffer(version.contract);
     assertCalculationReadyFees([...offer.fixedFees, ...offer.variableFees, ...offer.oneOffFees, ...offer.commercialDiscounts, ...(offer.imbalance.status === "DECLARED" ? [offer.imbalance.component] : [])]);
   } catch { return offerMetadata(record, version, null, "NOT_COMPATIBLE", "CALCULATION_READY_INVALID", "NOT_READY", ["CALCULATION_NOT_READY"]); }
+  // Tony 17/12/2026: a CTE on the 300/05 parameter (PUNop) is never calculated with the PUN Index in its place.
+  if (unsupportedPriceIndex(version.contract)) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "PRICE_INDEX_UNSUPPORTED", "NOT_READY", ["PRICE_INDEX_UNSUPPORTED"]);
   if (commercialStatusOf(record) !== "ACTIVE") return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_NOT_ACTIVE");
   if (version.status !== "APPROVED" || version.contract.approval.status !== "APPROVED") return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "REVIEW_REQUIRED", "NOT_READY", ["REVIEW_REQUIRED"]);
   if (expired(offer.validity.periodEnd, asOf) || (offer.expiry.status === "EXPIRES_ON" && expired(offer.expiry.date, asOf))) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_EXPIRED", "READY", ["EXPIRED_CTE"]);

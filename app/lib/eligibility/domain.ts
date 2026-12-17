@@ -1,6 +1,7 @@
 import type { CustomerType, CustomerResidency } from "../energy/types";
 import type { BillSupplyProfile } from "../ingestion/bill-supply-profile";
 import type { CteContract, CteEligibility } from "../cte/types";
+import { PRICE_INDEX_UNSUPPORTED_MESSAGE } from "../cte/price-index-support";
 
 export type CustomerLegalType = "CONSUMER" | "BUSINESS" | "OTHER" | "NOT_DECLARED";
 export type SupplyUseScope = "DOMESTIC" | "OTHER_USE" | "PUBLIC_LIGHTING" | "EV_CHARGING" | "OTHER" | "NOT_DECLARED";
@@ -18,6 +19,7 @@ export type EligibilityReasonCode =
   | "CONDOMINIUM_ONLY"
   | "VALIDITY_MISMATCH"
   | "CALCULATION_NOT_READY"
+  | "PRICE_INDEX_UNSUPPORTED"
   | "REVIEW_REQUIRED"
   | "EXPIRED_CTE"
   | "MISSING_REGULATORY_DATA"
@@ -144,6 +146,7 @@ export function reasonLabel(code: EligibilityReasonCode): string {
     POWER_THRESHOLD_MISMATCH: "La potenza non soddisfa la soglia documentata della CTE.",
     VALIDITY_MISMATCH: "Il periodo richiesto non è coperto dalla validità della CTE.",
     CALCULATION_NOT_READY: "La CTE non è pronta per il calcolo.",
+    PRICE_INDEX_UNSUPPORTED: PRICE_INDEX_UNSUPPORTED_MESSAGE,
     REVIEW_REQUIRED: "La CTE richiede revisione e non è utilizzabile.",
     EXPIRED_CTE: "La CTE è scaduta.",
     MISSING_REGULATORY_DATA: "Mancano dati regolatori approvati.",

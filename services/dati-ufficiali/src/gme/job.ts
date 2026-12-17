@@ -243,7 +243,7 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
   /**
    * Tony (15/12/2026, «PUN Index mensile solo nell'Area di Prova»): a run for the Area di Prova alone. The tenants must be exactly
    * [tenant_area-prova]; the platform monitor (checks and alerts of tenant_piattaforma) is not written, the 300/05 parameter is
-   * read and checked but not conserved, and no replacement of computed values is possible. Documents of the PUN are conserved.
+   * read and checked as its own series (Tony 17/12/2026: its GME PDF is conserved when publishing, never in the PUN archive), and no replacement of computed values is possible. Documents of the PUN are conserved.
    */
   readonly testAreaOnly?: boolean }): Promise<readonly MonthResult[]> {
   if (input.testAreaOnly && (input.tenants.length !== 1 || input.tenants[0] !== TEST_AREA_TENANT_ID || input.replaceDerived || input.replaceMonths)) throw new Error("TEST_AREA_RUN_SCOPE_INVALID");
@@ -251,7 +251,6 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
   const status: MonitorWrites = input.testAreaOnly
     ? { recordCheck: async () => undefined, raiseAnomaly: async () => null, resolveAnomaly: async () => undefined }
     : { recordCheck, raiseAnomaly, resolveAnomaly };
-  const punopMode: ServiceMode = input.testAreaOnly ? "DRY_RUN" : input.mode;
   const market = input.store.market();
   const months = input.months ?? operationalMarketMonths(romeToday(new Date(input.now)));
   const window = operationalMarketMonths(romeToday(new Date(input.now)));
@@ -263,7 +262,7 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
     const errors: string[] = [];
     const before = results.length;
     // The 300/05 parameter is acquired for every month of the window, separately: its outcome never blocks or changes the PUN.
-    const punop = window.includes(month) ? await acquirePunop({ store: input.store, fetcher: input.fetcher, recorded: input.recorded, month, mode: punopMode, pageHtml }).catch((error): PunopResult => ({ seriesId: GME_PUNOP_300_SERIES_ID, meaning: GME_PUNOP_300_MEANING, value: null, unit: "EUR_PER_MWH", label: null, url: null, sha256: null, conserved: null, errors: [`GME_PUNOP_FAILED:${error instanceof Error ? error.message : "errore"}`] })) : undefined;
+    const punop = window.includes(month) ? await acquirePunop({ store: input.store, fetcher: input.fetcher, recorded: input.recorded, month, mode: input.mode, pageHtml }).catch((error): PunopResult => ({ seriesId: GME_PUNOP_300_SERIES_ID, meaning: GME_PUNOP_300_MEANING, value: null, unit: "EUR_PER_MWH", label: null, url: null, sha256: null, conserved: null, errors: [`GME_PUNOP_FAILED:${error instanceof Error ? error.message : "errore"}`] })) : undefined;
     try {
       if (!window.includes(month)) { results.push({ month, state: "FAILED", bands: null, monthly: null, tenants: [], errors: ["OFFICIAL_PUBLISH_OUTSIDE_WINDOW"] }); continue; }
       // Tony 3/12/2026: the documents of the previous month are searched from the 10th; before then nothing is downloaded.
@@ -358,6 +357,9 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
         if (input.mode === "PUBLISH") await status.recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: pending ? "COVERED" : "FAILED", detail: pending ? "documenti GME del mese non ancora pubblicati" : `nessuna pubblicazione: ${blocking.join("; ")}`, nextCheckAt: input.nextCheckAt, alertId });
         results.push({ month, state: pending ? "INCOMPLETE" : "FAILED", bands, monthly, tenants: [], errors }); continue;
       }
+      // Tony 16/12/2026 (Area di Prova): a month is published only when both the PUN Index GME (Newsletter) and F1/F2/F3 (bands PDF)
+      // are documented; otherwise nothing is written (no bands-only month, no provisional value). Ordinary jobs are unchanged.
+      if (input.testAreaOnly && (!bands || !monthly)) { results.push({ month, state: "INCOMPLETE", bands, monthly, tenants: [], errors }); continue; }
       if (input.mode === "DRY_RUN") { results.push({ month, state: "READY_DRY_RUN", bands, monthly, tenants: serviceTargets.map((item) => ({ tenantId: item.tenantId, outcome: "WOULD_PUBLISH_IF_CHANGED" })), errors }); continue; }
 
       const components: ServiceComponents = { ...(bandsComponent ? { bands: bandsComponent } : {}), ...(monthlyComponent ? { monthly: monthlyComponent } : {}) };

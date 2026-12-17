@@ -34,6 +34,7 @@ import { TERNA_TIDE_DISPATCHING_QUARTERS, mergeTernaTideQuarters, ternaTideForPe
 import { mergeTernaCapacityQuarters, ternaCapacityForPeriod, ternaCapacityMonthMax, type TernaCapacityQuarter } from "../foundation/terna-capacity-peak.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { isSameOffer } from "../quote/same-offer.ts";
+import { unsupportedPriceIndex } from "../cte/price-index-support";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { BTA6_REGULATED_COMPONENTS_INCLUDED, calculateRegulatedEeSubset, isDomesticNetOfTaxCompleteComponents, type RegulatedEeExecutionContext } from "./regulated-ee.ts";
 
@@ -588,6 +589,8 @@ export async function assertCommerciallyActive(cteRepository: CteArchiveReposito
 
 export async function calculatePreparedOffer(request: SimulationRequest, prepared: EligibleOffer, dependencies: CalculationDependencies = {}): Promise<CalculationResult> {
   assertEeNetTaxPolicy(request);
+  // Tony 17/12/2026: every calculation path stops here for a CTE on the 300/05 parameter (PUNop): never the PUN Index in its place.
+  if (unsupportedPriceIndex(prepared.version.contract)) fail("PRICE_INDEX_UNSUPPORTED");
   let cteRuntime: CteRuntimeResolution | null = null;
   if (request.vector === "EE" && (prepared.offer.dispatchingReference !== undefined || prepared.offer.lossReference !== undefined || (prepared.offer.capacityMarketSchedule ?? []).some((entry) => entry.mode === "OFFICIAL_PASS_THROUGH"))) {
     // The CTE's official pass-through values (capacity, dispatching, losses): on a competitor bill they are priced below

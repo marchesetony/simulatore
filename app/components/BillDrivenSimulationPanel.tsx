@@ -39,7 +39,7 @@ type Candidate = { readonly summary: CteApprovedArchiveSummaryModel; readonly ct
 
 function messageFor(error: unknown): string { return toUiError(error).message; }
 function eligibilityReasonLabel(value: string): string {
-  const labels: Readonly<Record<string, string>> = { CUSTOMER_LEGAL_TYPE_MISMATCH: "Tipo giuridico cliente non ammesso", SUPPLY_USE_MISMATCH: "Uso della fornitura non ammesso", IDENTIFIER_TYPE_MISMATCH: "Tipo identificativo non ammesso", VOLTAGE_MISMATCH: "Livello di tensione non ammesso", CONSUMPTION_THRESHOLD_MISMATCH: "Soglia di consumo non rispettata", POWER_THRESHOLD_MISMATCH: "Soglia di potenza non rispettata", VALIDITY_MISMATCH: "Validità CTE non compatibile", CALCULATION_NOT_READY: "Calcolo non pronto", REVIEW_REQUIRED: "CTE da revisionare", EXPIRED_CTE: "CTE scaduta" };
+  const labels: Readonly<Record<string, string>> = { PRICE_INDEX_UNSUPPORTED: "Confronto non determinabile: la CTE è indicizzata al parametro PUNop della delibera ARERA 300/05, indice non ancora supportato dal motore (il PUN Index non viene usato al suo posto)", CUSTOMER_LEGAL_TYPE_MISMATCH: "Tipo giuridico cliente non ammesso", SUPPLY_USE_MISMATCH: "Uso della fornitura non ammesso", IDENTIFIER_TYPE_MISMATCH: "Tipo identificativo non ammesso", VOLTAGE_MISMATCH: "Livello di tensione non ammesso", CONSUMPTION_THRESHOLD_MISMATCH: "Soglia di consumo non rispettata", POWER_THRESHOLD_MISMATCH: "Soglia di potenza non rispettata", VALIDITY_MISMATCH: "Validità CTE non compatibile", CALCULATION_NOT_READY: "Calcolo non pronto", REVIEW_REQUIRED: "CTE da revisionare", EXPIRED_CTE: "CTE scaduta" };
   return labels[value] ?? value;
 }
 function finalStatusLabel(value: Candidate["finalStatus"]): string {

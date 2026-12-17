@@ -39,6 +39,7 @@ const exclusionMessages: Readonly<Record<CalculationExclusionCode, string>> = {
   IMBALANCE_UNAVAILABLE: "The CTE imbalance value is not declared",
   ONE_OFF_FEE_UNIT_INVALID: "One-off fees must use EUR_PER_CONTRACT",
   COMPARISON_INCOMPATIBLE: "The offer cannot be compared with this simulation",
+  PRICE_INDEX_UNSUPPORTED: "The CTE price index (PUNop, ARERA 300/05) is not supported: the PUN Index is never used in its place",
 };
 
 function codeOf(error: unknown): CalculationExclusionCode {

@@ -61,6 +61,8 @@ export interface PunMonthReading {
   readonly month: string; readonly state: string;
   readonly monthly: { readonly value: number; readonly newsletter: string | null; readonly url: string } | null;
   readonly bands: { readonly f1: number; readonly f2: number; readonly f3: number; readonly url: string } | null;
+  /** Parameter art. 5.2 delib. ARERA 300/05 (PUNop): a GME series of its own, shown apart, never in place of the PUN Index. */
+  readonly punop: { readonly value: number | null; readonly label: string | null; readonly url: string | null; readonly errors: readonly string[] } | null;
   readonly errors: readonly string[];
 }
 export interface TriggerResult { readonly command: ManualCommand; readonly status: TriggerStatus; readonly outcome: string | null; readonly message: string; readonly errors: readonly string[]; readonly mode?: string | null; readonly tenant?: string | null; readonly months?: readonly PunMonthReading[] }
@@ -71,12 +73,13 @@ const text = (value: unknown): string | null => typeof value === "string" ? valu
 export function punMonthReadings(value: unknown): readonly PunMonthReading[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 12).flatMap((item): PunMonthReading[] => {
-    const row = item as { month?: unknown; state?: unknown; monthly?: { value?: unknown; newsletter?: unknown; url?: unknown } | null; bands?: { f1?: unknown; f2?: unknown; f3?: unknown; url?: unknown } | null; errors?: unknown };
+    const row = item as { month?: unknown; state?: unknown; monthly?: { value?: unknown; newsletter?: unknown; url?: unknown } | null; bands?: { f1?: unknown; f2?: unknown; f3?: unknown; url?: unknown } | null; punop?: { value?: unknown; label?: unknown; url?: unknown; errors?: unknown } | null; errors?: unknown };
     const month = text(row?.month); if (!month || !/^\d{4}-\d{2}$/.test(month)) return [];
     const monthly = row.monthly && finite(row.monthly.value) && text(row.monthly.url) ? { value: row.monthly.value, newsletter: text(row.monthly.newsletter), url: text(row.monthly.url)! } : null;
     const bands = row.bands && finite(row.bands.f1) && finite(row.bands.f2) && finite(row.bands.f3) && text(row.bands.url) ? { f1: row.bands.f1, f2: row.bands.f2, f3: row.bands.f3, url: text(row.bands.url)! } : null;
     const errors = Array.isArray(row.errors) ? row.errors.filter((error): error is string => typeof error === "string").slice(0, 10) : [];
-    return [{ month, state: text(row.state) ?? "", monthly, bands, errors }];
+    const punop = row.punop && typeof row.punop === "object" ? { value: finite(row.punop.value) ? row.punop.value : null, label: text(row.punop.label), url: text(row.punop.url), errors: Array.isArray(row.punop.errors) ? row.punop.errors.filter((error): error is string => typeof error === "string").slice(0, 5) : [] } : null;
+    return [{ month, state: text(row.state) ?? "", monthly, bands, punop, errors }];
   });
 }
 
