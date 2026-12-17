@@ -63,7 +63,7 @@ export default function TestAreaPanel() {
  * browser sends only the source. Writes official data of the Area di Prova: confirmation first.
  */
 const REFRESH_SOURCES: readonly { readonly id: string; readonly label: string }[] = [
-  { id: "pun", label: "PUN mensile e per fasce (GME)" }, { id: "psv", label: "PSV (ARERA)" }, { id: "arera", label: "Tariffe di rete, oneri e accise (ARERA)" },
+  { id: "pun", label: "PUN per fasce F1/F2/F3 (GME)" }, { id: "psv", label: "PSV (ARERA)" }, { id: "arera", label: "Tariffe di rete, oneri e accise (ARERA)" },
   { id: "terna", label: "Capacity (Terna)" }, { id: "capacity", label: "Capacity regolata (ARERA)" }, { id: "dispatching", label: "Dispacciamento (Terna)" },
 ];
 type SourceRun = { readonly state: "ATTESA" | "IN_CORSO" | "RIUSCITA" | "PARZIALE" | "FALLITA"; readonly detail?: string };
@@ -98,9 +98,9 @@ function TestAreaOfficialRefresh() {
 }
 
 /**
- * Tony (15/12/2026, «Prova a vuoto PUN»): asks the official data service, from the server, to read the PUN Index GME monthly
- * (Newsletter, Tabella 1) and the F1/F2/F3 bands for the Area di Prova. The service fixes the destination and, without its own
- * switch, publishes nothing: the panel shows the mode the service declares, months, documents and documented values.
+ * Tony (15/12/2026, «Prova a vuoto PUN»): asks the official data service, from the server, to read the F1/F2/F3 bands and the
+ * PUNop 300/05 for the Area di Prova. The PUN Index GME has no authorised source (Tony 17/12/2026): «Fonte non configurata».
+ * The service fixes the destination and never publishes in the dry run: the panel shows months, documents and values.
  */
 type PunReading = { readonly month: string; readonly state: string; readonly monthly: { readonly value: number; readonly newsletter: string | null; readonly url: string } | null; readonly bands: { readonly f1: number; readonly f2: number; readonly f3: number; readonly url: string } | null; readonly punop?: { readonly value: number | null; readonly label: string | null; readonly url: string | null; readonly errors: readonly string[] } | null; readonly errors: readonly string[] };
 type PunDryRun = { readonly status: string; readonly outcome: string | null; readonly message: string; readonly errors: readonly unknown[]; readonly mode?: string | null; readonly tenant?: string | null; readonly months?: readonly PunReading[] };
@@ -108,9 +108,9 @@ const euro = (value: number) => value.toLocaleString("it-IT", { minimumFractionD
 const errorText = (item: unknown) => { if (typeof item === "string") return item; const error = item as { message?: string; code?: string; scope?: string | null }; return `${error?.scope ? `${error.scope}: ` : ""}${error?.message ?? error?.code ?? ""}`; };
 
 function PunTable({ months }: { readonly months: readonly PunReading[] }) {
-  return <table className="data-table"><thead><tr><th>Mese</th><th>PUN Index GME (€/MWh)</th><th>F1 / F2 / F3 (€/MWh)</th><th>PUNop delib. 300/05 (€/MWh)</th><th>Esito</th></tr></thead><tbody>
+  return <table className="data-table"><thead><tr><th>Mese</th><th>PUN Index GME</th><th>F1 / F2 / F3 (€/MWh)</th><th>PUNop delib. 300/05 (€/MWh)</th><th>Esito</th></tr></thead><tbody>
     {months.map((row) => <tr key={row.month}><td>{row.month}</td>
-      <td>{row.monthly ? <>{euro(row.monthly.value)} <small><a href={row.monthly.url} target="_blank" rel="noreferrer">Newsletter{row.monthly.newsletter ? ` n. ${row.monthly.newsletter}` : ""}</a></small></> : "non documentato"}</td>
+      <td>Fonte non configurata</td>
       <td>{row.bands ? <>{euro(row.bands.f1)} / {euro(row.bands.f2)} / {euro(row.bands.f3)} <small><a href={row.bands.url} target="_blank" rel="noreferrer">PDF fasce</a></small></> : "non disponibili"}</td>
       <td>{row.punop?.value != null ? <>{euro(row.punop.value)}{row.punop.url ? <> <small><a href={row.punop.url} target="_blank" rel="noreferrer">PDF 300/05{row.punop.label ? ` (${row.punop.label})` : ""}</a></small></> : null}</> : <>non disponibile{row.punop?.errors.length ? <small> — {row.punop.errors.join(" · ")}</small> : null}</>}</td>
       <td>{row.state}{row.errors.length ? <small> — {row.errors.join(" · ")}</small> : null}</td></tr>)}
@@ -130,7 +130,7 @@ function TestAreaPunDryRun() {
   const published = result?.mode === "PUBLISH";
   return <div className="test-area-refresh">
     <h4>Prova a vuoto PUN (servizio dati ufficiali)</h4>
-    <p>Il servizio dati ufficiali legge dai documenti GME il PUN Index mensile (Newsletter, Tabella 1), i prezzi F1/F2/F3 e, come serie separata, il parametro PUNop della delibera ARERA 300/05, solo per l&apos;Area di Prova, e mostra cosa pubblicherebbe. È sempre una prova: non scrive valori PUN, documenti né approvazioni, nemmeno con l&apos;interruttore di pubblicazione attivo; registra solo il proprio rapporto di esecuzione.</p>
+    <p>Il servizio dati ufficiali legge dai documenti GME i prezzi F1/F2/F3 («Prezzo medio per fasce») e, come serie separata, il parametro PUNop della delibera ARERA 300/05 («Prezzo medio delibera 300/05»), solo per l&apos;Area di Prova, e mostra cosa pubblicherebbe. Il PUN Index GME mensile risulta «Fonte non configurata». È sempre una prova: non scrive valori PUN, documenti né approvazioni, nemmeno con l&apos;interruttore di pubblicazione attivo; registra solo il proprio rapporto di esecuzione.</p>
     <div className="button-row"><button className="button secondary" type="button" disabled={running} onClick={() => void start()}>{running ? "Prova in corso" : "Prova a vuoto PUN"}</button></div>
     {failure ? <p className="warning-text" role="alert">{failure}</p> : null}
     {result ? <div>
@@ -144,7 +144,7 @@ function TestAreaPunDryRun() {
 
 /**
  * Tony (17/12/2026, «Pubblica PUN nell'Area di Prova»): a separate command, offered only after a dry run. It shows the destination,
- * the months the service would publish (PUN Index AND F1/F2/F3 documented) with their series, the months that stay unpublished, and
+ * the months the service would publish (F1/F2/F3 documented; Tony 17/12/2026: the PUN Index is «Fonte non configurata») with their series, the months that stay unpublished, and
  * asks the owner to type PUBBLICA. The server checks the confirmation again; the service publishes only with its own switch on.
  */
 function TestAreaPunPublish({ preview }: { readonly preview: PunDryRun }) {
@@ -153,7 +153,7 @@ function TestAreaPunPublish({ preview }: { readonly preview: PunDryRun }) {
   const [result, setResult] = useState<PunDryRun | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const months = preview.months ?? [];
-  const ready = months.filter((row) => row.state === "READY_DRY_RUN" && row.monthly && row.bands);
+  const ready = months.filter((row) => row.state === "READY_DRY_RUN" && row.bands);
   const notReady = months.filter((row) => !ready.includes(row));
   async function publish() {
     setRunning(true); setFailure(null); setResult(null);
@@ -164,8 +164,8 @@ function TestAreaPunPublish({ preview }: { readonly preview: PunDryRun }) {
   return <div className="test-area-refresh">
     <h4>Pubblica PUN nell&apos;Area di Prova</h4>
     <p>Destinatario: <strong>Area di Prova ({TEST_AREA_TENANT_ID})</strong>, nessun&apos;altra azienda. Il servizio pubblica solo se il suo interruttore di pubblicazione è attivo; altrimenti rifiuta senza leggere né scrivere.</p>
-    <p>Mesi che verrebbero pubblicati (PUN Index GME e F1/F2/F3 documentati, serie distinte): {ready.length ? ready.map((row) => row.month).join(", ") : "nessuno"}.</p>
-    <p className="muted">Non pubblicati: {notReady.length ? notReady.map((row) => `${row.month} (${row.monthly ? "" : "PUN Index non documentato"}${!row.monthly && !row.bands ? ", " : ""}${row.bands ? "" : "F1/F2/F3 non disponibili"})`).join("; ") : "nessuno"}. I documenti ufficiali disponibili (PDF fasce, PDF PUNop 300/05) sono conservati come documenti del servizio; il PUNop non entra mai nell&apos;archivio PUN.</p>
+    <p>Mesi che verrebbero pubblicati (F1/F2/F3 documentati; PUN Index GME: Fonte non configurata): {ready.length ? ready.map((row) => row.month).join(", ") : "nessuno"}.</p>
+    <p className="muted">Non pubblicati: {notReady.length ? notReady.map((row) => `${row.month} (${row.bands ? row.state : "F1/F2/F3 non disponibili"})`).join("; ") : "nessuno"}. I documenti ufficiali disponibili (PDF fasce, PDF PUNop 300/05) sono conservati come documenti del servizio; il PUNop non entra mai nell&apos;archivio PUN.</p>
     <label>Per confermare scrivi <strong>{TEST_AREA_PUBLISH_CONFIRMATION}</strong> <input type="text" value={typed} autoComplete="off" onChange={(event) => setTyped(event.target.value)} /></label>
     <div className="button-row"><button className="button primary" type="button" disabled={running || !ready.length || typed.trim() !== TEST_AREA_PUBLISH_CONFIRMATION} onClick={() => void publish()}>{running ? "Pubblicazione in corso" : "Pubblica PUN nell'Area di Prova"}</button></div>
     {failure ? <p className="warning-text" role="alert">{failure}</p> : null}
