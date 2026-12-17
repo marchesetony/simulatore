@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { handle, SCHEDULE, TEST_AREA_PUN_JOB, TEST_AREA_PUN_WRITES, testAreaPunBackend } from "../services/dati-ufficiali/src/handler.ts";
+import { handle, SCHEDULE, TEST_AREA_PUN_JOB, TEST_AREA_PUN_PUBLISH_JOB, TEST_AREA_PUN_WRITES, testAreaPunBackend } from "../services/dati-ufficiali/src/handler.ts";
 import { createServiceStore, memoryBackend } from "../services/dati-ufficiali/src/store.ts";
 import { createOfficialFetch } from "../services/dati-ufficiali/src/official-fetch.ts";
 import { runGmeJob } from "../services/dati-ufficiali/src/gme/job.ts";
@@ -56,7 +56,7 @@ const pun = (backend, tenantId) => [...backend.rows.values()].filter((row) => ro
 
 // 1. Publication: only tenant_area-prova receives the documented PUN; monthly and bands are distinct components with their documents.
 {
-  const { response, body, backend } = await call(`job=${TEST_AREA_PUN_JOB}`);
+  const { response, body, backend } = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`);
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.mode, "PUBLISH"); assert.equal(body.tenant, TEST_AREA);
   const [november] = pun(backend, TEST_AREA).filter((item) => item.month === "2026-11");
@@ -84,14 +84,15 @@ const pun = (backend, tenantId) => [...backend.rows.values()].filter((row) => ro
   assert.notEqual(punop.value, november.record.monthly.value, "il 300/05 non sostituisce il PUN Index");
   assert.ok(!backend.writes.some((write) => write.collection === "market-archives" && write.tenantId !== TEST_AREA), "nessun archivio fuori dall'Area di Prova");
   // Second run: same documents, nothing duplicated, the version stays.
-  const again = await handle(request(`job=${TEST_AREA_PUN_JOB}`), ENV, { backend, fetchImpl, now: () => "2026-12-15T11:00:00.000Z", sleep: async () => undefined });
+  const again = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { backend, fetchImpl, now: () => "2026-12-15T11:00:00.000Z", sleep: async () => undefined });
   assert.equal(again.status, 200);
   assert.equal(pun(backend, TEST_AREA).length, 1, "nessuna versione duplicata");
 }
 console.log("TEST_AREA_PUN_PUBLISHED_ONLY_TO_THE_TEST_AREA=PASS");
 
-// 2. Without the explicit switch it is a dry run: on this branch a dry run writes only the service's own lease and run report
-// (the history of the Control Room), never data.
+// 2. Tony 17/12/2026: «Prova a vuoto PUN» is ALWAYS a dry run, even with the switch on, and writes only the service's own lease
+// and run report (the history of the Control Room), never data or documents. The publication is a separate command that is
+// refused, before any read or write, while the switch is off.
 const onlyServiceRecords = (backend) => backend.writes.every((write) => write.tenantId === PLATFORM && (write.collection === "official-service-runs" || write.collection === "official-service-locks"));
 {
   const { body, backend } = await call(`job=${TEST_AREA_PUN_JOB}`, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT, OFFICIAL_DATA_SERVICE_MODE: "publish" });
@@ -100,7 +101,21 @@ const onlyServiceRecords = (backend) => backend.writes.every((write) => write.te
   const dryPunop = body.months.find((month) => month.month === "2026-11").punop;
   assert.equal(dryPunop.value, 118.44, "300/05 visibile nella prova a vuoto"); assert.equal(dryPunop.conserved, null, "prova a vuoto: nulla conservato");
 }
-console.log("TEST_AREA_PUN_DRY_RUN_WITHOUT_SWITCH=PASS");
+for (const env of [ENV, { ...ENV, OFFICIAL_DATA_SERVICE_MODE: "publish" }]) {
+  const { response, body, backend } = await call(`job=${TEST_AREA_PUN_JOB}`, env);
+  assert.equal(response.status, 200, JSON.stringify(body)); assert.equal(body.mode, "DRY_RUN", "la prova a vuoto non pubblica mai, nemmeno con l'interruttore acceso");
+  assert.ok(onlyServiceRecords(backend), JSON.stringify(backend.writes)); assert.deepEqual(pun(backend, TEST_AREA), []);
+  assert.ok(body.months.some((month) => month.month === "2026-11" && month.state === "READY_DRY_RUN"));
+}
+for (const env of [{ CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT }, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT, OFFICIAL_DATA_SERVICE_MODE: "publish" }, { ...ENV, OFFICIAL_DATA_TEST_AREA_PUN: "PUBLISH" }, { ...ENV, OFFICIAL_DATA_TEST_AREA_PUN: "1" }]) {
+  const calls = [];
+  const backend = memoryBackend(seed());
+  const response = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), env, { backend, fetchImpl: async (url, init) => { calls.push(url); return fetchImpl(url, init); }, now: () => NOW, sleep: async () => undefined });
+  const body = await response.json();
+  assert.equal(response.status, 409, JSON.stringify(body)); assert.equal(body.error, "TEST_AREA_PUBLISH_SWITCH_OFF");
+  assert.deepEqual(backend.writes, [], "interruttore spento: nessuna scrittura"); assert.deepEqual(calls, [], "interruttore spento: nessun download");
+}
+console.log("TEST_AREA_PUN_DRY_RUN_ALWAYS_AND_PUBLISH_NEEDS_SWITCH=PASS");
 
 // 2b. Tony 16/12/2026: a month is published only with the PUN Index AND F1/F2/F3 documented. Newsletter missing (November 2026
 // today) or bands missing: nothing written, state INCOMPLETE, in the dry run and with the switch.
@@ -108,7 +123,7 @@ for (const missing of [NEWSLETTER, BANDS]) {
   const partialFetch = async (url, init = {}) => url === missing ? new Response("not found", { status: 404, headers: { "content-type": "text/html" } }) : fetchImpl(url, init);
   for (const env of [ENV, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT }]) {
     const backend = memoryBackend(seed());
-    const response = await handle(request(`job=${TEST_AREA_PUN_JOB}`), env, { backend, fetchImpl: partialFetch, now: () => NOW, sleep: async () => undefined });
+    const response = await handle(request(`job=${env.OFFICIAL_DATA_TEST_AREA_PUN ? TEST_AREA_PUN_PUBLISH_JOB : TEST_AREA_PUN_JOB}`), env, { backend, fetchImpl: partialFetch, now: () => NOW, sleep: async () => undefined });
     const body = await response.json();
     assert.equal(response.status, 200, JSON.stringify(body));
     const november = body.months.find((month) => month.month === "2026-11");
@@ -120,14 +135,38 @@ for (const missing of [NEWSLETTER, BANDS]) {
 }
 console.log("TEST_AREA_PUN_ONLY_FULLY_DOCUMENTED_MONTHS=PASS");
 
+// 2c. Tony 17/12/2026: approved data are never changed and November's available documents are conserved without inventing the
+// missing PUN Index. A later run with a different Newsletter value leaves the approved version as it is (no duplicate, no change);
+// with the Newsletter not out yet, the bands PDF and the 300/05 PDF are conserved as documents of the service, no PUN written.
+{
+  const { backend } = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`);
+  const approved = JSON.stringify(pun(backend, TEST_AREA));
+  const changedPdf = syntheticGmeNewsletterPdf({ number: "209", issueMonth: "DICEMBRE 2026", reportMonth: "Novembre 2026", baseload: "121,00", prose: "121,00" });
+  const changed = async (url, init = {}) => url === NEWSLETTER && (init.method ?? "GET") !== "HEAD" ? new Response(changedPdf, { headers: { "content-type": "application/pdf" } }) : fetchImpl(url, init);
+  const rerun = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { backend, fetchImpl: changed, now: () => "2026-12-15T12:00:00.000Z", sleep: async () => undefined });
+  assert.equal(rerun.status, 200);
+  assert.equal(JSON.stringify(pun(backend, TEST_AREA)), approved, "versione approvata invariata, nessun duplicato");
+}
+{
+  const partial = async (url, init = {}) => url === NEWSLETTER ? new Response("not found", { status: 404, headers: { "content-type": "text/html" } }) : fetchImpl(url, init);
+  const backend = memoryBackend(seed());
+  const response = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { backend, fetchImpl: partial, now: () => NOW, sleep: async () => undefined });
+  const body = await response.json();
+  assert.equal(body.months.find((month) => month.month === "2026-11").state, "INCOMPLETE");
+  const documents = [...backend.rows.values()].filter((row) => row.collection === "official-service-documents").map((row) => `${row.payload.kind}@${row.payload.period}`).sort();
+  assert.deepEqual(documents, ["GME_ARERA_300_05_PDF@2026-11", "GME_PUN_BANDS_PDF@2026-11"], "documenti di novembre disponibili conservati");
+  assert.deepEqual(pun(backend, TEST_AREA), [], "nessun PUN Index inventato");
+}
+console.log("TEST_AREA_PUN_APPROVED_UNCHANGED_AND_NOVEMBER_DOCUMENTS_CONSERVED=PASS");
+
 // 3. Direct calls cannot choose a tenant, a month or another destination.
-for (const query of [`job=${TEST_AREA_PUN_JOB}&tenant=${CLIENT}`, `job=${TEST_AREA_PUN_JOB}&tenantId=${CLIENT}`, `job=${TEST_AREA_PUN_JOB}&month=2026-11`, `job=${TEST_AREA_PUN_JOB}&scope=arera`]) {
+for (const query of [TEST_AREA_PUN_JOB, TEST_AREA_PUN_PUBLISH_JOB].flatMap((job) => [`job=${job}&tenant=${CLIENT}`, `job=${job}&tenantId=${CLIENT}`, `job=${job}&month=2026-11`, `job=${job}&scope=arera`])) {
   const { response, body, backend } = await call(query);
   assert.equal(response.status, 400, query); assert.equal(body.error, "TEST_AREA_REQUEST_INVALID", query); assert.deepEqual(backend.writes, [], query);
 }
 // The Area di Prova must exist as a company of kind PROVA on the server.
 for (const backend of [memoryBackend(seed().filter((item) => item.recordId !== TEST_AREA))]) {
-  const { body } = await call(`job=${TEST_AREA_PUN_JOB}`, ENV, backend);
+  const { body } = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`, ENV, backend);
   assert.equal(body.outcome, "FAILED"); assert.equal(body.error, "TEST_AREA_NOT_READY");
   assert.ok(!backend.writes.some((write) => write.collection === "market-archives"), "nulla pubblicato senza Area di Prova");
 }
@@ -158,7 +197,7 @@ for (const backend of [memoryBackend(seed().filter((item) => item.recordId !== T
     list: async (collection, tenantId) => collection === "companies" ? (tenantId === PLATFORM ? [TEST_AREA, CLIENT].map((t) => ({ schemaVersion: 1, recordId: `azienda-${t}`, tenantId, version: 1, createdAt: NOW, updatedAt: NOW, payload: { tenantId: t } })) : []) : base.list(collection, tenantId),
     write: (collection, input, appendOnly) => base.write(collection, input, appendOnly),
   };
-  const { response, body } = await call(`job=${TEST_AREA_PUN_JOB}`, ENV, database);
+  const { response, body } = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`, ENV, database);
   assert.equal(response.status, 200, JSON.stringify(body)); assert.equal(body.tenant, TEST_AREA);
   assert.ok(pun(base, TEST_AREA).some((item) => item.month === "2026-11"), "pubblicato solo nell'Area di Prova");
   assert.deepEqual(pun(base, CLIENT), []);
@@ -172,20 +211,20 @@ for (const backend of [memoryBackend(seed().filter((item) => item.recordId !== T
   assert.deepEqual(forbidden, [], "nessuna lettura vietata di companies");
   // A company list without the Area di Prova (only commercial companies): refused before any GME download.
   const onlyClients = { ...database, list: async (collection, tenantId) => collection === "companies" ? [{ schemaVersion: 1, recordId: `azienda-${CLIENT}`, tenantId, version: 1, createdAt: NOW, updatedAt: NOW, payload: { tenantId: CLIENT } }] : base.list(collection, tenantId) };
-  const refused = await call(`job=${TEST_AREA_PUN_JOB}`, ENV, onlyClients);
+  const refused = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`, ENV, onlyClients);
   assert.equal(refused.body.error, "TEST_AREA_NOT_READY"); assert.equal(refused.body.downloads, undefined);
 }
 console.log("TEST_AREA_PUN_NO_OTHER_TENANT_EVEN_BY_DIRECT_CALL=PASS");
 
 // 4. Never scheduled; the switch of the Area di Prova does not reach the ordinary jobs.
 {
-  assert.ok(!(TEST_AREA_PUN_JOB in SCHEDULE), "non pianificato");
-  for (const file of ["services/dati-ufficiali/schedule.json", "services/dati-ufficiali/vercel.json"]) assert.ok(!(await readFile(file, "utf8")).includes(TEST_AREA_PUN_JOB), `assente dai cron: ${file}`);
+  assert.ok(!(TEST_AREA_PUN_JOB in SCHEDULE) && !(TEST_AREA_PUN_PUBLISH_JOB in SCHEDULE), "non pianificati");
+  for (const file of ["services/dati-ufficiali/schedule.json", "services/dati-ufficiali/vercel.json"]) assert.ok(!(await readFile(file, "utf8")).includes(TEST_AREA_PUN_JOB), `assenti dai cron: ${file}`);
   // The ordinary GME job keeps its own mode: the switch of the Area di Prova does not make it publish.
   const ordinary = await call("job=gme");
   assert.equal(ordinary.body.mode, "DRY_RUN"); assert.ok(!ordinary.backend.writes.some((write) => write.collection === "market-archives"), "il lavoro ordinario non pubblica");
   // A ready-made store would bypass the guard: refused.
-  const unguarded = await handle(request(`job=${TEST_AREA_PUN_JOB}`), ENV, { store: createServiceStore(memoryBackend(seed())), fetchImpl, now: () => NOW, sleep: async () => undefined });
+  const unguarded = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { store: createServiceStore(memoryBackend(seed())), fetchImpl, now: () => NOW, sleep: async () => undefined });
   assert.equal(unguarded.status, 500); assert.equal((await unguarded.json()).error, "TEST_AREA_STORE_UNGUARDED");
 }
 console.log("TEST_AREA_PUN_NOT_SCHEDULED=PASS");

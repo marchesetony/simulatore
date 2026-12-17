@@ -26,16 +26,20 @@ export const SCHEDULE = {
   regulatory: { path: "/api/run?job=regulatory", cron: "40 3 * * *", hour: 3, minute: 40 },
   "audit-pun": { path: "/api/run?job=audit-pun", cron: "0 6 * * 1", hour: 6, minute: 0 },
 } as const;
-export type JobName = keyof typeof SCHEDULE | typeof TEST_AREA_PUN_JOB;
+export type JobName = keyof typeof SCHEDULE | typeof TEST_AREA_PUN_JOB | typeof TEST_AREA_PUN_PUBLISH_JOB;
 /**
  * Tony (15/12/2026, «PUN Index mensile solo nell'Area di Prova»): a manual job, never scheduled (it is not in SCHEDULE nor in
  * vercel.json crons, so no cron can call it). It publishes the documented PUN (bands PDF + Newsletter Tabella 1) only to the
  * tenant fixed here, tenant_area-prova, after checking on the server that it exists as a company of kind PROVA. The request
- * names no tenant: any parameter other than `job` is refused. It writes only with OFFICIAL_DATA_TEST_AREA_PUN=publish;
- * otherwise it is a dry run like the others, whatever OFFICIAL_DATA_SERVICE_MODE says. Every write outside the Area di Prova's
- * PUN archive and the service's own records is refused by the store guard below, whatever the code asks.
+ * names no tenant: any parameter other than `job` is refused. Tony 17/12/2026: two separate commands.
+ * - gme-area-prova («Prova a vuoto PUN») is ALWAYS a dry run, even with the switch on: it may write only the service's own
+ *   lease and run report, never a PUN archive or a document.
+ * - gme-area-prova-pubblica («Pubblica PUN nell'Area di Prova») writes only with OFFICIAL_DATA_TEST_AREA_PUN=publish; with the
+ *   switch off it is refused before any read or write. Every write outside the Area di Prova's PUN archive and the service's
+ *   own records is refused by the store guard below, whatever the code asks. OFFICIAL_DATA_SERVICE_MODE plays no part.
  */
 export const TEST_AREA_PUN_JOB = "gme-area-prova" as const;
+export const TEST_AREA_PUN_PUBLISH_JOB = "gme-area-prova-pubblica" as const;
 /** Writes the Area di Prova job may make: its PUN archive, and the service's own documents, run report and lease (platform). */
 export const TEST_AREA_PUN_WRITES: Readonly<Record<string, string>> = {
   "market-archives": TEST_AREA_TENANT_ID,
@@ -43,13 +47,18 @@ export const TEST_AREA_PUN_WRITES: Readonly<Record<string, string>> = {
   "official-service-runs": PLATFORM_TENANT,
   "official-service-locks": PLATFORM_TENANT,
 };
-/** The store guard of the Area di Prova job: a write to any other collection or tenant is refused before it reaches the backend. */
-export function testAreaPunBackend(base: RecordBackend): RecordBackend {
+/** Writes the dry run of the Area di Prova may make: only the service's lease and run report (platform). */
+export const TEST_AREA_PUN_DRY_RUN_WRITES: Readonly<Record<string, string>> = {
+  "official-service-runs": PLATFORM_TENANT,
+  "official-service-locks": PLATFORM_TENANT,
+};
+/** The store guard of the Area di Prova jobs: a write to any other collection or tenant is refused before it reaches the backend. */
+export function testAreaPunBackend(base: RecordBackend, allowed: Readonly<Record<string, string>> = TEST_AREA_PUN_WRITES): RecordBackend {
   return {
     get: (collection, tenantId, recordId) => base.get(collection, tenantId, recordId),
     list: (collection, tenantId) => base.list(collection, tenantId),
     async write(collection, input, appendOnly) {
-      if (TEST_AREA_PUN_WRITES[collection] !== input.tenantId) throw new Error(`TEST_AREA_WRITE_FORBIDDEN:${collection}:${input.tenantId}`);
+      if (allowed[collection] !== input.tenantId) throw new Error(`TEST_AREA_WRITE_FORBIDDEN:${collection}:${input.tenantId}`);
       return base.write(collection, input, appendOnly);
     },
   };
@@ -100,15 +109,17 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
   if (request.method !== "GET") return json(405, { error: "METHOD_NOT_ALLOWED" });
   if (!authorized(request, env.CRON_SECRET)) return json(401, { error: "CRON_UNAUTHORIZED" });
   const job = new URL(request.url).searchParams.get("job") as JobName | null;
-  if (!job || !(job in SCHEDULE || job === TEST_AREA_PUN_JOB)) return json(400, { error: "JOB_UNKNOWN" });
-  const testArea = job === TEST_AREA_PUN_JOB;
+  if (!job || !(job in SCHEDULE || job === TEST_AREA_PUN_JOB || job === TEST_AREA_PUN_PUBLISH_JOB)) return json(400, { error: "JOB_UNKNOWN" });
+  const testArea = job === TEST_AREA_PUN_JOB || job === TEST_AREA_PUN_PUBLISH_JOB;
   // The destination is fixed on the server: a request that names a tenant, a month or anything else is refused.
   if (testArea && [...new URL(request.url).searchParams.keys()].some((key) => key !== "job")) return json(400, { error: "TEST_AREA_REQUEST_INVALID" });
   // Manual commands of the Control Room (Tony 23/11/2026) may run only ARERA or only Terna; the cron runs both.
   const scopeParam = new URL(request.url).searchParams.get("scope");
   if (scopeParam !== null && !(job === "regulatory" && (scopeParam === "arera" || scopeParam === "terna"))) return json(400, { error: "SCOPE_UNKNOWN" });
   const scope = scopeParam as RegulatoryScope;
-  const mode: ServiceMode = testArea ? (env.OFFICIAL_DATA_TEST_AREA_PUN === "publish" ? "PUBLISH" : "DRY_RUN") : env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
+  // The publication of the Area di Prova needs its switch: without it nothing is read or written, not even a run report.
+  if (job === TEST_AREA_PUN_PUBLISH_JOB && env.OFFICIAL_DATA_TEST_AREA_PUN !== "publish") return json(409, { job, error: "TEST_AREA_PUBLISH_SWITCH_OFF" });
+  const mode: ServiceMode = job === TEST_AREA_PUN_PUBLISH_JOB ? "PUBLISH" : job === TEST_AREA_PUN_JOB ? "DRY_RUN" : env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
   const now = (dependencies.now ?? (() => new Date().toISOString()))();
   // Fase B (Tony 21/11/2026): only the database role svc_dati_ufficiali, never a Supabase key.
   let store: ServiceStore;
@@ -121,7 +132,7 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
       let backend: RecordBackend;
       if (dependencies.backend) backend = dependencies.backend;
       else { database = postgresBackend(serviceDatabaseConfig(env)); backend = database; }
-      store = createServiceStore(testArea ? testAreaPunBackend(backend) : backend);
+      store = createServiceStore(testArea ? testAreaPunBackend(backend, job === TEST_AREA_PUN_JOB ? TEST_AREA_PUN_DRY_RUN_WRITES : TEST_AREA_PUN_WRITES) : backend);
     }
   } catch (error) { return json(500, { error: error instanceof Error ? error.message : "SERVICE_CONFIGURATION_INVALID" }); }
   try { return await runJob(job, mode, env, store, dependencies, now, scope); }
@@ -130,16 +141,17 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
 
 async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null): Promise<Response> {
   const runId = `svc_${job}_${randomUUID()}`;
-  const timing = SCHEDULE[job === TEST_AREA_PUN_JOB ? "gme" : job];
+  const testArea = job === TEST_AREA_PUN_JOB || job === TEST_AREA_PUN_PUBLISH_JOB;
+  const timing = SCHEDULE[testArea ? "gme" : job];
   // Tony 17/12/2026: GME checks on days 1, 3, 5 and 10 of each month (Europe/Rome); the other jobs keep their own calendar.
-  const nextCheckAt = job === "gme" || job === TEST_AREA_PUN_JOB ? nextRunOnDays(now, GME_CHECK_DAYS, timing.hour, timing.minute) : nextDailyRun(now, timing.hour, timing.minute);
+  const nextCheckAt = job === "gme" || testArea ? nextRunOnDays(now, GME_CHECK_DAYS, timing.hour, timing.minute) : nextDailyRun(now, timing.hour, timing.minute);
   const official = createOfficialFetch({ fetchImpl: dependencies.fetchImpl, now: () => (dependencies.now ?? (() => new Date().toISOString()))(), sleep: dependencies.sleep });
   try {
     const companies = { list: (tenantId: string) => store.readOnly<Company>("companies").list(tenantId) } as never;
     const clientTenants = await officialDataTenants(() => configuredTenants(env), companies);
     // The Area di Prova job shares the lease of the GME job: the two never run together.
-    const lease = await withJobLease(store, job === TEST_AREA_PUN_JOB ? "gme" : job, runId, now, async () => {
-      if (job === TEST_AREA_PUN_JOB) {
+    const lease = await withJobLease(store, testArea ? "gme" : job, runId, now, async () => {
+      if (testArea) {
         // The service's database role cannot read company records (servizio_dati.leggi refuses "companies" with
         // SERVIZIO_COLLEZIONE_NEGATA): it sees only the identifiers of the registered companies (aziende_clienti()). The Area di
         // Prova must be one of them; its kind PROVA is checked by the Control Room before the call (official-data/run).
