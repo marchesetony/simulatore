@@ -847,7 +847,7 @@ export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vec
   // An expired CTE cannot be archived, so say it here instead of failing when Approva is pressed.
   const until = contract ? (contract.expiry.status === "EXPIRES_ON" ? contract.expiry.date : contract.validity.periodEnd) : null;
   const today = (now ?? new Date().toISOString()).slice(0, 10);
-  if (contract && until && (contract.expiry.status === "EXPIRES_ON" ? today > until : today >= until)) blockers.push({ code: "CTE_EXPIRED", label: `CTE scaduta il ${until.split("-").reverse().join("/")}: se la data letta è sbagliata correggi validità o scadenza con Modifica`, required: true });
+  if (contract && until && today > until) blockers.push({ code: "CTE_EXPIRED", label: `CTE scaduta il ${until.split("-").reverse().join("/")}: se la data letta è sbagliata correggi validità o scadenza con Modifica`, required: true });
   return { approvalReady: record.status === "APPROVED" ? false : blockers.length === 0, blockers, optionalNotFound: review.approvalGate.optionalNotFound };
 }
 

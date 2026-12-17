@@ -16,5 +16,8 @@ const base = { tenantId: tenant, vector: "EE", customerType: "NON_RESIDENTIAL", 
 const today = evaluateCteEligibility(record, { ...base, calculationDate: "2026-10-22" }).eligibilityReason;
 assert.ok(today !== "CTE_VALIDITY_MISMATCH" && today !== "CTE_EXPIRED", today);
 assert.equal(evaluateCteEligibility(record, { ...base, calculationDate: "2026-09-20" }).eligibilityReason, "CTE_VALIDITY_MISMATCH");
-assert.equal(evaluateCteEligibility(record, { ...base, calculationDate: "2026-12-31" }).eligibilityReason, "CTE_VALIDITY_MISMATCH");
+// Tony 17/12/2026: the last day of validity is included («adesioni entro il 31/12»); expired from the next day.
+const lastDay = evaluateCteEligibility(record, { ...base, calculationDate: "2026-12-31" }).eligibilityReason;
+assert.ok(lastDay !== "CTE_VALIDITY_MISMATCH" && lastDay !== "CTE_EXPIRED", lastDay);
+assert.equal(evaluateCteEligibility(record, { ...base, calculationDate: "2027-01-01" }).eligibilityReason, "CTE_VALIDITY_MISMATCH");
 console.log("cte competitor bill validity: ok");

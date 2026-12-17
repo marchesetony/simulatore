@@ -1,3 +1,5 @@
+import { PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../market/pun-index-source";
+
 /**
  * Tony (17/12/2026): a CTE whose energy price is indexed to the parameter of art. 5.2 of ARERA deliberation 300/05 (GME «PUNop»)
  * is a different index from the PUN Index GME. The engine supports only the PUN Index (EE) and the PSV (gas), so such a CTE is
@@ -15,9 +17,30 @@ const PUNOP_REFERENCE = [
   /delibera[^.]{0,60}\b300\s*\/\s*0?5/i,
 ];
 
+/**
+ * Tony (17/12/2026, regola definitiva): an indexed EE CTE is calculated on the F1/F2/F3 bands of GME «Prezzo medio per fasce» only
+ * when its text defines the index per time band (monthly average for each band, or the PUN of F1/F2/F3). Any other PUN reference
+ * (PUN Index GME without a band definition, monthly, single-rate or hourly PUN) needs the monthly PUN Index, whose source is not
+ * configured: the CTE is «non determinabile», never calculated on the bands or on the 300/05 parameter in its place.
+ */
+const PUN_BAND_DEFINITION = [
+  /per\s+ciascuna\s+fascia\s+orari/i,
+  /per\s+(?:ogni|ciascuna)\s+(?:delle\s+)?fasc[ei]\s+orari/i,
+  /\bPUN\s*(?:per\s+fasce|F1\s*[,/-]\s*F2\s*[,/-]\s*F3|di\s+fascia)\b/i,
+  /prezzo\s+medio\s+per\s+fasce/i,
+];
+const indexedOnPun = (contract: unknown): boolean => {
+  const pricing = (contract as { readonly pricing?: { readonly mode?: unknown; readonly reference?: unknown } } | null)?.pricing;
+  return pricing?.mode === "INDEXED" && pricing.reference === "PUN";
+};
+
 /** The unsupported index the CTE refers to, or null when its index is one the engine supports. */
-export function unsupportedPriceIndex(contract: unknown): "PUNOP_300_05" | null {
+export function unsupportedPriceIndex(contract: unknown): "PUNOP_300_05" | typeof PUN_INDEX_SOURCE_NOT_CONFIGURED | null {
   let text: string;
   try { text = JSON.stringify(contract) ?? ""; } catch { return "PUNOP_300_05"; }
-  return PUNOP_REFERENCE.some((pattern) => pattern.test(text)) ? "PUNOP_300_05" : null;
+  if (PUNOP_REFERENCE.some((pattern) => pattern.test(text))) return "PUNOP_300_05";
+  if (indexedOnPun(contract) && !PUN_BAND_DEFINITION.some((pattern) => pattern.test(text))) return PUN_INDEX_SOURCE_NOT_CONFIGURED;
+  return null;
 }
+/** The calculation code for an unsupported index. */
+export const unsupportedIndexCode = (index: NonNullable<ReturnType<typeof unsupportedPriceIndex>>): "PRICE_INDEX_UNSUPPORTED" | typeof PUN_INDEX_SOURCE_NOT_CONFIGURED => index === "PUNOP_300_05" ? "PRICE_INDEX_UNSUPPORTED" : PUN_INDEX_SOURCE_NOT_CONFIGURED;

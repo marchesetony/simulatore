@@ -47,7 +47,7 @@ import { buildTrustedElectricitySupplyContext, type ElectricitySupplyContext } f
 import type { BillEconomicComponentInput } from "../foundation/bill-economic-analysis.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { buildCurrentBillEconomicAnalysis } from "../foundation/bill-economic-analysis.ts";
-import { unsupportedPriceIndex } from "../cte/price-index-support";
+import { unsupportedIndexCode, unsupportedPriceIndex } from "../cte/price-index-support";
 
 export class BillDrivenSimulationError extends Error {
   readonly code: string;
@@ -454,7 +454,8 @@ async function applyAuthorizedOverride(principal: AuthenticatedPrincipal, reposi
   return match ? { ...candidate, finalStatus: "ELIGIBLE_BY_OVERRIDE", eligibilityOverrideId: match.overrideId } : candidate;
 }
 
-function expired(value: string, asOf: string): boolean { return value <= asOf; }
+/** Tony 17/12/2026: the last day of validity and expiry is included (expired from the following day). */
+function expired(value: string, asOf: string): boolean { return value < asOf; }
 
 type AnnualRule = { readonly operator: ">" | ">=" | "<" | "<=" | "="; readonly value: number };
 /** The CTE's annual consumption band: the reviewed rule, or the threshold written in the offer name (Be Strong >80.000 kWh/A). */
@@ -496,7 +497,9 @@ async function evaluateCte(repository: BillDrivenRepositories["marketArchiveRepo
     assertCalculationReadyFees([...offer.fixedFees, ...offer.variableFees, ...offer.oneOffFees, ...offer.commercialDiscounts, ...(offer.imbalance.status === "DECLARED" ? [offer.imbalance.component] : [])]);
   } catch { return offerMetadata(record, version, null, "NOT_COMPATIBLE", "CALCULATION_READY_INVALID", "NOT_READY", ["CALCULATION_NOT_READY"]); }
   // Tony 17/12/2026: a CTE on the 300/05 parameter (PUNop) is never calculated with the PUN Index in its place.
-  if (unsupportedPriceIndex(version.contract)) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "PRICE_INDEX_UNSUPPORTED", "NOT_READY", ["PRICE_INDEX_UNSUPPORTED"]);
+  // Tony 17/12/2026: a CTE on the monthly PUN Index GME (source not configured) is «non determinabile», never priced on the bands.
+  const unsupportedIndex = unsupportedPriceIndex(version.contract);
+  if (unsupportedIndex) { const code = unsupportedIndexCode(unsupportedIndex); return offerMetadata(record, version, offer, "NOT_COMPATIBLE", code, "NOT_READY", [code]); }
   if (commercialStatusOf(record) !== "ACTIVE") return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_NOT_ACTIVE");
   if (version.status !== "APPROVED" || version.contract.approval.status !== "APPROVED") return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "REVIEW_REQUIRED", "NOT_READY", ["REVIEW_REQUIRED"]);
   if (expired(offer.validity.periodEnd, asOf) || (offer.expiry.status === "EXPIRES_ON" && expired(offer.expiry.date, asOf))) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_EXPIRED", "READY", ["EXPIRED_CTE"]);

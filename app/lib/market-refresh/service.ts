@@ -18,8 +18,7 @@ import { CALCULATED_PUN_DOMAINS, MINIMUM_PUN_HISTORY_MONTHS, PUN_REFRESH_STALE_D
 import { operationalMarketMonths, romeToday, PUN_RETENTION_REASON } from "../market/operational-window.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { GME_MONTHLY_BANDS_SOURCE_ID } from "../market/gme-monthly-bands.ts";
-// @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { GME_HISTORICAL_SOURCE_ID } from "../market/gme-historical-archive.ts";
+import { authorizedPunIndex, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../market/pun-index-source";
 
 export type PunRefreshRunStatus = "SUCCESS" | "PARTIAL_FAILURE" | "FAILED" | "ALREADY_RUNNING";
 export type PunRefreshSourceStatus = "FRESH" | "STALE" | "FAILED_REVIEW_REQUIRED" | "NEVER_SUCCESSFUL" | "RUNNING";
@@ -130,7 +129,8 @@ function candidateComplete(candidate: PunSourceCandidate | undefined): candidate
  * those sources the refresh writes nothing and approves nothing; a month without an approved version is reported
  * (PUN_MONTHLY_NOT_DOCUMENTED) for the Control Room, where the producer publishes it with its documents.
  */
-const UNDOCUMENTED_MONTHLY_SOURCES: ReadonlySet<string> = new Set([GME_MONTHLY_BANDS_SOURCE_ID, GME_HISTORICAL_SOURCE_ID]);
+/** Sources that print no monthly value (the MGP annual archive is no longer read since 17/12/2026; its id stays for old records). */
+const UNDOCUMENTED_MONTHLY_SOURCES: ReadonlySet<string> = new Set([GME_MONTHLY_BANDS_SOURCE_ID, "GME_MGP_ANNUAL_ARCHIVE"]);
 function bandsComplete(record: ElectricityMonthlyPunRecord): boolean {
   return record.vector === "EE" && record.index === "PUN" && [record.f1, record.f2, record.f3].every((rate) => rate !== undefined && rate.currency === "EUR" && rate.unit === "EUR_PER_MWH" && Number.isFinite(rate.value)) && record.effectiveFrom === `${record.month}-01` && record.effectiveTo !== null;
 }
@@ -148,6 +148,9 @@ function canonicalCandidate(bundle: PunSourceBundle, referenceMonth: string): Pu
   const gme = candidateComplete(bundle.gme) && bundle.gme.record.month === referenceMonth ? bundle.gme : undefined;
   const arera = candidateComplete(bundle.arera) && bundle.arera.record.month === referenceMonth ? bundle.arera : undefined;
   if (!gme) throw new Error(bundle.gmeError ?? "GME_CANONICAL_REQUIRED");
+  // Tony 17/12/2026 (regola definitiva): a monthly PUN Index is accepted only from an authorised source (none today), in the dry
+  // run too; the ARERA cross-check is no source either.
+  if (!authorizedPunIndex(gme.record)) throw new Error(PUN_INDEX_SOURCE_NOT_CONFIGURED);
   if (gme && arera && !valuesEqual(gme.record, arera.record)) throw new Error("OFFICIAL_PUN_SOURCE_MISMATCH");
   return gme;
 }

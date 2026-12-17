@@ -2,6 +2,8 @@
 import { validateCommercialAdjustment } from "../commercial-adjustment.ts";
 import type { CteContract } from "../types";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { cteSaleState } from "../sale-window.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { validateCteContract } from "../validation.ts";
 import type { CteArchiveApproval, CteArchiveExclusion, CteArchiveHistoryEvent, CteArchiveListResult, CteArchiveRecord, CteArchiveStatus, CteCommercialStatus } from "./types";
 
@@ -102,12 +104,12 @@ export function assertNotExpiredAt(contract: CteContract, at: string): void {
   if (isExpiredAt(contract, at)) fail("CTE_EXPIRED");
 }
 
+/** Past its last day of sale (Italian calendar day, last day included): documented expiry or, with none declared, validity end. */
 export function isExpiredAt(contract: CteContract, at: string): boolean {
   const timestamp = Date.parse(at);
   if (!Number.isFinite(timestamp)) fail("DATE_TIME_INVALID");
-  const date = at.slice(0, 10);
-  if (contract.expiry.status === "EXPIRES_ON") return date > contract.expiry.date;
-  return date >= contract.validity.periodEnd;
+  const state = cteSaleState(contract, at);
+  return state === "EXPIRED" || state === "EXPIRY_UNVERIFIABLE";
 }
 
 export function intervalsOverlap(leftStart: string, leftEnd: string, rightStart: string, rightEnd: string): boolean {

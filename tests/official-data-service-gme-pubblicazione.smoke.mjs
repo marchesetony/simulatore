@@ -4,11 +4,14 @@ import { createOfficialFetch } from "../services/dati-ufficiali/src/official-fet
 import { runGmeJob, gmePublicationOf } from "../services/dati-ufficiali/src/gme/job.ts";
 import { syntheticGmeBandsPdf } from "./fixtures/official-monitor/synthetic-gme-bands-pdf.mjs";
 import { syntheticGmeNewsletterPdf } from "./fixtures/official-data-service/synthetic-gme-newsletter-pdf.mjs";
+import { PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../app/lib/market/pun-index-source.ts";
 
 /**
  * Tony (3/12/2026, calendario aggiornato 17/12/2026): the documents of the previous month are searched at every check (days 1, 3,
  * 5 and 10 of each month, Europe/Rome); while they are not published the next check searches again, and each run says whether the documents are available, still awaited, or
  * not reachable because of a technical error. Synthetic GME documents (November 2026); no network, no Supabase.
+ * Tony 17/12/2026 (regola definitiva): the monthly PUN Index GME has no authorised source: the Newsletter is never asked for and
+ * the monthly status is FONTE_NON_CONFIGURATA; the site below still serves one, to prove it.
  */
 const PAGE = "https://gme.mercatoelettrico.org/it-it/Home/Pubblicazioni/PrezzoMedioFasce";
 const BANDS = "https://gme.mercatoelettrico.org/Portals/0/Documents/it-IT/20261202PrezzomedioperfasceNovembre2026.pdf";
@@ -46,6 +49,7 @@ for (const now of ["2026-12-01T05:20:00.000Z", "2026-12-03T05:20:00.000Z", "2026
   const { result } = await run(now, gme);
   assert.ok(!result.errors.includes("GME_RICERCA_DAL_GIORNO_10"), now);
   assert.ok(gmeDocumentCalls(gme.calls).length > 0, `${now}: GME documents searched at every check`);
+  assert.ok(!gme.calls.some((call) => /Newsletter/i.test(call)), `${now}: the newsletter is never downloaded`);
 }
 console.log("GME_SEARCH_ON_EVERY_CHECK_DAY=PASS");
 
@@ -53,12 +57,12 @@ console.log("GME_SEARCH_ON_EVERY_CHECK_DAY=PASS");
 {
   const { result } = await run("2026-12-10T05:20:00.000Z", site({ page: false, newsletter: false }));
   assert.equal(result.state, "INCOMPLETE");
-  assert.deepEqual(result.publication, { status: "ATTESA_PUBBLICAZIONE", bands: "ATTESA_PUBBLICAZIONE", monthly: "ATTESA_PUBBLICAZIONE" });
+  assert.deepEqual(result.publication, { status: "ATTESA_PUBBLICAZIONE", bands: "ATTESA_PUBBLICAZIONE", monthly: "FONTE_NON_CONFIGURATA" });
   assert.equal(result.bands, null); assert.equal(result.monthly, null);
-  // Bands published, newsletter not yet: bands available, monthly still awaited; nothing invented for the monthly value.
-  const half = (await run("2026-12-10T05:20:00.000Z", site({ newsletter: false }))).result;
-  assert.deepEqual(half.publication, { status: "ATTESA_PUBBLICAZIONE", bands: "DOCUMENTO_DISPONIBILE", monthly: "ATTESA_PUBBLICAZIONE" });
-  assert.equal(half.monthly, null);
+  // Bands published: bands available; the monthly PUN Index stays «Fonte non configurata», nothing invented.
+  const half = (await run("2026-12-10T05:20:00.000Z", site())).result;
+  assert.deepEqual(half.publication, { status: "DOCUMENTO_DISPONIBILE", bands: "DOCUMENTO_DISPONIBILE", monthly: "FONTE_NON_CONFIGURATA" });
+  assert.equal(half.monthly, null); assert.ok(half.errors.includes(PUN_INDEX_SOURCE_NOT_CONFIGURED));
 }
 console.log("GME_AWAITING_PUBLICATION=PASS");
 
@@ -66,10 +70,10 @@ console.log("GME_AWAITING_PUBLICATION=PASS");
 {
   const down = (await run("2026-12-12T05:20:00.000Z", site({ down: true }))).result;
   assert.equal(down.state, "FAILED"); assert.equal(down.publication.status, "ERRORE_TECNICO");
-  assert.deepEqual([down.publication.bands, down.publication.monthly], ["ERRORE_TECNICO", "ERRORE_TECNICO"], JSON.stringify(down.errors));
-  assert.ok(down.errors.some((error) => error.startsWith("GME_BANDS_PAGE_UNREACHABLE")) && down.errors.some((error) => error.startsWith("GME_NEWSLETTER_DOWNLOAD")), JSON.stringify(down.errors));
+  assert.deepEqual([down.publication.bands, down.publication.monthly], ["ERRORE_TECNICO", "FONTE_NON_CONFIGURATA"], JSON.stringify(down.errors));
+  assert.ok(down.errors.some((error) => error.startsWith("GME_BANDS_PAGE_UNREACHABLE")) && !down.errors.some((error) => /NEWSLETTER/.test(error)), JSON.stringify(down.errors));
   const server = (await run("2026-12-12T05:20:00.000Z", site({ pageStatus: 503, newsletter: false }))).result;
-  assert.equal(server.publication.bands, "ERRORE_TECNICO"); assert.equal(server.publication.monthly, "ATTESA_PUBBLICAZIONE");
+  assert.equal(server.publication.bands, "ERRORE_TECNICO"); assert.equal(server.publication.monthly, "FONTE_NON_CONFIGURATA");
 }
 console.log("GME_TECHNICAL_ERROR_DISTINCT=PASS");
 
@@ -87,8 +91,9 @@ console.log("GME_DOCUMENT_NOT_COMPLIANT=PASS");
   assert.equal(first.publication.status, "ATTESA_PUBBLICAZIONE");
   assert.equal(result.state, "READY_DRY_RUN"); assert.equal(result.publication.status, "DOCUMENTO_DISPONIBILE");
   assert.deepEqual([result.bands.f1, result.bands.f2, result.bands.f3, result.bands.url], [120.1, 130.2, 110.3, BANDS]);
-  assert.equal(result.monthly.value, 119.57); assert.equal(result.monthly.url, NEWSLETTER);
-  assert.match(result.bands.sha256, /^[0-9a-f]{64}$/); assert.match(result.monthly.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(result.monthly, null, "PUN Index mensile: Fonte non configurata, la Newsletter non è una fonte");
+  assert.equal(result.publication.monthly, "FONTE_NON_CONFIGURATA");
+  assert.match(result.bands.sha256, /^[0-9a-f]{64}$/);
   assert.equal(backend.writes.length, 0, "a dry run writes nothing");
 }
 console.log("GME_RETRY_UNTIL_AVAILABLE=PASS");
@@ -101,6 +106,7 @@ console.log("GME_RETRY_UNTIL_AVAILABLE=PASS");
   assert.equal(gmePublicationOf({ bands: null, monthly: null, errors: ["GME_BANDS_CHECKS:HOURS", "GME_NEWSLETTER_NOT_PUBLISHED_YET"] }).status, "DOCUMENTO_NON_CONFORME");
   assert.equal(gmePublicationOf({ bands: ok, monthly: null, errors: ["GME_MONTHLY_INCONSISTENT:scarto"] }).monthly, "DOCUMENTO_NON_CONFORME");
   assert.equal(gmePublicationOf({ bands: null, monthly: null, errors: ["GME_JOB_FAILED"] }).status, "ERRORE_TECNICO");
+  assert.deepEqual(gmePublicationOf({ bands: ok, monthly: null, errors: [PUN_INDEX_SOURCE_NOT_CONFIGURED] }), { status: "DOCUMENTO_DISPONIBILE", bands: "DOCUMENTO_DISPONIBILE", monthly: "FONTE_NON_CONFIGURATA" });
 }
 console.log("GME_PUBLICATION_CLASSIFICATION=PASS");
 console.log("official-data-service gme pubblicazione: OK");

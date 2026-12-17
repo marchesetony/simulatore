@@ -38,7 +38,8 @@ close(bands.spread, 0.012, "spread printed on the bill");
 // 2. Official GME values, monthly and per band apart, from the approved version 2 (PDF "Prezzo medio per fasce").
 assert.deepEqual(bands.referenceBands.map((item) => item.band), ["F1", "F2", "F3"]);
 close(bands.referenceBands[0].pun, 0.20635, "GME F1"); close(bands.referenceBands[1].pun, 0.22758, "GME F2"); close(bands.referenceBands[2].pun, 0.19702, "GME F3");
-close(bands.referenceMonthly, 0.20754125, "GME monthly");
+// Tony 17/12/2026: the archived monthly value is history, never used as PUN Index (source not configured).
+assert.equal(bands.referenceMonthly, null, "GME monthly not used");
 assert.deepEqual(bands.referenceSources.map((item) => [item.month, item.recordId, item.version, item.sourceId, item.status]), [["2026-09", "gme-pun-2026-09-v2", "2", "GME_PREZZO_MEDIO_FASCE", "APPROVED"]]);
 // 3. The seller's PUN, kept apart.
 assert.deepEqual(bands.declaredPun.map((item) => [item.band, item.pun]), [["F1", 0.20635], ["F2", 0.22758], ["F3", 0.19702]]);
@@ -46,7 +47,7 @@ console.log("PUN_GME_ELIOS_BANDS=PASS");
 
 // 4. A seller PUN different from GME never replaces it: the official values and the spread stay the same.
 const differs = estimateBillSpread(elios([priceRow("PUN F1", "0,30000"), priceRow("PUN F2", "0,30000"), priceRow("PUN F3", "0,30000"), priceRow("SPREAD", "0,012")]), ["2026-09"], archive, official, "2026-11-20");
-close(differs.referenceBands[0].pun, 0.20635, "GME F1 kept"); close(differs.referenceMonthly, 0.20754125, "GME monthly kept"); close(differs.spread, 0.012, "spread kept");
+close(differs.referenceBands[0].pun, 0.20635, "GME F1 kept"); assert.equal(differs.referenceMonthly, null, "GME monthly not used"); close(differs.spread, 0.012, "spread kept");
 assert.deepEqual(differs.declaredPun.map((item) => item.pun), [0.3, 0.3, 0.3]);
 // Missing GME month: nothing official is shown and the bill's PUN does not fill the gap.
 const absent = estimateBillSpread(elios(), ["2026-05"], archive, official, "2026-11-20");
@@ -60,10 +61,11 @@ const rejectedOnly = estimateBillSpread(elios(), ["2026-09"], [archive[2]], offi
 assert.equal(rejectedOnly.referenceMonthly, null); assert.deepEqual(rejectedOnly.referenceSources, []);
 console.log("PUN_GME_NEVER_FROM_BILL=PASS");
 
-// 5. A monorario offer stays monorario and shows the monthly PUN as its reference.
+// 5. A monorario offer stays monorario. Tony 17/12/2026: its reference (monthly PUN Index GME) has no authorised source, so no
+// reference is shown and the bands are never used in its place; the seller's PUN stays apart.
 const mono = estimateBillSpread(extraction([priceRow("PUN", "0,20754"), priceRow("SPREAD", "0,015")], [fact("PRICE_TIME_STRUCTURE_RAW", "monorario"), fact("INDEX_NAME", "PUN mensile")]), ["2026-09"], archive, official, "2026-11-20");
 assert.equal(mono.structure, "MONO");
-close(mono.referencePun, 0.20754125, "monorario reference = GME monthly");
+assert.equal(mono.referencePun, null, "monorario: PUN Index GME mensile, fonte non configurata");
 assert.deepEqual(mono.declaredPun.map((item) => [item.band, item.pun]), [["F0", 0.20754]]);
 // No structure stated and nothing printed by band: still monorario, as before.
 const plain = estimateBillSpread(extraction([priceRow("SPREAD", "0,015")], []), ["2026-09"], archive, official, "2026-11-20");

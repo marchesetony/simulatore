@@ -50,6 +50,8 @@ export interface CteApprovedArchiveSummaryModel {
   readonly supplierName: string;
   readonly validity: { readonly periodStart: string; readonly periodEnd: string };
   readonly activeUntil?: string;
+  /** false: no expiry declared in the CTE, the last day shown is the end of validity (to be checked). */
+  readonly expiryVerified?: boolean;
   readonly segment?: "Consumer" | "Business" | "Consumer e Business" | null;
   readonly appliedSpread?: number | null;
   readonly fixedPrice?: number | null;

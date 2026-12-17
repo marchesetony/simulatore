@@ -147,10 +147,11 @@ export function evaluateCteEligibility(record: CteArchiveRecord, context: CteEli
 
   const contract = version.contract;
   // The bill period is only the consumption basis: the offer must be subscribable on the calculation date.
-  if (context.calculationDate < contract.validity.periodStart || context.calculationDate >= contract.validity.periodEnd) {
+  // Tony 17/12/2026: last day of validity and expiry included.
+  if (context.calculationDate < contract.validity.periodStart || context.calculationDate > contract.validity.periodEnd) {
     return result(base, "CTE_VALIDITY_MISMATCH", "La CTE non è sottoscrivibile alla data della simulazione.");
   }
-  if (contract.expiry.status === "EXPIRES_ON" && context.calculationDate >= contract.expiry.date) {
+  if (contract.expiry.status === "EXPIRES_ON" && context.calculationDate > contract.expiry.date) {
     return result(base, "CTE_EXPIRED", "La CTE è scaduta o non copre il periodo richiesto.");
   }
   const billCustomerLegalType = context.customerLegalType ?? customerLegalTypeFromLegacy(context.customerType);

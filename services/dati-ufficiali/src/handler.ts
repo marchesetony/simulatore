@@ -15,7 +15,7 @@ import { TEST_AREA_TENANT_ID } from "../../../app/lib/access/test-area";
 /**
  * Entry point of the independent official data service (Tony 21/11/2026, opzione A). Called only by its own scheduled jobs with
  * the CRON_SECRET of its Vercel project; no user login, no session, no access to the commercial application.
- * - job=gme: PUN F1/F2/F3, monthly value and 300/05 parameter (days 1, 3, 5 and 10 of each month, Tony 17/12/2026);
+ * - job=gme: PUN F1/F2/F3 and 300/05 parameter (no monthly PUN Index: source not configured, 17/12/2026) (days 1, 3, 5 and 10 of each month, Tony 17/12/2026);
  * - job=regulatory: ARERA and Terna (daily);
  * - job=audit-pun: read-only audit of the approved PUN months (weekly, and on demand).
  * OFFICIAL_DATA_SERVICE_MODE=publish is required to write; anything else is a dry run that downloads, checks and reports only.
@@ -30,7 +30,7 @@ export const SCHEDULE = {
 export type JobName = keyof typeof SCHEDULE | typeof TEST_AREA_PUN_JOB | typeof TEST_AREA_PUN_PUBLISH_JOB;
 /**
  * Tony (15/12/2026, «PUN Index mensile solo nell'Area di Prova»): a manual job, never scheduled (it is not in SCHEDULE nor in
- * schedule.json, so no cron can call it). It publishes the documented PUN (bands PDF + Newsletter Tabella 1) only to the
+ * schedule.json, so no cron can call it). It publishes the documented PUN (PUN Index AND F1/F2/F3; PUN Index source not configured since 17/12/2026) only to the
  * tenant fixed here, tenant_area-prova, after checking on the server that it exists as a company of kind PROVA. The request
  * names no tenant: any parameter other than `job` is refused. Tony 17/12/2026: two separate commands.
  * - gme-area-prova («Prova a vuoto PUN») is ALWAYS a dry run, even with the switch on.
@@ -190,12 +190,12 @@ async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, 
         const registered = await store.readOnly<Company>("companies").list(PLATFORM_TENANT);
         if (!registered.some((company) => company.payload.tenantId === TEST_AREA_TENANT_ID)) throw new Error("TEST_AREA_NOT_READY");
         const months = await runGmeJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: [TEST_AREA_TENANT_ID], now, mode, nextCheckAt, testAreaOnly: true });
-        return { tenant: TEST_AREA_TENANT_ID, months, errors: months.flatMap((month) => month.errors.filter((error) => !/NOT_PUBLISHED_YET/.test(error)).map((error) => `${month.month}:${error}`)) };
+        return { tenant: TEST_AREA_TENANT_ID, months, errors: months.flatMap((month) => month.errors.filter((error) => !/NOT_PUBLISHED_YET|PUN_INDEX_SOURCE_NOT_CONFIGURED/.test(error)).map((error) => `${month.month}:${error}`)) };
       }
       if (job === "gme") {
         const months = await runGmeJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: [PLATFORM_TENANT, ...clientTenants], now, mode, nextCheckAt, auditedMonths: AUDIT_MONTHS, replaceDerived: env.OFFICIAL_DATA_REPLACE_DERIVED_PUN === "enabled", replaceMonths: replaceMonthsOf(env).months });
         const sources = await gmeSourcePages(official.fetch, official.recorded);
-        return { months, sources, replacement: mode === "PUBLISH" && env.OFFICIAL_DATA_REPLACE_DERIVED_PUN === "enabled" ? "ENABLED" : replaceMonthsOf(env).label, errors: [...(replaceMonthsOf(env).label === "INVALID_CONFIGURATION" ? ["REPLACEMENT_CONFIGURATION_INVALID"] : []), ...months.flatMap((month) => [...month.errors, ...(month.punop?.errors ?? [])].filter((error) => !/NOT_PUBLISHED_YET/.test(error)).map((error) => `${month.month}:${error}`)), ...sources.filter((page) => !page.reachable).map((page) => `GME_SOURCE_PAGE_UNREACHABLE:${page.id}`)] };
+        return { months, sources, replacement: mode === "PUBLISH" && env.OFFICIAL_DATA_REPLACE_DERIVED_PUN === "enabled" ? "ENABLED" : replaceMonthsOf(env).label, errors: [...(replaceMonthsOf(env).label === "INVALID_CONFIGURATION" ? ["REPLACEMENT_CONFIGURATION_INVALID"] : []), ...months.flatMap((month) => [...month.errors, ...(month.punop?.errors ?? [])].filter((error) => !/NOT_PUBLISHED_YET|PUN_INDEX_SOURCE_NOT_CONFIGURED/.test(error)).map((error) => `${month.month}:${error}`)), ...sources.filter((page) => !page.reachable).map((page) => `GME_SOURCE_PAGE_UNREACHABLE:${page.id}`)] };
       }
       if (job === "regulatory") {
         const result = await runRegulatoryJob({ store, fetcher: official.fetch, recorded: official.recorded, tenants: clientTenants, now, mode, nextCheckAt, runId, only: scope, compareArchive: env.VERCEL_ENV !== "preview" });

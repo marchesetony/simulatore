@@ -40,6 +40,7 @@ const exclusionMessages: Readonly<Record<CalculationExclusionCode, string>> = {
   ONE_OFF_FEE_UNIT_INVALID: "One-off fees must use EUR_PER_CONTRACT",
   COMPARISON_INCOMPATIBLE: "The offer cannot be compared with this simulation",
   PRICE_INDEX_UNSUPPORTED: "The CTE price index (PUNop, ARERA 300/05) is not supported: the PUN Index is never used in its place",
+  PUN_INDEX_SOURCE_NOT_CONFIGURED: "The CTE is indexed to the monthly PUN Index GME, whose official source is not configured: the bands and the 300/05 parameter are never used in its place",
 };
 
 function codeOf(error: unknown): CalculationExclusionCode {

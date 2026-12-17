@@ -5,6 +5,8 @@ import type { TenantRecord } from "../persistence/types";
 import type { EligibilityReasonCode } from "./domain";
 import type { CteArchiveRecord } from "../cte/archive/types";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { italianDay } from "../cte/sale-window.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { billVisibilityScope, getBillInScope } from "../foundation/bill-visibility.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { currentApprovedCteVersion, commercialStatusOf } from "../cte/archive/service.ts";
@@ -267,7 +269,7 @@ export async function assertUsableEligibilityOverride(principal: AuthenticatedPr
   if (!overrideAuthorityHolds(override, (userId) => authorityOf(userId, at))) throw new Error("OVERRIDE_AUTHORIZATION_REVOKED");
   const cte = await assertSourceIntegrity(principal, repositories, input);
   const version = currentApprovedCteVersion(cte);
-  if (!version || version.contract.expiry.status === "EXPIRES_ON" && version.contract.expiry.date <= at.slice(0, 10)) throw new Error("EXPIRED_CTE");
+  if (!version || version.contract.expiry.status === "EXPIRES_ON" && version.contract.expiry.date < italianDay(at)) throw new Error("EXPIRED_CTE");
   return { record: override, provenance: { overrideId: override.overrideId, authorizedByUserId: override.authorizedByUserId, authorizedAt: override.authorizedAt!, reason: override.reason, originalMismatchReasons: override.originalMismatchReasons } };
 }
 

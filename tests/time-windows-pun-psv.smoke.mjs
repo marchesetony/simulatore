@@ -31,6 +31,7 @@ assert.equal(romeToday(new Date("2026-10-31T23:30:00.000Z")), "2026-11-01", "Ita
 assert.equal(romeToday(new Date("2026-07-31T21:59:00.000Z")), "2026-07-31");
 assert.equal(romeToday(new Date("2026-07-31T22:00:00.000Z")), "2026-08-01", "summer time");
 
+// (Tony 17/12/2026: the synthetic PUN records hold F1/F2/F3 only: no monthly PUN Index is written.)
 // 2. PUN/PSV outside the window are never usable, even when no refresh has retired them; inside, the verified ones are.
 const tenantId = "tenant_window-a";
 const approval = { status: "APPROVED", reviewer: "window-smoke", reviewedAt: "2026-06-02T00:00:00.000Z", decisionId: "window-smoke" };
@@ -38,7 +39,7 @@ const punOf = (tenant, month, monthly, f = [monthly, monthly, monthly]) => {
   const [year, m] = month.split("-").map(Number);
   const next = new Date(Date.UTC(year, m, 1)).toISOString().slice(0, 10);
   const rate = (value) => ({ value, currency: "EUR", unit: "EUR_PER_MWH" });
-  return { ...structuredClone(syntheticElectricityPun), tenantId: tenant, recordId: `pun-${tenant}-${month}`, month, effectiveFrom: `${month}-01`, effectiveTo: next, publicationDate: next, approval, monthly: rate(monthly), f1: rate(f[0]), f2: rate(f[1]), f3: rate(f[2]) };
+  return { ...structuredClone(syntheticElectricityPun), tenantId: tenant, recordId: `pun-${tenant}-${month}`, month, effectiveFrom: `${month}-01`, effectiveTo: next, publicationDate: next, approval, f1: rate(f[0]), f2: rate(f[1]), f3: rate(f[2]) };
 };
 const psvOf = (tenant, month, value) => {
   const [year, m] = month.split("-").map(Number);
@@ -55,7 +56,7 @@ try {
   assert.equal((await queryApprovedHistoricalMarketData(view, tenantId, "2026-04-15", "EE")).length, 0, "April PUN approved but outside the window");
   assert.equal((await queryApprovedHistoricalMarketData(view, tenantId, "2026-04-15", "GAS")).length, 0, "April PSV approved but outside the window");
   assert.equal((await queryApprovedHistoricalMarketData(market, tenantId, "2026-04-15", "EE")).length, 1, "the archive itself still holds it (no write)");
-  assert.equal((await queryApprovedHistoricalMarketData(view, tenantId, "2026-10-15", "EE"))[0].record.monthly.value, 120);
+  assert.equal((await queryApprovedHistoricalMarketData(view, tenantId, "2026-10-15", "EE"))[0].record.f1.value, 120);
   assert.equal(await view.get(tenantId, `pun-${tenantId}-2026-04`), null);
   await assert.rejects(() => view.save({}), /MARKET_OPERATIONAL_VIEW_READ_ONLY/);
   // The window moves: on 3 December May leaves it, November is not in yet.
@@ -63,14 +64,15 @@ try {
 
   // 3. Retirement keeps traceability and is told apart from a wrong record.
   const retired = await retireMarketArchive(market, tenantId, `pun-${tenantId}-2026-04`, "market-regulatory-auto-refresh", "PUN_RETENTION_6_MONTHS", "2026-11-17T04:15:00.000Z");
-  assert.equal(retired.status, "REJECTED"); assert.equal(retired.record.monthly.value, 90); assert.equal(retired.record.source.name, syntheticElectricityPun.source.name);
+  assert.equal(retired.status, "REJECTED"); assert.equal(retired.record.f1.value, 90); assert.equal(retired.record.source.name, syntheticElectricityPun.source.name);
   assert.equal(retired.history.at(-1).reason, "PUN_RETENTION_6_MONTHS"); assert.ok(retired.history.length >= 2);
   assert.equal(isRetentionRetirement(retired), true);
   assert.equal(isRetentionRetirement({ ...retired, approvals: [{ decisionId: "rejected-x" }], record: { ...retired.record, approval: { status: "REJECTED", reason: "VALORE ERRATO" } } }), false, "a rejection for a wrong value is not a retirement");
 
   // 4. Bimonthly bill with documented monthly data: two months, each with its own PUN; without the split, not determinable.
   const cteRepository = new LocalCteArchiveRepository(path.join(root, "cte"));
-  const contract = { ...structuredClone(syntheticElectricityCte), tenantId, approval };
+  // Tony 17/12/2026: calculated on the bands only as a CTE that defines the PUN per time band (GME «Prezzo medio per fasce»).
+  const contract = { ...structuredClone(syntheticElectricityCte), tenantId, approval, offer: { ...syntheticElectricityCte.offer, name: "EE Indicizzata Sintetica — PUN per fasce F1, F2, F3" } };
   const cte = await createCteArchive(cteRepository, { tenantId, contract, now: "2026-06-02T00:00:00.000Z", actor: "WINDOW_SMOKE" });
   const eeRequest = (supplyPeriod, consumption) => parseSimulationRequest({ schemaVersion: 1, tenantId, vector: "EE", calculationDate: TODAY, supplyPeriod, customerCategory: "NON_RESIDENTIAL", voltageLevel: "LV", currency: "EUR", taxTreatment: "EXCLUDED", consumption }, tenantId);
   const bimonthly = { periodStart: "2026-07-01", periodEnd: "2026-09-01" };

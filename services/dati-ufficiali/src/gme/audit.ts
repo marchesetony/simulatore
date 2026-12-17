@@ -6,7 +6,7 @@ import type { FetchedDocument, OfficialFetch } from "../official-fetch";
 import { PLATFORM_TENANT, conserveDocument } from "../documents";
 import { raiseAnomaly, type ServiceMode } from "../status";
 import { SERVICE_ACTOR } from "../identity";
-import { GME_NEWSLETTER_CHART_SOURCE_ID, GME_NEWSLETTER_SOURCE_ID, resolveMonthNewsletter } from "./newsletter";
+import { PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../../../../app/lib/market/pun-index-source";
 import { readGmeBandsPdf } from "../../../../app/lib/official-monitor/gme-pun-bands";
 import { GME_PUN_BANDS_PUBLICATIONS_PAGE } from "../../../../app/lib/market/gme-pun-source";
 import { findGmeMonthlyBandsPdf } from "../../../../app/lib/market/gme-monthly-bands";
@@ -56,22 +56,9 @@ export async function runPunAudit(input: { readonly store: ServiceStore; readonl
   let pageHtml: string | null = null;
   for (const month of input.months) {
     const errors: string[] = [];
-    // Official monthly value: the same criterion as the daily acquisition (resolveMonthNewsletter): the newsletter that reports
-    // on the month, or for a month GME gave no newsletter (August 2026) the Grafico 1 label of the declared following issue.
-    let monthly: number | null = null; let newsletter: string | null = null; let newsletterDoc: FetchedDocument | null = null; let monthlySource: string | null = null; let page: number | null = null;
-    const resolved = await resolveMonthNewsletter({ month, known: null, fetchPdf: async (url) => {
-      const head = await input.fetcher(url, { method: "HEAD" }).catch(() => null);
-      if (!head?.ok || !/pdf/i.test(head.headers.get("content-type") ?? "")) return null;
-      return acquire(input.fetcher, input.recorded, url);
-    } });
-    if ("error" in resolved) errors.push(/NOT_PUBLISHED_YET/.test(resolved.error) ? "NEWSLETTER_NOT_FOUND" : resolved.error);
-    else if (resolved.reading.monthly === null) errors.push(`NEWSLETTER_CHECKS:${resolved.reading.checks.filter((check) => !check.ok).map((check) => check.code).join(",")}`);
-    else {
-      const chart = "chart" in resolved;
-      monthly = resolved.reading.monthly; newsletter = resolved.reading.number; newsletterDoc = resolved.document;
-      monthlySource = chart ? GME_NEWSLETTER_CHART_SOURCE_ID : GME_NEWSLETTER_SOURCE_ID; page = chart ? resolved.reading.page ?? null : null;
-      if (input.mode === "PUBLISH") await conserveDocument(input.store, { document: resolved.document, kind: "GME_NEWSLETTER_PDF", source: "GME", period: month, checks: resolved.reading.checks, values: { monthly, newsletter, month, ...(chart ? { sourceId: GME_NEWSLETTER_CHART_SOURCE_ID, page } : {}), unit: "EUR_PER_MWH" } });
-    }
+    // Tony 17/12/2026 (regola definitiva): no source is authorised for the monthly PUN Index GME; the Newsletter is not read.
+    // The audit verifies the bands only; archived monthly values stay as history and are not compared.
+    const monthly = null as number | null; const newsletter = null as string | null; const newsletterDoc = null as FetchedDocument | null; const monthlySource: string | null = PUN_INDEX_SOURCE_NOT_CONFIGURED; const page = null as number | null;
     // Official bands: the PDF of the month.
     let bands: { f1: number; f2: number; f3: number } | null = null; let bandsDoc: FetchedDocument | null = null;
     try {
@@ -95,7 +82,7 @@ export async function runPunAudit(input: { readonly store: ServiceStore; readonl
       if (!current) continue;
       const record = current.record as ElectricityMonthlyPunRecord;
       const official = { monthly, f1: bands?.f1 ?? null, f2: bands?.f2 ?? null, f3: bands?.f3 ?? null };
-      for (const field of ["monthly", "f1", "f2", "f3"] as const) {
+      for (const field of ["f1", "f2", "f3"] as const) {
         const archived = record[field]?.value ?? null;
         const value = official[field];
         const outcome: AuditFinding["outcome"] = value === null ? "OFFICIAL_MISSING" : archived === null ? "ARCHIVE_MISSING" : round2(archived) === value ? "MATCH" : "DIVERGENT";
@@ -103,7 +90,7 @@ export async function runPunAudit(input: { readonly store: ServiceStore; readonl
       }
     }
     const divergent = findings.some((finding) => finding.outcome === "DIVERGENT" || finding.outcome === "ARCHIVE_MISSING");
-    const complete = monthly !== null && bands !== null;
+    const complete = bands !== null;
     const outcome: PunAuditRecord["outcome"] = divergent ? "DIVERGENT" : complete ? "MATCH" : "INCOMPLETE";
     const auditId = `svcaudit_pun_${month}_${createHash("sha256").update(`${month}|${input.now}`).digest("hex").slice(0, 16)}`;
     const record: PunAuditRecord = {

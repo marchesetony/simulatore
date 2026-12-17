@@ -34,7 +34,8 @@ import { TERNA_TIDE_DISPATCHING_QUARTERS, mergeTernaTideQuarters, ternaTideForPe
 import { mergeTernaCapacityQuarters, ternaCapacityForPeriod, ternaCapacityMonthMax, type TernaCapacityQuarter } from "../foundation/terna-capacity-peak.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { isSameOffer } from "../quote/same-offer.ts";
-import { unsupportedPriceIndex } from "../cte/price-index-support";
+import { unsupportedIndexCode, unsupportedPriceIndex } from "../cte/price-index-support";
+import { authorizedPunIndex, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../market/pun-index-source";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { BTA6_REGULATED_COMPONENTS_INCLUDED, calculateRegulatedEeSubset, isDomesticNetOfTaxCompleteComponents, type RegulatedEeExecutionContext } from "./regulated-ee.ts";
 
@@ -511,10 +512,10 @@ function addElectricityEnergy(target: ComponentDraft[], request: ElectricitySimu
     if (!f1 || !f2 || !f3) fail("MARKET_VALUES_MISSING");
     const rates = [f1!.value, f2!.value, f3!.value];
     // Monorario (PUN mensile): the month's single GME PUN on all the kWh, as the bill applies it (Tony, 29/10: same CTE, same bill).
-    const monthly = electricityRecord.monthly;
-    // Tony (20/11/2026, PUN maggio 2026 a sole fasce): a monorario calculation needs the official monthly PUN; a month published
-    // with F1, F2, F3 only stops it here, it never falls back to the bands.
-    if (monthlyIndex && !monthly) fail("MARKET_MONTHLY_PUN_MISSING");
+    // Tony (17/12/2026): only a monthly PUN Index from an authorised source (none today: «Fonte non configurata»); archived values
+    // from other sources are history, never used. A monorario calculation without it stops here, never on the bands.
+    const monthly = authorizedPunIndex(electricityRecord);
+    if (monthlyIndex && !monthly) fail(electricityRecord.monthly ? PUN_INDEX_SOURCE_NOT_CONFIGURED : "MARKET_MONTHLY_PUN_MISSING");
     if (monthlyIndex && monthly) {
       const quantity = values[0] + values[1] + values[2];
       target.push({ componentId: `energy:${market.month}:f0`, category: "ENERGY", label: `Energia EE indicizzata monoraria ${market.month}`, sign: "CHARGE", value: multiply(add(divide(fromNumber(monthly.value), fromNumber(1000)), fromNumber(pricing.spread.amount)), fromNumber(quantity)), formulaId: "EE_PUN_MWH_TO_KWH_PLUS_SPREAD", formulaInputs: { month: market.month, band: "F0", quantityKwh: quantity, punEurPerMwh: monthly.value, mwhToKwh: 1000, spreadPerKwh: pricing.spread.amount, marketRecordId: marketRecord.recordId, marketVersion: marketRecord.version, taxTreatment: pricing.spread.taxTreatment } });
@@ -564,8 +565,9 @@ async function prepareAdjustedOffer(record: CteArchiveRecord, version: CteArchiv
   // Company correttivi are part of the offer the customer is quoted, in every calculation path.
   const offer = applyCommercialAdjustment(baseOffer, record.commercialAdjustment);
   // The bill period is only the consumption basis: the offer must be subscribable on the calculation date.
-  if (request.calculationDate < offer.validity.periodStart || request.calculationDate >= offer.validity.periodEnd) fail("CTE_VALIDITY_MISMATCH");
-  if (offer.expiry.status === "EXPIRES_ON" && offer.expiry.date <= request.calculationDate) fail("CTE_EXPIRED");
+  // Tony 17/12/2026: last day of validity and expiry included («adesioni entro il 31/12» is still subscribable on 31/12).
+  if (request.calculationDate < offer.validity.periodStart || request.calculationDate > offer.validity.periodEnd) fail("CTE_VALIDITY_MISMATCH");
+  if (offer.expiry.status === "EXPIRES_ON" && offer.expiry.date < request.calculationDate) fail("CTE_EXPIRED");
   if (!offer.vector || offer.vector !== request.vector) fail("VECTOR_MISMATCH");
   if (!offer.vector || !record.versions.some((candidate) => candidate.versionId === version.versionId && candidate.status === "APPROVED")) fail("CTE_NOT_APPROVED");
   const contract = version.contract;
@@ -590,7 +592,9 @@ export async function assertCommerciallyActive(cteRepository: CteArchiveReposito
 export async function calculatePreparedOffer(request: SimulationRequest, prepared: EligibleOffer, dependencies: CalculationDependencies = {}): Promise<CalculationResult> {
   assertEeNetTaxPolicy(request);
   // Tony 17/12/2026: every calculation path stops here for a CTE on the 300/05 parameter (PUNop): never the PUN Index in its place.
-  if (unsupportedPriceIndex(prepared.version.contract)) fail("PRICE_INDEX_UNSUPPORTED");
+  // Tony 17/12/2026: a CTE on the monthly PUN Index GME (source not configured) stops here too: never the bands in its place.
+  const unsupportedIndex = unsupportedPriceIndex(prepared.version.contract);
+  if (unsupportedIndex) fail(unsupportedIndexCode(unsupportedIndex));
   let cteRuntime: CteRuntimeResolution | null = null;
   if (request.vector === "EE" && (prepared.offer.dispatchingReference !== undefined || prepared.offer.lossReference !== undefined || (prepared.offer.capacityMarketSchedule ?? []).some((entry) => entry.mode === "OFFICIAL_PASS_THROUGH"))) {
     // The CTE's official pass-through values (capacity, dispatching, losses): on a competitor bill they are priced below

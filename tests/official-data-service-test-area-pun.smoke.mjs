@@ -6,6 +6,7 @@ import { createOfficialFetch } from "../services/dati-ufficiali/src/official-fet
 import { runGmeJob } from "../services/dati-ufficiali/src/gme/job.ts";
 import { syntheticGmeBandsPdf } from "./fixtures/official-monitor/synthetic-gme-bands-pdf.mjs";
 import { syntheticGmeNewsletterPdf } from "./fixtures/official-data-service/synthetic-gme-newsletter-pdf.mjs";
+import { PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../app/lib/market/pun-index-source.ts";
 import { syntheticGmePunopPdf } from "./fixtures/official-data-service/synthetic-gme-punop-pdf.mjs";
 import { GME_PUNOP_300_PAGE } from "../services/dati-ufficiali/src/gme/punop.ts";
 
@@ -14,6 +15,10 @@ import { GME_PUNOP_300_PAGE } from "../services/dati-ufficiali/src/gme/punop.ts"
  * from the Newsletter (Tabella 1) and the F1/F2/F3 from "Prezzo medio per fasce", and publishes them ONLY to tenant_area-prova,
  * fixed and verified on the server. Energia Priva, the platform and any other company are never written, not even by a direct
  * call; nothing is scheduled; the 300/05 parameter stays a separate series. Synthetic GME documents; no network, no Supabase.
+ * Tony (17/12/2026, regola definitiva): no source is authorised for the monthly PUN Index GME (Newsletter removed, no exception).
+ * A month is published in the Area di Prova only with the PUN Index AND F1/F2/F3 (16/12/2026): today nothing is ever written,
+ * the month is INCOMPLETE with PUN_INDEX_SOURCE_NOT_CONFIGURED; the bands and 300/05 documents are conserved on publication.
+ * The synthetic site still serves a newsletter, to prove that it is never asked for.
  */
 const SECRET = "segreto-di-prova-0123456789";
 const NOW = "2026-12-15T10:00:00.000Z";
@@ -31,7 +36,9 @@ const newsletterPdf = syntheticGmeNewsletterPdf({ number: "209", issueMonth: "DI
 const PUNOP_PDF = "https://gme.mercatoelettrico.org/Portals/0/Documents/it-IT/20261201Indice%205.2%20delibera%20ARERA%20300.05%20-%20Novembre%202026.pdf";
 const punopPage = `<html><h1>Prezzo medio delibera 300/05</h1><a href="${PUNOP_PDF.replace("https://gme.mercatoelettrico.org", "")}">Prezzo medio delibera ARERA 300/05 - Novembre 2026</a></html>`;
 const punopPdf = syntheticGmePunopPdf({ month: "Novembre 2026", label: "PUNopNov2026", value: "118,44" });
+const newsletterAsked = [];
 const fetchImpl = async (url, init = {}) => {
+  if (/Newsletter/i.test(url)) newsletterAsked.push(url);
   if (url === GME_PUNOP_300_PAGE) return new Response(punopPage, { headers: { "content-type": "text/html" } });
   if (url === PUNOP_PDF) return (init.method ?? "GET") === "HEAD" ? new Response(null, { headers: { "content-type": "application/pdf" } }) : new Response(punopPdf, { headers: { "content-type": "application/pdf" } });
   if (url === PAGE) return new Response(`<html><body>${link}</body></html>`, { headers: { "content-type": "text/html" } });
@@ -54,39 +61,25 @@ async function call(query, env = ENV, backend = memoryBackend(seed())) {
 }
 const pun = (backend, tenantId) => [...backend.rows.values()].filter((row) => row.collection === "market-archives" && row.tenantId === tenantId).map((row) => row.payload);
 
-// 1. Publication: only tenant_area-prova receives the documented PUN; monthly and bands are distinct components with their documents.
+// 1. Publication: no authorised source for the PUN Index → November INCOMPLETE, nothing written to any PUN archive; the documents of
+// the authorised series (bands, 300/05) are conserved as documents of the service; the newsletter is never downloaded.
 {
   const { response, body, backend } = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`);
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.mode, "PUBLISH"); assert.equal(body.tenant, TEST_AREA);
-  const [november] = pun(backend, TEST_AREA).filter((item) => item.month === "2026-11");
-  assert.ok(november, JSON.stringify(body.months?.find((m) => m.month === "2026-11")));
-  assert.equal(november.status, "APPROVED");
-  assert.equal(november.record.monthly.value, 119.57, "PUN Index GME mensile dalla Newsletter, Tabella 1");
-  assert.deepEqual([november.record.f1.value, november.record.f2.value, november.record.f3.value], [120.1, 130.2, 110.3], "F1/F2/F3 dal PDF fasce");
-  assert.equal(november.record.monthly.unit, "EUR_PER_MWH"); assert.equal(november.record.version, "1"); assert.equal(november.record.effectiveFrom, "2026-11-01");
-  const components = november.record.officialComponents;
-  assert.equal(components.monthly.sourceId, "GME_NEWSLETTER_PUN_INDEX"); assert.equal(components.monthly.url, NEWSLETTER); assert.match(components.monthly.sha256, /^[a-f0-9]{64}$/);
-  assert.equal(components.bands.sourceId, "GME_PREZZO_MEDIO_FASCE"); assert.equal(components.bands.url, BANDS); assert.notEqual(components.bands.sha256, components.monthly.sha256);
-  assert.ok(!("punop" in november.record) && !JSON.stringify(november.record).includes("ARERA_300_05"), "il parametro 300/05 non entra nel PUN");
-  assert.ok(november.history.some((event) => event.event === "APPROVED" || event.type === "APPROVED" || JSON.stringify(event).includes("APPROVED")), "storia con l'approvazione del servizio");
-  // Months whose documents are not published: nothing written, nothing derived.
-  assert.ok(pun(backend, TEST_AREA).every((item) => item.month === "2026-11"), "nessun altro mese inventato");
-  assert.deepEqual(pun(backend, CLIENT), [], "Energia Priva non toccata"); assert.deepEqual(pun(backend, PLATFORM), [], "piattaforma non toccata");
+  const november = body.months.find((m) => m.month === "2026-11");
+  assert.equal(november.state, "INCOMPLETE", JSON.stringify(november)); assert.equal(november.monthly, null);
+  assert.ok(november.errors.includes(PUN_INDEX_SOURCE_NOT_CONFIGURED));
+  assert.deepEqual([november.bands.f1, november.bands.f2, november.bands.f3], [120.1, 130.2, 110.3], "F1/F2/F3 letti dal PDF fasce");
+  assert.deepEqual(pun(backend, TEST_AREA), [], "nessun PUN Index: nulla pubblicato"); assert.deepEqual(pun(backend, CLIENT), []); assert.deepEqual(pun(backend, PLATFORM), []);
   for (const write of backend.writes) assert.equal(TEST_AREA_PUN_WRITES[write.collection], write.tenantId, `scrittura ammessa: ${write.collection}/${write.tenantId}`);
   assert.ok(!backend.writes.some((write) => write.collection === "official-alerts" || write.collection === "official-checks"), "monitor della piattaforma non scritto");
   const documents = [...backend.rows.values()].filter((row) => row.collection === "official-service-documents").map((row) => row.payload.kind).sort();
-  assert.deepEqual(documents, ["GME_ARERA_300_05_PDF", "GME_NEWSLETTER_PDF", "GME_PUN_BANDS_PDF"], "tre documenti distinti: fasce, newsletter, 300/05");
-  // Tony 17/12/2026: the third GME series, separate: value, unit, label, document; conserved only as a document of the service.
-  const punop = body.months.find((m) => m.month === "2026-11").punop;
+  assert.deepEqual(documents, ["GME_ARERA_300_05_PDF", "GME_PUN_BANDS_PDF"], "solo le due fonti autorizzate: fasce e 300/05");
+  const punop = november.punop;
   assert.equal(punop.seriesId, "ARERA_300_05_ART_5_2"); assert.equal(punop.value, 118.44); assert.equal(punop.unit, "EUR_PER_MWH"); assert.equal(punop.label, "PUNopNov2026");
   assert.equal(punop.url, PUNOP_PDF); assert.match(punop.sha256, /^[a-f0-9]{64}$/); assert.ok(punop.conserved, "PDF 300/05 conservato");
-  assert.notEqual(punop.value, november.record.monthly.value, "il 300/05 non sostituisce il PUN Index");
-  assert.ok(!backend.writes.some((write) => write.collection === "market-archives" && write.tenantId !== TEST_AREA), "nessun archivio fuori dall'Area di Prova");
-  // Second run: same documents, nothing duplicated, the version stays.
-  const again = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { backend, fetchImpl, now: () => "2026-12-15T11:00:00.000Z", sleep: async () => undefined });
-  assert.equal(again.status, 200);
-  assert.equal(pun(backend, TEST_AREA).length, 1, "nessuna versione duplicata");
+  assert.deepEqual(newsletterAsked, [], "la Newsletter non viene mai scaricata");
 }
 console.log("TEST_AREA_PUN_PUBLISHED_ONLY_TO_THE_TEST_AREA=PASS");
 
@@ -103,7 +96,7 @@ for (const env of [ENV, { ...ENV, OFFICIAL_DATA_SERVICE_MODE: "publish" }]) {
   const { response, body, backend } = await call(`job=${TEST_AREA_PUN_JOB}`, env);
   assert.equal(response.status, 200, JSON.stringify(body)); assert.equal(body.mode, "DRY_RUN", "la prova a vuoto non pubblica mai, nemmeno con l'interruttore acceso");
   assert.deepEqual(backend.writes, []); assert.deepEqual(pun(backend, TEST_AREA), []);
-  assert.ok(body.months.some((month) => month.month === "2026-11" && month.state === "READY_DRY_RUN"));
+  assert.ok(body.months.some((month) => month.month === "2026-11" && month.state === "INCOMPLETE"));
 }
 for (const env of [{ CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT }, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT, OFFICIAL_DATA_SERVICE_MODE: "publish" }, { ...ENV, OFFICIAL_DATA_TEST_AREA_PUN: "PUBLISH" }, { ...ENV, OFFICIAL_DATA_TEST_AREA_PUN: "1" }]) {
   const calls = [];
@@ -117,7 +110,7 @@ console.log("TEST_AREA_PUN_DRY_RUN_ALWAYS_AND_PUBLISH_NEEDS_SWITCH=PASS");
 
 // 2b. Tony 16/12/2026: a month is published only with the PUN Index AND F1/F2/F3 documented. Newsletter missing (November 2026
 // today) or bands missing: nothing written, state INCOMPLETE, in the dry run and with the switch.
-for (const missing of [NEWSLETTER, BANDS]) {
+for (const missing of [BANDS]) {
   const partialFetch = async (url, init = {}) => url === missing ? new Response("not found", { status: 404, headers: { "content-type": "text/html" } }) : fetchImpl(url, init);
   for (const env of [ENV, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT }]) {
     const backend = memoryBackend(seed());
@@ -125,35 +118,24 @@ for (const missing of [NEWSLETTER, BANDS]) {
     const body = await response.json();
     assert.equal(response.status, 200, JSON.stringify(body));
     const november = body.months.find((month) => month.month === "2026-11");
-    // Newsletter not out yet: INCOMPLETE; a bands PDF linked but not downloadable is an anomaly (FAILED). Either way nothing written.
-    assert.equal(november.state, missing === NEWSLETTER ? "INCOMPLETE" : "FAILED", `${missing} ${env.OFFICIAL_DATA_TEST_AREA_PUN ?? "dry"}: ${JSON.stringify(november.errors)}`);
+    // A bands PDF linked but not downloadable is an anomaly (FAILED); no other series takes its place. Nothing written.
+    assert.equal(november.state, "FAILED", `${missing} ${env.OFFICIAL_DATA_TEST_AREA_PUN ?? "dry"}: ${JSON.stringify(november.errors)}`);
     assert.deepEqual(pun(backend, TEST_AREA), [], "nessun mese parziale scritto");
     assert.ok(!backend.writes.some((write) => write.collection === "market-archives"));
   }
 }
 console.log("TEST_AREA_PUN_ONLY_FULLY_DOCUMENTED_MONTHS=PASS");
 
-// 2c. Tony 17/12/2026: approved data are never changed and November's available documents are conserved without inventing the
-// missing PUN Index. A later run with a different Newsletter value leaves the approved version as it is (no duplicate, no change);
-// with the Newsletter not out yet, the bands PDF and the 300/05 PDF are conserved as documents of the service, no PUN written.
+// 2c. Approved data are never changed: a version already approved in the Area di Prova (with an archived monthly value) stays as it
+// is, no duplicate, no bands-only version over it.
 {
-  const { backend } = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`);
-  const approved = JSON.stringify(pun(backend, TEST_AREA));
-  const changedPdf = syntheticGmeNewsletterPdf({ number: "209", issueMonth: "DICEMBRE 2026", reportMonth: "Novembre 2026", baseload: "121,00", prose: "121,00" });
-  const changed = async (url, init = {}) => url === NEWSLETTER && (init.method ?? "GET") !== "HEAD" ? new Response(changedPdf, { headers: { "content-type": "application/pdf" } }) : fetchImpl(url, init);
-  const rerun = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { backend, fetchImpl: changed, now: () => "2026-12-15T12:00:00.000Z", sleep: async () => undefined });
+  const approvedNovember = { collection: "market-archives", tenantId: TEST_AREA, recordId: "gme-pun-2026-11", payload: { archiveId: "gme-pun-2026-11", tenantId: TEST_AREA, vector: "EE", index: "PUN", month: "2026-11", status: "APPROVED", approvals: [], history: [], record: { schemaVersion: 1, recordId: "gme-pun-2026-11", version: "1", parentVersionId: null, tenantId: TEST_AREA, recordType: "MONTHLY_MARKET_DATA", vector: "EE", index: "PUN", month: "2026-11", monthly: { value: 119.57, currency: "EUR", unit: "EUR_PER_MWH" }, f1: { value: 120.1, currency: "EUR", unit: "EUR_PER_MWH" }, f2: { value: 130.2, currency: "EUR", unit: "EUR_PER_MWH" }, f3: { value: 110.3, currency: "EUR", unit: "EUR_PER_MWH" }, source: { sourceId: "GME_NEWSLETTER_PUN_INDEX" }, approval: { status: "APPROVED" }, effectiveFrom: "2026-11-01", effectiveTo: "2026-12-01" } } };
+  const backend = memoryBackend([...seed(), approvedNovember]);
+  const before = JSON.stringify(pun(backend, TEST_AREA));
+  const rerun = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { backend, fetchImpl, now: () => "2026-12-15T12:00:00.000Z", sleep: async () => undefined });
   assert.equal(rerun.status, 200);
-  assert.equal(JSON.stringify(pun(backend, TEST_AREA)), approved, "versione approvata invariata, nessun duplicato");
-}
-{
-  const partial = async (url, init = {}) => url === NEWSLETTER ? new Response("not found", { status: 404, headers: { "content-type": "text/html" } }) : fetchImpl(url, init);
-  const backend = memoryBackend(seed());
-  const response = await handle(request(`job=${TEST_AREA_PUN_PUBLISH_JOB}`), ENV, { backend, fetchImpl: partial, now: () => NOW, sleep: async () => undefined });
-  const body = await response.json();
-  assert.equal(body.months.find((month) => month.month === "2026-11").state, "INCOMPLETE");
-  const documents = [...backend.rows.values()].filter((row) => row.collection === "official-service-documents").map((row) => `${row.payload.kind}@${row.payload.period}`).sort();
-  assert.deepEqual(documents, ["GME_ARERA_300_05_PDF@2026-11", "GME_PUN_BANDS_PDF@2026-11"], "documenti di novembre disponibili conservati");
-  assert.deepEqual(pun(backend, TEST_AREA), [], "nessun PUN Index inventato");
+  assert.equal(JSON.stringify(pun(backend, TEST_AREA)), before, "versione approvata invariata, nessun duplicato");
+  assert.ok(!backend.writes.some((write) => write.collection === "market-archives"));
 }
 console.log("TEST_AREA_PUN_APPROVED_UNCHANGED_AND_NOVEMBER_DOCUMENTS_CONSERVED=PASS");
 
@@ -197,14 +179,14 @@ for (const backend of [memoryBackend(seed().filter((item) => item.recordId !== T
   };
   const { response, body } = await call(`job=${TEST_AREA_PUN_PUBLISH_JOB}`, ENV, database);
   assert.equal(response.status, 200, JSON.stringify(body)); assert.equal(body.tenant, TEST_AREA);
-  assert.ok(pun(base, TEST_AREA).some((item) => item.month === "2026-11"), "pubblicato solo nell'Area di Prova");
+  assert.deepEqual(pun(base, TEST_AREA), [], "PUN Index senza fonte: nulla pubblicato");
   assert.deepEqual(pun(base, CLIENT), []);
   // The dry run (no switch) with the same database: it runs, reads no forbidden collection and writes no PUN.
   const dryBase = memoryBackend(seed());
   const dry = { ...database, get: async (collection, tenantId, recordId) => { if (collection === "companies") { forbidden.push(recordId); throw new Error("SERVIZIO_COLLEZIONE_NEGATA"); } return dryBase.get(collection, tenantId, recordId); }, write: (collection, input, appendOnly) => dryBase.write(collection, input, appendOnly) };
   const dryRun = await call(`job=${TEST_AREA_PUN_JOB}`, { CRON_SECRET: SECRET, OFFICIAL_DATA_TENANT_IDS: CLIENT }, dry);
   assert.equal(dryRun.response.status, 200, JSON.stringify(dryRun.body)); assert.equal(dryRun.body.mode, "DRY_RUN"); assert.notEqual(dryRun.body.outcome, "FAILED", JSON.stringify(dryRun.body.errors));
-  assert.ok(dryRun.body.months.some((month) => month.month === "2026-11" && month.state === "READY_DRY_RUN"), "la prova a vuoto legge i documenti GME");
+  assert.ok(dryRun.body.months.some((month) => month.month === "2026-11" && month.state === "INCOMPLETE" && month.bands?.f1 === 120.1), "la prova a vuoto legge i documenti GME autorizzati");
   assert.ok(!dryBase.writes.some((write) => write.collection === "market-archives"), "nessuna scrittura PUN nella prova a vuoto");
   assert.deepEqual(forbidden, [], "nessuna lettura vietata di companies");
   // A company list without the Area di Prova (only commercial companies): refused before any GME download.
@@ -226,4 +208,5 @@ console.log("TEST_AREA_PUN_NO_OTHER_TENANT_EVEN_BY_DIRECT_CALL=PASS");
   assert.equal(ordinary.body.mode, "DRY_RUN"); assert.deepEqual(ordinary.backend.writes, []);
 }
 console.log("TEST_AREA_PUN_NOT_SCHEDULED=PASS");
+assert.deepEqual(newsletterAsked, [], "la Newsletter non viene mai scaricata");
 console.log("official data service, Area di Prova PUN: PASS");

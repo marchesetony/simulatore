@@ -190,6 +190,7 @@ export function describeServiceError(raw: string): ServiceError {
   const prefix = where ? `${where}: ` : "";
   const [code, ...details] = rest.split(":"); const detail = details.join(":").trim();
   const known: Readonly<Record<string, string>> = {
+    PUN_INDEX_SOURCE_NOT_CONFIGURED: "PUN Index GME mensile: Fonte non configurata (nessuna fonte autorizzata; fasce F1/F2/F3 e PUNop acquisiti separatamente)",
     GME_NEWSLETTER_CHECKS: "Newsletter GME (PUN mensile): controlli non superati",
     GME_NEWSLETTER_NOT_PUBLISHED_YET: "Newsletter GME del mese non ancora pubblicata",
     GME_NEWSLETTER_DOWNLOAD: "Newsletter GME: download non riuscito",
@@ -210,7 +211,7 @@ export function describeServiceError(raw: string): ServiceError {
     TERNA_TIDE_DOCUMENT_NOT_PUBLISHED: "documento Terna del trimestre non ancora pubblicato",
   };
   const message = known[code] ?? (/^SERVICE_DB_/.test(code) ? "Connessione al database del servizio non riuscita" : /^SERVICE_/.test(code) ? "Configurazione del servizio non valida" : code.replace(/_/g, " ").toLowerCase());
-  return { code, message: `${prefix}${message}${detail ? `: ${detail}` : ""}`, scope, informative: /NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND/.test(code) };
+  return { code, message: `${prefix}${message}${detail ? `: ${detail}` : ""}`, scope, informative: /NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND|PUN_INDEX_SOURCE_NOT_CONFIGURED/.test(code) };
 }
 
 const sortedRuns = (runs: readonly ServiceRunRecord[]) => [...runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt));

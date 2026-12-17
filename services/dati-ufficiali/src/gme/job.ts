@@ -10,7 +10,7 @@ import { catalogEntry, officialLinkFor } from "../../../../app/lib/official-moni
 import type { ServiceStore } from "../store";
 import { conserveDocument, listConserved, type ConservedDocument } from "../documents";
 import { fetchDocument, type FetchedDocument, type OfficialFetch } from "../official-fetch";
-import { GME_NEWSLETTER_CHART_SOURCE_ID, GME_NEWSLETTER_SOURCE_ID, resolveMonthNewsletter } from "./newsletter";
+import { AUTHORIZED_PUN_INDEX_SOURCES, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../../../../app/lib/market/pun-index-source";
 import { raiseAnomaly, recordCheck, resolveAnomaly, type ServiceMode } from "../status";
 import { SERVICE_ACTOR } from "../identity";
 import { TEST_AREA_TENANT_ID } from "../../../../app/lib/access/test-area";
@@ -19,9 +19,10 @@ import { GME_PUNOP_300_MEANING, GME_PUNOP_300_PAGE, GME_PUNOP_300_SERIES_ID, fin
 /**
  * GME, automatic (Tony 21/11/2026, decisioni 2 e 3): for each month of the operational window
  * - F1, F2, F3 from the PDF "Prezzo medio per fasce" of the month (bands with their hours, unit, month);
- * - the PUN Index GME monthly value from the newsletter that reports on the month (Tabella 1, Baseload);
- * two distinct series, each from its own conserved document with its SHA-256. A document that gives only the bands publishes only
- * the bands; the monthly value is never derived. Publication is automatic only when every check passes, as a new version of the
+ * - the 300/05 parameter (PUNop) from «Prezzo medio delibera 300/05», a separate series never written to the PUN archive.
+ * Tony (17/12/2026, regola definitiva, nessuna eccezione): no source is authorised for the monthly PUN Index GME. The Newsletter
+ * (Tabella 1 and Grafico 1) is no longer read, and neither series is used in its place: the monthly value is «Fonte non
+ * configurata» (PUN_INDEX_SOURCE_NOT_CONFIGURED), the bands are published on their own. Publication is automatic only when every check passes, as a new version of the
  * month for every company, linked to the previous one (approved or rejected, which stays as it is with its audit).
  * Months whose approved version was not written by this service (earlier automation, or the manual refresh of the commercial
  * application) are never touched: their documents are still acquired and checked, never conserved or published, so the
@@ -69,8 +70,10 @@ export interface MonthResult {
  * 5 and 10 of each month, Europe/Rome); while they are not published the next check searches again. Each document is DOCUMENTO_DISPONIBILE (read and checked),
  * ATTESA_PUBBLICAZIONE (not yet on the GME site), ERRORE_TECNICO (site or download failure: the next run
  * retries) or DOCUMENTO_NON_CONFORME (downloaded, but its checks failed: never published).
+ * Tony 17/12/2026: the monthly PUN Index GME has no authorised source: FONTE_NON_CONFIGURATA, which is not a document problem and
+ * does not change the overall status (that of the bands).
  */
-export type GmeDocumentStatus = "DOCUMENTO_DISPONIBILE" | "ATTESA_PUBBLICAZIONE" | "ERRORE_TECNICO" | "DOCUMENTO_NON_CONFORME";
+export type GmeDocumentStatus = "DOCUMENTO_DISPONIBILE" | "ATTESA_PUBBLICAZIONE" | "ERRORE_TECNICO" | "DOCUMENTO_NON_CONFORME" | "FONTE_NON_CONFIGURATA";
 export interface GmePublication { readonly status: GmeDocumentStatus; readonly bands: GmeDocumentStatus; readonly monthly: GmeDocumentStatus }
 const TECHNICAL = /DOWNLOAD|UNREACHABLE|OFFICIAL_HTTP|OFFICIAL_HOST|OFFICIAL_URL|TOO_LARGE|TIMEOUT|ABORT|fetch failed|GME_JOB_FAILED/i;
 const WAITING = /NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND|GME_NEWSLETTER_MONTH_NOT_PUBLISHED/;
@@ -82,9 +85,10 @@ function documentStatus(present: boolean, errors: readonly string[]): GmeDocumen
 }
 /** The status of the month's two documents from what the run found: values read and checked, or the errors met. */
 export function gmePublicationOf(result: Pick<MonthResult, "bands" | "monthly" | "errors">): GmePublication {
-  const general = result.errors.filter((error) => !/^GME_(BANDS|NEWSLETTER|MONTHLY)_/.test(error));
+  const general = result.errors.filter((error) => !/^GME_(BANDS|NEWSLETTER|MONTHLY)_/.test(error) && error !== PUN_INDEX_SOURCE_NOT_CONFIGURED);
+  const notConfigured = result.monthly === null && result.errors.includes(PUN_INDEX_SOURCE_NOT_CONFIGURED);
   const bands = documentStatus(result.bands !== null, [...result.errors.filter((error) => /^GME_BANDS_/.test(error)), ...general]);
-  const monthly = documentStatus(result.monthly !== null, [...result.errors.filter((error) => /^GME_(NEWSLETTER|MONTHLY)_/.test(error)), ...general]);
+  const monthly: GmeDocumentStatus = notConfigured ? "FONTE_NON_CONFIGURATA" : documentStatus(result.monthly !== null, [...result.errors.filter((error) => /^GME_(NEWSLETTER|MONTHLY)_/.test(error)), ...general]);
   const order: readonly GmeDocumentStatus[] = ["ERRORE_TECNICO", "DOCUMENTO_NON_CONFORME", "ATTESA_PUBBLICAZIONE", "DOCUMENTO_DISPONIBILE"];
   return { status: order.find((status) => status === bands || status === monthly)!, bands, monthly };
 }
@@ -171,17 +175,6 @@ async function acquireBands(fetcher: OfficialFetch, recorded: readonly FetchedDo
   } catch (error) { return { error: `GME_BANDS_DOWNLOAD:${error instanceof Error ? error.message : "errore"}` }; }
 }
 
-/** The month's newsletter by the shared criterion (resolveMonthNewsletter), on the GME hosts only. */
-async function acquireNewsletter(fetcher: OfficialFetch, recorded: readonly FetchedDocument[], month: string, known: string | null) {
-  return resolveMonthNewsletter({ month, known, fetchPdf: async (url) => {
-    // Tony 3/12/2026: only a missing file (404, not a PDF) means "not published"; a network or server failure throws and is
-    // reported as GME_NEWSLETTER_DOWNLOAD (technical error, retried by the next run).
-    const response = await fetcher(url, { method: "HEAD" });
-    if (!response.ok || !/pdf/i.test(response.headers.get("content-type") ?? "")) return null;
-    return fetchDocument(fetcher, url, recorded);
-  } });
-}
-
 /** One new version of the month for one company, linked to the latest one; reused when the same documents are already there. */
 async function publishTenant(repository: MarketArchiveRepository, tenantId: string, month: string, values: { f1?: number; f2?: number; f3?: number; monthly?: number }, components: ServiceComponents, now: string, replaceDerived = false, approve = true): Promise<{ outcome: "PUBLISHED" | "UNCHANGED" | "LEGACY_AUDIT" | "REPLACED" | "PREPARED"; archiveId?: string; version?: string; replaces?: ReplacedVersion | null }> {
   const sameMonth = (await repository.list(tenantId)).filter((record) => record.vector === "EE" && record.index === "PUN" && record.month === month);
@@ -203,6 +196,10 @@ async function publishTenant(repository: MarketArchiveRepository, tenantId: stri
       return { outcome: "PUBLISHED", archiveId: done.archiveId, version: done.record.version };
     }
   }
+  // Tony 17/12/2026: a bands-only reading of the same bands document never supersedes an approved version (with or without its
+  // archived monthly value): approved data are not changed, nothing is duplicated.
+  const currentBands = (current?.record as ServicePunRecord | undefined)?.officialComponents?.bands;
+  if (current && !components.monthly && components.bands && currentBands?.sha256 === components.bands.sha256) return { outcome: "UNCHANGED", archiveId: current.archiveId, version: current.record.version };
   const latest = [...sameMonth].sort((a, b) => versionOf(b.record.version) - versionOf(a.record.version))[0];
   const version = (latest ? versionOf(latest.record.version) : 0) + 1;
   const recordId = version === 1 ? `gme-pun-${month}` : `gme-pun-${month}-v${version}`;
@@ -276,7 +273,9 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
       const authorised = input.replaceMonths === "ALL" || (Array.isArray(input.replaceMonths) && input.replaceMonths.includes(month)) || (input.replaceDerived === true && input.mode === "PUBLISH");
       // Partly replaced month (some companies approved, others prepared): resumed only by an authorised replacement.
       const resume = !legacy && authorised && currents.some((item) => item.pending);
-      const replaceable = resume || (legacy && currents.every((item) => !item.current || writtenByService(item.current) || derivedLegacy(item.current)));
+      // Tony 17/12/2026: a derived monthly value can only be replaced by a documented one from an authorised source; none is
+      // configured, so legacy months stay with the audit (their approved versions untouched) and no replacement is attempted.
+      const replaceable = AUTHORIZED_PUN_INDEX_SOURCES.length > 0 && (resume || (legacy && currents.every((item) => !item.current || writtenByService(item.current) || derivedLegacy(item.current))));
       const replace = replaceable && authorised;
       // Other legacy months of the weekly audit are compared there (same documents): not read twice.
       if (legacy && !replaceable && input.auditedMonths?.includes(month)) { results.push({ month, state: "LEGACY_AUDIT", bands: null, monthly: null, tenants: legacyTenants(), errors: [] }); continue; }
@@ -307,40 +306,14 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
         }
       }
 
-      // Monthly value: reuse the conserved newsletter of the published version, otherwise look for the newsletter of the month.
-      let monthly: MonthResult["monthly"] = null; let monthlyComponent: ServiceComponents["monthly"];
-      const monthlyDoc = reuse("GME_NEWSLETTER_PDF", existing?.monthly?.sha256);
-      if (monthlyDoc?.values) { const v = monthlyDoc.values as { monthly: number; newsletter: string | null }; monthly = { value: v.monthly, sha256: monthlyDoc.sha256, url: monthlyDoc.url, newsletter: v.newsletter }; monthlyComponent = existing!.monthly; }
-      else {
-        const knownUrl = conserved.find((doc) => doc.kind === "GME_NEWSLETTER_PDF")?.url ?? null;
-        const acquired = await acquireNewsletter(input.fetcher, input.recorded, month, knownUrl);
-        if ("error" in acquired) errors.push(acquired.error);
-        else {
-          const failed = acquired.reading.checks.filter((check) => !check.ok);
-          if (failed.length || acquired.reading.monthly === null) errors.push(`GME_NEWSLETTER_CHECKS:${failed.map((check) => `${check.code} ${check.detail}`).join("; ").slice(0, 300)}`);
-          else {
-            const checks = [...acquired.reading.checks];
-            if (bands) {
-              const hours = bands.hours.reduce((sum, h) => sum + h, 0);
-              const weighted = (bands.f1 * bands.hours[0] + bands.f2 * bands.hours[1] + bands.f3 * bands.hours[2]) / hours;
-              const gap = Math.abs(weighted - acquired.reading.monthly) / acquired.reading.monthly;
-              checks.push({ code: "BANDS_CONSISTENCY", ok: gap <= MONTHLY_BANDS_TOLERANCE, detail: `controllo di coerenza tra documenti GME (non è una fonte): scarto ${(gap * 100).toFixed(2)}% (ammesso ${(MONTHLY_BANDS_TOLERANCE * 100).toFixed(0)}%)` });
-            }
-            if (checks.some((check) => !check.ok)) errors.push(`GME_MONTHLY_INCONSISTENT:${checks.filter((check) => !check.ok).map((check) => check.detail).join("; ")}`);
-            else {
-              monthly = { value: acquired.reading.monthly, sha256: acquired.document.sha256, url: acquired.document.url, newsletter: acquired.reading.number, ...("chart" in acquired ? { sourceId: GME_NEWSLETTER_CHART_SOURCE_ID, page: acquired.reading.page ?? null } : {}) };
-              if (conserve) {
-                const { document } = await conserveDocument(input.store, { document: acquired.document, kind: "GME_NEWSLETTER_PDF", source: "GME", period: month, checks, values: { monthly: acquired.reading.monthly, newsletter: acquired.reading.number, month, ...("chart" in acquired ? { sourceId: GME_NEWSLETTER_CHART_SOURCE_ID, page: acquired.reading.page ?? null, table: `Grafico 1 MGP, Pun Index GME — etichetta di ${month}, pagina ${acquired.reading.page}` } : { table: "Tabella 1 MGP, dati di sintesi — PUN INDEX GME, Baseload" }), unit: "EUR_PER_MWH" } });
-                monthlyComponent = { sourceId: "chart" in acquired ? GME_NEWSLETTER_CHART_SOURCE_ID : GME_NEWSLETTER_SOURCE_ID, documentId: document.documentId, url: document.url, sha256: document.sha256, retrievedAt: document.retrievedAt, newsletter: acquired.reading.number, ...("chart" in acquired ? { month, page: acquired.reading.page ?? null } : {}) };
-              }
-            }
-          }
-        }
-      }
+      // Tony 17/12/2026 (regola definitiva, nessuna eccezione nemmeno per agosto 2026): no source is authorised for the monthly PUN
+      // Index GME. The Newsletter is neither downloaded nor reused from conserved documents; neither series takes its place.
+      const monthly = null as MonthResult["monthly"]; const monthlyComponent = undefined as ServiceComponents["monthly"];
+      errors.push(PUN_INDEX_SOURCE_NOT_CONFIGURED);
 
       // Not yet published is normal early in the month; anything else (download refused, checks failed, inconsistent
       // documents) stops the month: nothing is published until the anomaly is looked at.
-      const blocking = errors.filter((error) => !/NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND|GME_NEWSLETTER_MONTH_NOT_PUBLISHED/.test(error));
+      const blocking = errors.filter((error) => !/NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND|GME_NEWSLETTER_MONTH_NOT_PUBLISHED|PUN_INDEX_SOURCE_NOT_CONFIGURED/.test(error));
       if (legacy && !replaceable) { results.push({ month, state: "LEGACY_AUDIT", bands, monthly, tenants: legacyTenants(), errors }); continue; }
       if (replaceable) { results.push(await replaceMonth({ input, market, month, currents, bands, monthly, bandsComponent, monthlyComponent, errors, blocking, replace })); continue; }
       if ((!bands && !monthly) || blocking.length) {
@@ -362,8 +335,9 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
         catch (error) { const message = error instanceof Error ? error.message : "PUBLISH_FAILED"; errors.push(`${tenantId}:${message}`); blocking.push(`${tenantId}:${message}`); tenants.push({ tenantId, outcome: `FAILED:${message}` }); }
       }
       const published = tenants.some((item) => item.outcome === "PUBLISHED");
-      const missing = [!bands ? "fasce F1, F2, F3" : null, !monthly ? "PUN mensile (newsletter non ancora pubblicata o non verificata)" : null].filter(Boolean).join(" e ");
-      const detail = `${bands ? `F1 ${bands.f1} · F2 ${bands.f2} · F3 ${bands.f3} €/MWh (PDF fasce)` : ""}${bands && monthly ? "; " : ""}${monthly ? `mensile ${monthly.value} €/MWh (Newsletter GME n. ${monthly.newsletter ?? "?"})` : ""}${missing ? `; manca: ${missing}` : ""}`;
+      // The monthly PUN Index is «Fonte non configurata» (not a missing document): only the bands can be missing here.
+      const missing = !bands ? "fasce F1, F2, F3" : "";
+      const detail = `${bands ? `F1 ${bands.f1} · F2 ${bands.f2} · F3 ${bands.f3} €/MWh (PDF fasce)` : ""}${bands && monthly ? "; " : ""}${monthly ? `mensile ${monthly.value} €/MWh (Newsletter GME n. ${monthly.newsletter ?? "?"})` : ""}${missing ? `; manca: ${missing}` : ""}; PUN Index mensile: Fonte non configurata`;
       let alertId: string | null = null;
       if (blocking.length) alertId = await status.raiseAnomaly(input.store, "GME_PUN_MONTH", month, `servizio automatico: ${blocking.join("; ")}`, input.now);
       else if (!missing) await status.resolveAnomaly(input.store, "GME_PUN_MONTH", month, "acquisito e pubblicato dal servizio automatico", input.now);
@@ -453,13 +427,12 @@ async function replaceMonth(args: {
 }
 
 /**
- * The three GME publication pages named by Tony (22/11/2026), each with its own meaning. The PUN Index GME page defines the
- * index and prints no value: the monthly PUN Index GME is read from the newsletter (Tabella 1), never derived.
+ * The GME publication pages authorised by Tony (17/12/2026): «Prezzo medio per fasce» (F1/F2/F3) and «Prezzo medio delibera
+ * 300/05» (PUNop). No page is checked for the monthly PUN Index GME: its source is not configured.
  */
 export const GME_SOURCE_PAGES = [
   { id: "GME_PUN_BANDS", url: GME_PUN_BANDS_PUBLICATIONS_PAGE, meaning: "Prezzo medio per fasce F1, F2, F3 (PDF mensile)", marker: /prezzo\s+medio\s+per\s+fasce/i },
   { id: GME_PUNOP_300_SERIES_ID, url: GME_PUNOP_300_PAGE, meaning: GME_PUNOP_300_MEANING, marker: /300\s*\/\s*05/i },
-  { id: "GME_PUN_INDEX_GME", url: "https://gme.mercatoelettrico.org/it-it/Home/Pubblicazioni/Indici-GME/PUNIndexGme", meaning: "PUN Index GME: definizione dell'indice; il valore mensile si legge dalla Newsletter GME, Tabella 1", marker: /PUN\s+Index\s+GME/i },
 ] as const;
 export interface SourcePageResult { readonly id: string; readonly url: string; readonly meaning: string; readonly reachable: boolean; readonly sha256: string | null; readonly detail: string }
 

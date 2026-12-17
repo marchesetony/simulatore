@@ -2,6 +2,7 @@ import type { CustomerType, CustomerResidency } from "../energy/types";
 import type { BillSupplyProfile } from "../ingestion/bill-supply-profile";
 import type { CteContract, CteEligibility } from "../cte/types";
 import { PRICE_INDEX_UNSUPPORTED_MESSAGE } from "../cte/price-index-support";
+import { PUN_INDEX_SOURCE_NOT_CONFIGURED_MESSAGE } from "../market/pun-index-source";
 
 export type CustomerLegalType = "CONSUMER" | "BUSINESS" | "OTHER" | "NOT_DECLARED";
 export type SupplyUseScope = "DOMESTIC" | "OTHER_USE" | "PUBLIC_LIGHTING" | "EV_CHARGING" | "OTHER" | "NOT_DECLARED";
@@ -20,6 +21,7 @@ export type EligibilityReasonCode =
   | "VALIDITY_MISMATCH"
   | "CALCULATION_NOT_READY"
   | "PRICE_INDEX_UNSUPPORTED"
+  | "PUN_INDEX_SOURCE_NOT_CONFIGURED"
   | "REVIEW_REQUIRED"
   | "EXPIRED_CTE"
   | "MISSING_REGULATORY_DATA"
@@ -147,6 +149,7 @@ export function reasonLabel(code: EligibilityReasonCode): string {
     VALIDITY_MISMATCH: "Il periodo richiesto non è coperto dalla validità della CTE.",
     CALCULATION_NOT_READY: "La CTE non è pronta per il calcolo.",
     PRICE_INDEX_UNSUPPORTED: PRICE_INDEX_UNSUPPORTED_MESSAGE,
+    PUN_INDEX_SOURCE_NOT_CONFIGURED: PUN_INDEX_SOURCE_NOT_CONFIGURED_MESSAGE,
     REVIEW_REQUIRED: "La CTE richiede revisione e non è utilizzabile.",
     EXPIRED_CTE: "La CTE è scaduta.",
     MISSING_REGULATORY_DATA: "Mancano dati regolatori approvati.",

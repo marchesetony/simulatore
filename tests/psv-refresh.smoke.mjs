@@ -63,10 +63,14 @@ const before = repository.records.length;
 const offline = await runPsvMarketRefresh({ tenantId, repositories, fetcher: fetcherFor("", 503), now: "2026-10-22T04:15:00.000Z", runId: "psv_offline" });
 assert.equal(offline.status, "FAILED"); assert.deepEqual(offline.errors, ["ARERA_HTTP_503"]); assert.equal(repository.records.length, before);
 
-// 6. PSV months in the archive do not confuse the PUN refresh for the same months.
+// 6. PSV months in the archive do not confuse the PUN refresh for the same months. Tony 17/12/2026: the PUN refresh writes no
+// monthly PUN Index (source not configured): every month is refused for that reason alone, the PSV records stay as they are.
 class MemoryRepository { constructor() { this.records = new Map(); } async get(t, id) { return this.records.get(id) ?? null; } async list() { return [...this.records.values()]; } async put(input) { const existing = this.records.get(input.recordId); const next = { ...input, version: (existing?.version ?? 0) + 1, payload: structuredClone(input.payload) }; this.records.set(input.recordId, next); return next; } async append(input) { return this.put(input); } }
 const pun = (month) => ({ schemaVersion: 1, recordId: `gme-${month}`, version: "1", parentVersionId: null, tenantId, approval: { status: "NEEDS_REVIEW", reason: "TEST" }, recordType: "MONTHLY_MARKET_DATA", vector: "EE", index: "PUN", month, publicationDate: null, effectiveFrom: `${month}-01`, effectiveTo: new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1)).toISOString().slice(0, 10), source: { sourceId: "GME", name: "GME", url: "https://gme.mercatoelettrico.org/x", authority: "GME", sourceType: "OFFICIAL" }, f1: { value: 120, currency: "EUR", unit: "EUR_PER_MWH" }, f2: { value: 110, currency: "EUR", unit: "EUR_PER_MWH" }, f3: { value: 100, currency: "EUR", unit: "EUR_PER_MWH" }, monthly: { value: 112, currency: "EUR", unit: "EUR_PER_MWH" } });
+const psvBefore = structuredClone(repository.records.filter((record) => record.vector === "GAS"));
 const punResult = await runPunMarketRefresh({ tenantId, repositories: { marketArchiveRepository: repository, marketRefreshState: new MemoryRepository(), marketRefreshRuns: new MemoryRepository(), marketRefreshLocks: new MemoryRepository() }, sourceReader: { async load({ referenceMonth }) { return { gme: { record: pun(referenceMonth) } }; } }, now: "2026-10-23T04:15:00.000Z", runId: "pun_with_psv", trigger: "TEST" });
-assert.equal(punResult.status, "SUCCESS", JSON.stringify(punResult)); assert.equal(punResult.monthsCreated, 6); assert.equal(punResult.monthsCorrected, 0);
+assert.equal(punResult.status, "FAILED", JSON.stringify(punResult)); assert.equal(punResult.monthsCreated, 0);
+assert.ok(punResult.errors.every((error) => /:PUN_INDEX_SOURCE_NOT_CONFIGURED$/.test(error)), JSON.stringify(punResult.errors));
+assert.deepEqual(repository.records.filter((record) => record.vector === "GAS"), psvBefore); assert.ok(!repository.records.some((record) => record.vector === "EE"));
 
 console.log("psv refresh smoke passed");

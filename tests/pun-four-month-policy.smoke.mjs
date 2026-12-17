@@ -10,13 +10,8 @@ assert.deepEqual(closedPunTargetMonths("2026-08-01T00:00:00.000Z"), ["2026-07", 
 assert.deepEqual(closedPunTargetMonths("2027-01-15T00:00:00.000Z"), ["2026-12", "2026-11", "2026-10", "2026-09", "2026-08", "2026-07"]);
 // The month is the Italian one: 31 October 23:30 UTC is already 1 November in Rome, so October is closed.
 assert.deepEqual(closedPunTargetMonths("2026-10-31T23:30:00.000Z")[0], "2026-10");
-// Across New Year the six months span two GME yearly archives: each month is read from its own year.
-const { createGmeHistoricalArchiveReader } = await import("../app/lib/market/gme-historical-archive.ts");
-const requested = [];
-const reader = createGmeHistoricalArchiveReader({ fetcher: async (url) => { requested.push(url); return { status: 503, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) }; } });
-for (const month of closedPunTargetMonths("2027-02-10T00:00:00.000Z")) await reader.load({ tenantId: "tenant_demo", referenceMonth: month, retrievedAt: "2027-02-10T00:00:00.000Z" }).catch(() => undefined);
-assert.deepEqual(requested.map((url) => /fileName=(Anno\d{4})\.zip/.exec(url)[1]), ["Anno2027", "Anno2026"]);
+// Tony 17/12/2026: the yearly MGP archive (one per year) is no longer read: no fallback for the PUN Index.
+assert.ok(!(await import("node:fs")).existsSync(new URL("../app/lib/market/gme-historical-archive.ts", import.meta.url)));
 console.log("PUN_HISTORY_REQUIRED_MONTHS=6");
 console.log("CURRENT_PARTIAL_MONTH_INCLUDED=NO");
-console.log("PUN_YEAR_BOUNDARY=PASS");
 console.log("pun four-month policy smoke: ok");

@@ -10,7 +10,9 @@ import type { CteArchiveApproval, CteArchiveRecord, CteArchiveStatus, CteArchive
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { CTE_ARCHIVE_APPROVAL_CAPABILITY } from "./types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { assertApprovalReady, assertArchiveContract, assertNotExpiredAt, assertTenantId, intervalsOverlap, isExpiredAt } from "./validation.ts";
+import { assertApprovalReady, assertArchiveContract, assertNotExpiredAt, assertTenantId, intervalsOverlap } from "./validation.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { cteLastSaleDay, cteSaleState } from "../sale-window.ts";
 
 export interface PublicCteApprovedArchiveSummary {
   readonly archiveId: string;
@@ -24,6 +26,8 @@ export interface PublicCteApprovedArchiveSummary {
   readonly commercialAdjustment?: CteCommercialAdjustment;
   /** Last day the CTE can be sold: its expiry date, or the end of validity when none is declared. */
   readonly activeUntil: string;
+  /** Tony 17/12/2026: false when the CTE declares no expiry (last day = end of validity, to be checked). */
+  readonly expiryVerified: boolean;
   /** Who the offer is for, as read from the CTE: Consumer (domestic), Business (non-domestic) or both. */
   readonly segment: "Consumer" | "Business" | "Consumer e Business" | null;
   /** Spread applied (CTE spread plus the company's ricarico on the energy price), €/kWh or €/Smc; null for a fixed price. */
@@ -173,7 +177,7 @@ export function toPublicCteApprovedArchiveSummary(record: CteArchiveRecord): Pub
   if (!approved) return null;
   const commercialStatus = commercialStatusOf(record);
   if (commercialStatus === "DELETED") return null;
-  return { archiveId: record.archiveId, vector: record.vector, offerName: approved.contract.offer.name, supplierName: approved.contract.supplier.name, validity: approved.contract.validity, activeUntil: approved.contract.expiry.status === "EXPIRES_ON" ? approved.contract.expiry.date : approved.contract.validity.periodEnd, segment: segmentOf(approved.contract.eligibility.customerTypes), appliedSpread: approved.contract.pricing.mode === "INDEXED" ? Math.round((approved.contract.pricing.spread.amount + (record.commercialAdjustment?.energyPriceDelta ?? 0)) * 1e6) / 1e6 : null, fixedPrice: approved.contract.pricing.mode === "FIXED" ? Math.round((approved.contract.pricing.fixedPrice.amount + (record.commercialAdjustment?.energyPriceDelta ?? 0)) * 1e6) / 1e6 : null, status: "APPROVED", commercialStatus, ...(record.commercialAdjustment ? { commercialAdjustment: record.commercialAdjustment } : {}) };
+  return { archiveId: record.archiveId, vector: record.vector, offerName: approved.contract.offer.name, supplierName: approved.contract.supplier.name, validity: approved.contract.validity, activeUntil: cteLastSaleDay(approved.contract).date, expiryVerified: cteLastSaleDay(approved.contract).verified, segment: segmentOf(approved.contract.eligibility.customerTypes), appliedSpread: approved.contract.pricing.mode === "INDEXED" ? Math.round((approved.contract.pricing.spread.amount + (record.commercialAdjustment?.energyPriceDelta ?? 0)) * 1e6) / 1e6 : null, fixedPrice: approved.contract.pricing.mode === "FIXED" ? Math.round((approved.contract.pricing.fixedPrice.amount + (record.commercialAdjustment?.energyPriceDelta ?? 0)) * 1e6) / 1e6 : null, status: "APPROVED", commercialStatus, ...(record.commercialAdjustment ? { commercialAdjustment: record.commercialAdjustment } : {}) };
 }
 
 export function toPublicCteApprovedArchiveDetail(record: CteArchiveRecord, snapshot?: CteApprovedSnapshot): PublicCteApprovedArchiveDetail | null {
@@ -387,6 +391,8 @@ export interface CteExpiryRunResult {
   readonly expired: number;
   readonly deleted: number;
   readonly unchanged: number;
+  /** Tony 17/12/2026: CTE past their validity with no declared expiry: never removed automatically, reported for a check. */
+  readonly expiryUnverifiable: readonly string[];
 }
 
 /**
@@ -402,7 +408,9 @@ export async function expireCteArchive(repository: CteArchiveRepository, tenantI
   const approvedId = record.currentApprovedVersionId;
   const approved = approvedId ? record.versions.find((version) => version.versionId === approvedId) ?? null : null;
   const working = record.versions.find((version) => version.versionId === record.currentWorkingVersionId) ?? null;
-  const target = approved && isExpiredAt(approved.contract, when) ? approved : !approved && working && isExpiredAt(working.contract, when) ? working : null;
+  // Tony 17/12/2026: only a documented expiry that is past removes a CTE from the operational archive; an uncertain one stays.
+  const documentedExpired = (contract: CteContract) => contract.expiry.status === "EXPIRES_ON" && cteSaleState(contract, when) === "EXPIRED";
+  const target = approved && documentedExpired(approved.contract) ? approved : !approved && working && documentedExpired(working.contract) ? working : null;
   if (!target || (target.status === "EXPIRED" && (record.currentApprovedVersionId === null || record.currentApprovedVersionId !== target.versionId))) return structuredClone(record);
   const versions = record.versions.map((version) => version.versionId === target.versionId ? { ...version, status: "EXPIRED" as const } : version);
   const next: CteArchiveRecord = {
@@ -422,14 +430,18 @@ export async function expireCteArchives(repository: CteArchiveRepository, tenant
   const when = nowValue(at);
   let expired = 0;
   let deleted = 0;
+  const expiryUnverifiable: string[] = [];
   for (const record of records) {
-    // Once its validity ends a CTE can no longer be sold, so it also leaves the commercial archive; history stays readable.
+    // Once its documented expiry is past a CTE can no longer be sold, so it also leaves the commercial archive; versions and
+    // history stay readable for the simulations, proposals and audits already produced. No physical deletion.
     const approved = approvedVersionForPublic(record);
-    if (approved && commercialStatusOf(record) !== "DELETED" && isExpiredAt(approved.contract, when)) { await deleteCteArchive(repository, tenantId, record.archiveId, actor, when); deleted += 1; }
+    const state = approved ? cteSaleState(approved.contract, when) : null;
+    if (state === "EXPIRY_UNVERIFIABLE") { if (commercialStatusOf(record) !== "DELETED") expiryUnverifiable.push(record.archiveId); continue; }
+    if (approved && commercialStatusOf(record) !== "DELETED" && state === "EXPIRED" && approved.contract.expiry.status === "EXPIRES_ON") { await deleteCteArchive(repository, tenantId, record.archiveId, actor, when); deleted += 1; }
     const next = await expireCteArchive(repository, tenantId, record.archiveId, actor, when);
     if (next.history.length !== record.history.length) expired += 1;
   }
-  return { tenantId, scanned: records.length, expired, deleted, unchanged: records.length - expired };
+  return { tenantId, scanned: records.length, expired, deleted, unchanged: records.length - expired, expiryUnverifiable };
 }
 
 export async function rejectCteArchive(repository: CteArchiveRepository, tenantId: string, archiveId: string, versionId: string, reviewer: string, reason: string, at?: string): Promise<CteArchiveRecord> {

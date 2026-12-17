@@ -4,6 +4,7 @@ import type { CreateMarketArchiveInput, MarketArchiveRecord, MarketArchiveStatus
 import type { MarketArchiveRepository } from "./types";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { assertMarketRecord, assertMarketTenantId } from "./validation.ts";
+import { assertPunIndexWritable } from "./pun-index-source";
 
 const nowValue = (value?: string): string => { const result = value ?? new Date().toISOString(); if (!Number.isFinite(Date.parse(result))) throw new Error("DATE_TIME_INVALID"); const date = result.slice(0, 10); const parsedDate = Date.parse(`${date}T00:00:00.000Z`); if (!/^\d{4}-\d{2}-\d{2}/.test(result) || !Number.isFinite(parsedDate) || new Date(parsedDate).toISOString().slice(0, 10) !== date) throw new Error("DATE_TIME_INVALID"); return result; };
 const actorValue = (value?: string): string => { if (typeof value !== "string" || value.trim().length === 0) throw new Error("ACTOR_REQUIRED"); return value.trim(); };
@@ -15,6 +16,8 @@ function ensureMonthRecord(record: MonthlyMarketDataRecord, tenantId: string): v
 
 export async function createMarketArchive(repository: MarketArchiveRepository, input: CreateMarketArchiveInput): Promise<MarketArchiveRecord> {
   assertMarketTenantId(input.tenantId); ensureMonthRecord(input.record, input.tenantId);
+  // Tony 17/12/2026: no source is authorised for the monthly PUN Index GME: no path (service, refresh, API, import) writes one.
+  assertPunIndexWritable(input.record);
   const archiveId = input.archiveId ?? input.record.recordId;
   if (archiveId !== input.record.recordId) throw new Error("MARKET_RECORD_ID_MISMATCH");
   if (await repository.get(input.tenantId, archiveId)) throw new Error("MARKET_ARCHIVE_ALREADY_EXISTS");

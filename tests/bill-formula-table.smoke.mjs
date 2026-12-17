@@ -20,15 +20,16 @@ const spread = estimateBillSpread(bill, ["2026-09"], [record], () => true, "2026
 const pun = (0.120 * 674.054 + 0.110 * 399.716 + 0.100 * 584.913) / 1658.683;
 assert.equal(spread.status, "CALCULATED");
 assert.equal(spread.structure, "HOURLY");
-assert.ok(Math.abs(spread.referencePun - pun) < 1e-9);
+// Tony 17/12/2026: no PUN Index reference for an hourly offer; the bands profile is never used in its place.
+assert.equal(spread.referencePun, null); assert.ok(pun > 0);
 // Product rule (Tony, 26/10): on HERA bills the spread is the "Contributo sui consumi" row of the formula table.
 assert.equal(spread.source, "BILL");
 assert.ok(Math.abs(spread.spread - 0.0159) < 1e-9);
 assert.equal(spread.lines[0].label, "Contributo sui consumi");
-// Without the energy price the reference PUN of the month is still returned.
+// Without the energy price: no PUN Index reference either (source not configured), only the bands are listed.
 const noPrice = estimateBillSpread({ ...bill, documentPriceRows: [] }, ["2026-09"], [record], () => true, "2026-10-26");
-assert.equal(noPrice.status, "PRICE_MISSING");
-assert.ok(Math.abs(noPrice.referencePun - pun) < 1e-9);
+assert.equal(noPrice.status, "PUN_MISSING");
+assert.equal(noPrice.referencePun, null);
 // The band PUN values are listed next to the reference PUN.
 assert.deepEqual(spread.referenceBands.map((item) => [item.band, Math.round(item.pun * 1000) / 1000]), [["F1", 0.12], ["F2", 0.11], ["F3", 0.1]]);
 console.log("BILL_FORMULA_TABLE=PASS");

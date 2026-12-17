@@ -35,7 +35,7 @@ function cte(kind, id, options = {}) {
     tenantId: options.tenantId ?? tenant,
     approval: options.approval ?? approval,
     supplier: { supplierId: `${id}-supplier`, name: options.supplierName ?? `${id} Supplier` },
-    offer: { offerId: `${id}-offer`, name: `${id} Offer`, code: options.offerCode ?? `${id}-CODE` },
+    offer: { offerId: `${id}-offer`, name: options.offerName ?? `${id} Offer`, code: options.offerCode ?? `${id}-CODE` },
     validity: options.validity ?? { periodStart: "2026-01-01", periodEnd: "2027-01-01" },
     expiry: options.expiry ?? { status: "NO_EXPIRY_DECLARED", reason: "NOT_PROVIDED" },
     eligibility: options.eligibility ?? (kind === "EE" ? { customerTypes: ["NON_RESIDENTIAL"], voltageLevels: ["LV"] } : { customerTypes: ["NON_RESIDENTIAL"] }),
@@ -71,12 +71,13 @@ try {
   const marketRepository = new LocalMarketArchiveRepository(path.join(root, "market"));
   await createMarketArchive(marketRepository, { tenantId: tenant, record: pun("2026-01"), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
   const pricing = { mode: "INDEXED", reference: "PUN", spread: price(0.01, "EUR_PER_KWH") };
-  const punCte = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-pun-index", { pricing }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
+  // Tony 17/12/2026: a CTE defining the PUN per time band is calculated on GME «Prezzo medio per fasce» (authorised source).
+  const punCte = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-pun-index", { pricing, offerName: "PUN per fasce F1, F2, F3 + spread" }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
   const before = await calculateApprovedOffer(cteRepository, marketRepository, request(), punCte.archiveId);
-  // 2. PUN Index CTE: calculated as before.
+  // 2. Band PUN CTE: calculated as before.
   assert.equal(before.components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD").length, 3);
   // 3. The same CTE read as «PUNop delibera 300/05»: refused on the server, never calculated on the PUN Index.
-  const punopCte = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-punop", { pricing, offerCode: "PUNop-300-05" }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
+  const punopCte = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-punop", { pricing, offerName: "PUN per fasce F1, F2, F3 + spread", offerCode: "PUNop-300-05" }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
   await assert.rejects(() => calculateApprovedOffer(cteRepository, marketRepository, request(), punopCte.archiveId), /PRICE_INDEX_UNSUPPORTED/);
   // 4. In the comparison: excluded with its reason, no result, no saving, no extra cost; the PUN Index CTE is unchanged.
   const comparison = await compareApprovedOffers(cteRepository, marketRepository, request());
@@ -86,6 +87,6 @@ try {
   assert.equal(excluded.code, "PRICE_INDEX_UNSUPPORTED");
   assert.ok(!("totalCommercialCost" in excluded) && !JSON.stringify(excluded).match(/saving|risparmio/i));
   const kept = comparison.results.find((result) => JSON.stringify(result).includes("cte-pun-index"));
-  assert.equal(kept.totalCommercialCost.minorUnits, before.totalCommercialCost.minorUnits, "CTE PUN Index invariata");
+  assert.equal(kept.totalCommercialCost.minorUnits, before.totalCommercialCost.minorUnits, "CTE PUN per fasce invariata");
 } finally { await rm(root, { recursive: true, force: true }); }
 console.log("CTE_PUNOP_300_05_NOT_DETERMINABLE=PASS");

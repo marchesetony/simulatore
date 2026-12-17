@@ -1,6 +1,7 @@
 import type { PublicBillDocument } from "../foundation/real-bill";
 import type { StructuredBillExtraction } from "../ingestion/structured-bill.ts";
 import type { MarketArchiveRecord, MarketArchiveRepository } from "./types";
+import { authorizedPunIndex, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "./pun-index-source";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { compareMarketVersions } from "./service.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -28,6 +29,8 @@ export interface InvoicePunReference {
   readonly publishedAt: string | null;
   readonly retrievedAt: string | null;
   readonly status: "AVAILABLE" | "UNAVAILABLE";
+  /** Tony 17/12/2026: a single-rate reference needs the monthly PUN Index, whose source is not configured. */
+  readonly unavailableReason?: typeof PUN_INDEX_SOURCE_NOT_CONFIGURED;
   readonly billAppliedPun: number | null;
   readonly spread: number | null;
   readonly difference: number | null;
@@ -82,18 +85,20 @@ function isOfficialPunSource(record: MarketArchiveRecord): boolean {
 }
 
 function unavailableReference(referenceMonth: string, pricingMode: PunTariffStructure): InvoicePunReference {
-  return { referenceMonth, pricingMode, monthly: null, f1: null, f2: null, f3: null, unit: unavailableUnit, authority: "GME", sourceType: "OFFICIAL", sourceReference: null, publishedAt: null, retrievedAt: null, status: "UNAVAILABLE", billAppliedPun: null, spread: null, difference: null, differencePercent: null };
+  return { referenceMonth, pricingMode, monthly: null, f1: null, f2: null, f3: null, unit: unavailableUnit, authority: "GME", sourceType: "OFFICIAL", sourceReference: null, publishedAt: null, retrievedAt: null, status: "UNAVAILABLE", ...(pricingMode === "MONO" ? { unavailableReason: PUN_INDEX_SOURCE_NOT_CONFIGURED } : {}), billAppliedPun: null, spread: null, difference: null, differencePercent: null };
 }
 
 function availableReference(record: MarketArchiveRecord, pricingMode: PunTariffStructure): InvoicePunReference | null {
   const market = record.record;
   if (market.vector !== "EE" || market.index !== "PUN") return null;
-  if (pricingMode === "MONO" && (!market.monthly || !finite(market.monthly.value))) return null;
+  // Tony 17/12/2026: the monthly PUN Index only from an authorised source (none today): otherwise «Fonte non configurata».
+  const monthly = authorizedPunIndex(market);
+  if (pricingMode === "MONO" && (!monthly || !finite(monthly.value))) return null;
   if (pricingMode === "F1_F2_F3" && ![market.f1, market.f2, market.f3].every((rate) => rate && finite(rate.value))) return null;
   return {
     referenceMonth: record.month,
     pricingMode,
-    monthly: pricingMode === "MONO" ? market.monthly?.value ?? null : null,
+    monthly: pricingMode === "MONO" ? monthly?.value ?? null : null,
     f1: pricingMode === "F1_F2_F3" ? market.f1?.value ?? null : null,
     f2: pricingMode === "F1_F2_F3" ? market.f2?.value ?? null : null,
     f3: pricingMode === "F1_F2_F3" ? market.f3?.value ?? null : null,

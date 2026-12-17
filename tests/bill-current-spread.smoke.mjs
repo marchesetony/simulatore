@@ -24,10 +24,12 @@ close(biorario.lines[0].spread, 0.02);
 
 const mono = estimateBillSpread(bill([], [{ code: "MONORARIO_PRICE", value: "0,1290 €/kWh", status: "FOUND" }]), ["2026-09"], [record], official);
 assert.equal(mono.structure, "MONO");
-close(mono.spread, 0.015);
+// Tony 17/12/2026: the monthly PUN Index GME has no authorised source; the bands are never used in its place.
+assert.equal(mono.status, "PUN_MISSING"); assert.equal(mono.spread, null); assert.equal(mono.referencePun, null);
 
 assert.equal(estimateBillSpread(bill([line("Energia F1", "0,1350", 600)]), ["2026-10"], [record], official, "2026-11-20").status, "PUN_MISSING");
-assert.equal(estimateBillSpread(bill([line("Trasporto", "0,01", 1000)]), ["2026-09"], [record], official).status, "PRICE_MISSING");
+// No energy price and no bands on the bill: read as single-rate, whose PUN Index has no authorised source (17/12/2026).
+assert.equal(estimateBillSpread(bill([line("Trasporto", "0,01", 1000)]), ["2026-09"], [record], official).status, "PUN_MISSING");
 assert.equal(estimateBillSpread({ ...bill([]), vector: found("GAS"), f1Consumption: missing }, ["2026-09"], [record], official), null);
 console.log("BILL_CURRENT_SPREAD=PASS");
 // September's official PUN is published by 10 October; months older than five are no longer archived.
@@ -50,7 +52,8 @@ const profile = (0.120 * 674.054 + 0.110 * 399.716 + 0.100 * 584.913) / 1658.683
 // Product rule (Tony, 26/10): the "Contributo sui consumi" row is the spread the supplier applies on the PUN.
 assert.equal(hourly.source, "BILL");
 close(hourly.spread, 0.0159);
-close(hourly.referencePun, profile);
+// Tony 17/12/2026: no PUN Index reference for an hourly offer (bands profile no longer used in its place).
+assert.equal(hourly.referencePun, null); assert.ok(profile > 0);
 console.log("BILL_HOURLY_FORMULA_TABLE=PASS");
 // Tony (28/10, BPower Casa Protetta): the Box prints "Energia Attiva: F1 0,206350 €/kWh ... Spread: 0,020000 €/kWh", the
 // energy price equal to the PUN. Price minus PUN is zero, so the spread printed on its own row is the one shown.

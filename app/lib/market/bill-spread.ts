@@ -1,5 +1,7 @@
 import type { StructuredBillExtraction } from "../ingestion/structured-bill";
 import type { MarketArchiveRecord } from "./types";
+import type { ElectricityMonthlyPunRecord } from "../energy/market-data";
+import { authorizedPunIndex } from "./pun-index-source";
 
 export type BillPunStructure = "MONO" | "F1_F2_F3" | "F1_F23" | "HOURLY";
 export type BillSpreadBand = "F0" | "F1" | "F2" | "F3" | "F23";
@@ -174,7 +176,8 @@ function ratesFor(records: readonly MarketArchiveRecord[], month: string, isOffi
   if (!candidate || candidate.record.vector !== "EE") return null;
   const market = candidate.record;
   const rate = (value: { readonly value: number } | undefined) => value && Number.isFinite(value.value) ? value.value / 1000 : null;
-  return { f1: rate(market.f1), f2: rate(market.f2), f3: rate(market.f3), monthly: rate(market.monthly) };
+  // Tony 17/12/2026: the monthly PUN Index only from an authorised source (none today: «Fonte non configurata»).
+  return { f1: rate(market.f1), f2: rate(market.f2), f3: rate(market.f3), monthly: rate(authorizedPunIndex(market as ElectricityMonthlyPunRecord) ?? undefined) };
 }
 function average(values: readonly (number | null)[]): number | null { const known = values.filter((value): value is number => value !== null); return known.length === values.length && known.length ? known.reduce((sum, value) => sum + value, 0) / known.length : null; }
 function weighted(pairs: readonly (readonly [number | null, number])[]): number | null {
@@ -233,7 +236,7 @@ export function estimateBillSpread(extraction: StructuredBillExtraction | null, 
   if (!spread || !extraction) return spread;
   const candidates = months.map((month) => officialRecord(records, month, isOfficial));
   const official = candidates.every((record) => record !== null) ? candidates as MarketArchiveRecord[] : null;
-  const monthly = official ? average(official.map((record) => record.record.vector === "EE" && record.record.monthly && Number.isFinite(record.record.monthly.value) ? record.record.monthly.value / 1000 : null)) : null;
+  const monthly = official ? average(official.map((record) => { const value = record.record.vector === "EE" ? authorizedPunIndex(record.record as ElectricityMonthlyPunRecord) : null; return value ? value.value / 1000 : null; })) : null;
   const sources: OfficialPunSource[] = official ? official.map((record) => ({ month: record.month, recordId: record.record.recordId ?? null, version: record.record.version ?? null, authority: record.record.source?.authority ?? null, sourceId: record.record.source?.sourceId ?? null, name: record.record.source?.name ?? null, url: record.record.source?.url ?? null, status: "APPROVED" })) : [];
   const declared = billDeclaredPun(extraction);
   return { ...spread, referenceMonthly: monthly, referenceSources: sources, ...(declared.length ? { declaredPun: declared } : {}) };
@@ -284,11 +287,10 @@ function estimateSpread(extraction: StructuredBillExtraction | null, months: rea
     F1: average(rates.map((rate) => rate.f1)), F2: average(rates.map((rate) => rate.f2)), F3: average(rates.map((rate) => rate.f3)),
     // GME does not publish F23: the F2 and F3 values weighted by the bill's own consumption.
     F23: average(rates.map((rate) => weighted([[rate.f2, consumption.F2], [rate.f3, consumption.F3]]))),
-    F0: average(rates.map((rate) => rate.monthly ?? weighted([[rate.f1, consumption.F1], [rate.f2, consumption.F2], [rate.f3, consumption.F3]]))),
+    // Tony 17/12/2026: the single-rate PUN is the monthly PUN Index only (no average of the bands in its place); an hourly index
+    // is never approximated by the bands either: without an authorised source the spread is not determinable.
+    F0: average(rates.map((rate) => rate.monthly)),
   };
-  // Hourly index: the hourly PUN follows the customer's profile, approximated by the F1/F2/F3 PUN weighted on the bill's own consumption.
-  const profiled = average(rates.map((rate) => consumption.F1 + consumption.F2 + consumption.F3 > 0 ? weighted([[rate.f1, consumption.F1], [rate.f2, consumption.F2], [rate.f3, consumption.F3]]) : null));
-  if (structure === "HOURLY" && profiled !== null) pun.F0 = profiled;
   const referencePun = structure === "MONO" || structure === "HOURLY" ? pun.F0 : weighted([[pun.F1, consumption.F1], [pun.F2, consumption.F2], [pun.F3, consumption.F3]]) ?? pun.F0;
   const referenceBands = (structure === "F1_F23" ? (["F1", "F23"] as const) : (["F1", "F2", "F3"] as const)).flatMap((band) => pun[band] === null ? [] : [{ band, pun: pun[band] as number }]);
   const bands: readonly BillSpreadBand[] = structure === "F1_F23" ? ["F1", "F23"] : structure === "F1_F2_F3" ? (["F1", "F2", "F3"] as const).filter((band) => prices[band] !== undefined) : ["F0"];
@@ -328,7 +330,8 @@ function punReference(months: readonly string[], records: readonly MarketArchive
   const band = (pick: (rate: MarketRates) => number | null) => average(rates.map(pick));
   const pun = { F1: band((rate) => rate.f1), F2: band((rate) => rate.f2), F3: band((rate) => rate.f3), F23: band((rate) => weighted([[rate.f2, consumption.F2], [rate.f3, consumption.F3]])) };
   const profiled = band((rate) => weighted([[rate.f1, consumption.F1], [rate.f2, consumption.F2], [rate.f3, consumption.F3]]));
-  const referencePun = structure === "MONO" ? band((rate) => rate.monthly) ?? profiled : profiled;
+  // Tony 17/12/2026: a single-rate or hourly bill refers to the PUN Index, never replaced by the bands; banded bills keep the bands.
+  const referencePun = structure === "MONO" || structure === "HOURLY" ? band((rate) => rate.monthly) : profiled;
   const referenceBands = (structure === "F1_F23" ? (["F1", "F23"] as const) : (["F1", "F2", "F3"] as const)).flatMap((item) => pun[item] === null ? [] : [{ band: item as BillSpreadBand, pun: pun[item] as number }]);
   return { referencePun, referenceBands };
 }
