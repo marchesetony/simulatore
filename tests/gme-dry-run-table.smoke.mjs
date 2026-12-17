@@ -56,4 +56,8 @@ assert.match(css, /\.gme-table-scroll \{ overflow-x: auto;/); assert.match(css, 
 const publish = panel.slice(panel.indexOf("function TestAreaPunPublish("));
 assert.ok(publish.includes("ready.map((row) => gmeMonthName(row.month))") && publish.includes("${gmeMonthName(row.month)} ("), "mesi per nome nel riquadro Pubblica");
 assert.ok(!/row\.state :/.test(publish), "nessun codice di stato nel riquadro Pubblica");
+// Tony 17/12/2026 (16:10Z): visible confirmation field, label «Scrivi PUBBLICA per confermare», button disabled until the exact word.
+assert.ok(publish.includes('className="test-area-publish-confirm"') && /Scrivi <strong>\{TEST_AREA_PUBLISH_CONFIRMATION\}<\/strong> per confermare/.test(publish), "etichetta di conferma");
+assert.ok(publish.includes("typed.trim() !== TEST_AREA_PUBLISH_CONFIRMATION}"), "pulsante disabilitato senza la conferma esatta");
+assert.match(css, /\.test-area-publish-confirm input \{[^}]*border:2px solid #94a3b8;[^}]*background:#fff;/);
 console.log("GME_DRY_RUN_TABLE=PASS");

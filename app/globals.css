@@ -1084,3 +1084,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .gme-sources { margin-top: 0.5rem; font-size: 0.9rem; }
 .gme-sources summary { cursor: pointer; }
 .gme-sources li { margin: 0.25rem 0; overflow-wrap: anywhere; }
+
+/* Tony 17/12/2026 (16:10Z): confirmation field of «Pubblica PUN nell'Area di Prova», visible with border and background. */
+.test-area-publish-confirm { display:grid; gap:6px; max-width:320px; margin:12px 0; font-weight:600; color:var(--ink); }
+.test-area-publish-confirm input { min-height:44px; padding:8px 12px; border:2px solid #94a3b8; border-radius:8px; background:#fff; color:var(--ink); font-size:16px; letter-spacing:0.04em; }
+.test-area-publish-confirm input:focus { border-color:var(--navy); }
+.test-area-publish-confirm small { font-weight:400; font-size:12px; }
