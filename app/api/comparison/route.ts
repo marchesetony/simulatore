@@ -10,7 +10,7 @@ import { recordRuntimeAudit } from "../../lib/persistence/audit";
 import { prepareBillDrivenSimulation, resolveBillDrivenExecution } from "../../lib/calculation/bill-driven";
 import { authorizedOverrideCteIds, forcingActorOf, markEligibilityOverrideUsed } from "../../lib/eligibility/override";
 import { cteUsability, loadHierarchyAccess } from "../../lib/hierarchy/service";
-import { operationalMarketView } from "../../lib/market/operational-window";
+import { operationalMarketView, romeToday } from "../../lib/market/operational-window";
 
 export const runtime = "nodejs";
 export async function POST(request: Request): Promise<Response> {
@@ -31,7 +31,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!candidate || !candidate.cteVersionId) throw new Error("CTE_NOT_COMPATIBLE");
     const requestedCteVersionId = typeof body.cteVersionId === "string" ? body.cteVersionId : candidate.cteVersionId;
     const requestedOverrideId = typeof body.eligibilityOverrideId === "string" ? body.eligibilityOverrideId : undefined;
-    const resolved = await resolveBillDrivenExecution(principal, repositories, { billId, billVersionId: typeof sourceRecord.version === "string" ? sourceRecord.version : "", cteId: candidate.archiveId, cteVersionId: requestedCteVersionId, taxTreatment: "EXCLUDED", calculationDate: new Date().toISOString().slice(0, 10), ...(requestedOverrideId ? { eligibilityOverrideId: requestedOverrideId } : {}) });
+    const resolved = await resolveBillDrivenExecution(principal, repositories, { billId, billVersionId: typeof sourceRecord.version === "string" ? sourceRecord.version : "", cteId: candidate.archiveId, cteVersionId: requestedCteVersionId, taxTreatment: "EXCLUDED", calculationDate: romeToday(), ...(requestedOverrideId ? { eligibilityOverrideId: requestedOverrideId } : {}) });
     const parsedSimulation = resolved.simulation;
     let dependencies;
     if (parsedSimulation.vector === "EE" && parsedSimulation.sourceBill) {
@@ -44,7 +44,7 @@ export async function POST(request: Request): Promise<Response> {
     const eligibilityOverriddenCteIds = await authorizedOverrideCteIds(repositories, tenantId, parsedSimulation.sourceBill, undefined, forcingActorOf(principal));
     const result = await compareApprovedOffers(repositories.cteArchiveRepository, operationalMarketView(repositories.marketArchiveRepository), parsedSimulation, { ...(dependencies ?? {}), eligibilityOverriddenCteIds, cteUsable: (archiveId) => cteUsability(hierarchy, archiveId) === "USABLE" });
     await repositories.comparisonResults.put({ tenantId, recordId: result.comparisonId, payload: { comparisonId: result.comparisonId, fingerprint: result.fingerprint, result }, idempotencyKey: result.fingerprint });
-    if (resolved.binding.eligibilityOverride) await markEligibilityOverrideUsed(principal, repositories, resolved.binding.eligibilityOverride.overrideId, new Date().toISOString().slice(0, 10));
+    if (resolved.binding.eligibilityOverride) await markEligibilityOverrideUsed(principal, repositories, resolved.binding.eligibilityOverride.overrideId, romeToday());
     await recordRuntimeAudit({ principal, action: "COMPARISON", resourceType: "COMPARISON", resourceId: result.comparisonId, outcome: "ALLOWED", correlationId: "comparison-v1", metadata: { fingerprint: result.fingerprint } });
     return Response.json({ result });
   } catch (error) { return calculationError(error); }

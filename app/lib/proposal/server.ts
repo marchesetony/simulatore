@@ -2,6 +2,9 @@
 import { authorizedOverrideCteIds } from "../eligibility/override.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { cteUsability } from "../hierarchy/service.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { assertCteUsableToday } from "../calculation/bill-driven.ts";
+import type { CteArchiveRecord, CteArchiveVersion } from "../cte/archive/types";
 import type { HierarchyAccess } from "../hierarchy/service";
 import type { CalculationResult } from "../calculation/types";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -107,6 +110,11 @@ export async function rebuildAuthoritativeCalculation(repositories: RuntimeRepos
   const calculation = assertStoredCalculation(stored, calculationId, expectedFingerprint, tenantId);
   const request = parseSimulationRequest(calculation.normalizedInput, tenantId);
   await assertProposalSourceAdmitted(repositories, tenantId, request, today);
+  // Tony 17/12/2026 (14:08Z): a new proposal is a new use of the CTE, refused once the CTE has expired (Italian day).
+  const cteRecord = await repositories.cteArchiveRepository.get(tenantId, calculation.sourceCte.archiveId) as CteArchiveRecord | null;
+  const cteVersion = cteRecord?.tenantId === tenantId ? cteRecord.versions.find((item: CteArchiveVersion) => item.versionId === calculation.sourceCte.versionId) : undefined;
+  if (!cteRecord || !cteVersion) throw new Error("CTE_NOT_FOUND");
+  assertCteUsableToday(cteRecord, cteVersion, today);
   const rebuilt = await calculateApprovedOffer(repositories.cteArchiveRepository, operationalMarketView(repositories.marketArchiveRepository, today), request, calculation.sourceCte.archiveId, { ...(await dependenciesFor(repositories, tenantId, request) ?? {}), eligibilityOverriddenCteIds: await authorizedOverrideCteIds(repositories, tenantId, request.sourceBill, undefined, forcingActorFor(hierarchy)) });
   if (rebuilt.calculationId !== calculation.calculationId || rebuilt.fingerprint !== calculation.fingerprint) throw new Error("PROPOSAL_CALCULATION_STALE");
   return rebuilt;

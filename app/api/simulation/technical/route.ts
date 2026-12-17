@@ -9,7 +9,7 @@ import { runtimeRepositories } from "../../../lib/persistence/adapter";
 import { NO_STORE_HEADERS } from "../../../lib/calculation/bill-driven";
 import { runTechnicalDerogation } from "../../../lib/calculation/technical-derogation";
 import type { TaxInclusionState } from "../../../lib/energy/types";
-import { operationalMarketView } from "../../../lib/market/operational-window";
+import { operationalMarketView, romeToday } from "../../../lib/market/operational-window";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -23,7 +23,7 @@ export async function POST(request: Request): Promise<Response> {
     const repositories = runtimeRepositories();
     const body = await jsonBody(request);
     const text = (value: unknown) => typeof value === "string" ? value : "";
-    const input = { billId: text(body.billId), billVersionId: text(body.billVersionId), archiveId: text(body.archiveId), cteVersionId: text(body.cteVersionId), taxTreatment: (body.taxTreatment === "INCLUDED" || body.taxTreatment === "NOT_APPLICABLE" ? body.taxTreatment : "EXCLUDED") as TaxInclusionState, calculationDate: new Date().toISOString().slice(0, 10) };
+    const input = { billId: text(body.billId), billVersionId: text(body.billVersionId), archiveId: text(body.archiveId), cteVersionId: text(body.cteVersionId), taxTreatment: (body.taxTreatment === "INCLUDED" || body.taxTreatment === "NOT_APPLICABLE" ? body.taxTreatment : "EXCLUDED") as TaxInclusionState, calculationDate: romeToday() };
     const result = await runTechnicalDerogation(principal, repositories, input, async (simulation, cteId) => {
       let dependencies: CalculationDependencies | undefined;
       let asos: { readonly asosClass: string; readonly temporalStatus: string } | null = null;

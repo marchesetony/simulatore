@@ -9,7 +9,7 @@ import { runtimeRepositories } from "../../lib/persistence/adapter";
 import { recordRuntimeAudit } from "../../lib/persistence/audit";
 import { resolveBillDrivenExecution, BillDrivenSimulationError } from "../../lib/calculation/bill-driven";
 import { markEligibilityOverrideUsed } from "../../lib/eligibility/override";
-import { operationalMarketView } from "../../lib/market/operational-window";
+import { operationalMarketView, romeToday } from "../../lib/market/operational-window";
 
 export const runtime = "nodejs";
 export async function POST(request: Request): Promise<Response> {
@@ -22,7 +22,7 @@ export async function POST(request: Request): Promise<Response> {
     const source = body.sourceBill;
     if (!source || typeof source !== "object" || Array.isArray(source)) throw new Error("SOURCE_BILL_REQUIRED");
     const sourceRecord = source as Record<string, unknown>;
-    const calculationDate = typeof body.calculationDate === "string" ? body.calculationDate : new Date().toISOString().slice(0, 10);
+    const calculationDate = typeof body.calculationDate === "string" ? body.calculationDate : romeToday();
     const resolved = await resolveBillDrivenExecution(principal, repositories, { billId: typeof sourceRecord.billId === "string" ? sourceRecord.billId : "", billVersionId: typeof sourceRecord.version === "string" ? sourceRecord.version : "", cteId: body.archiveId, cteVersionId: typeof body.cteVersionId === "string" ? body.cteVersionId : "", taxTreatment: body.taxTreatment === "INCLUDED" || body.taxTreatment === "NOT_APPLICABLE" ? body.taxTreatment : "EXCLUDED", calculationDate });
     const simulation = resolved.simulation;
     let dependencies: CalculationDependencies | undefined;

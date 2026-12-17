@@ -1,10 +1,11 @@
 import type { PublicBillProfile } from "../foundation/real-bill";
 import type { SimulationDraft } from "./models";
+import { romeToday } from "../market/operational-window";
 
 export function simulationDraftFromBill(profile: PublicBillProfile): SimulationDraft {
   return {
     vector: profile.vector,
-    calculationDate: new Date().toISOString().slice(0, 10),
+    calculationDate: romeToday(),
     periodStart: profile.billingPeriod.periodStart ?? "",
     periodEnd: profile.billingPeriod.periodEnd ?? "",
     customerCategory: profile.customer.customerType ?? "",

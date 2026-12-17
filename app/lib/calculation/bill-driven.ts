@@ -23,6 +23,8 @@ import type { CteArchiveRecord, CteArchiveVersion } from "../cte/archive/types";
 import { commercialStatusOf, currentApprovedCteVersion } from "../cte/archive/service.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { toCalculationReadyOffer, assertCalculationReadyFees } from "../cte/calculation-ready.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { cteSaleState } from "../cte/sale-window.ts";
 import type { CalculationReadyOffer } from "../cte/types";
 import type { CustomerLegalType, IdentifierType, SupplyUseScope, EligibilityReasonCode } from "../eligibility/domain";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -490,7 +492,7 @@ export function annualConsumptionOf(context: Pick<BillDrivenSimulationContext, "
   return annualConsumptionDetailOf(context).value;
 }
 
-async function evaluateCte(repository: BillDrivenRepositories["marketArchiveRepository"], context: BillDrivenSimulationContext, record: CteArchiveRecord, version: CteArchiveVersion, taxTreatment?: TaxInclusionState, asOf = new Date().toISOString().slice(0, 10)): Promise<CteEligibilityCandidate> {
+async function evaluateCte(repository: BillDrivenRepositories["marketArchiveRepository"], context: BillDrivenSimulationContext, record: CteArchiveRecord, version: CteArchiveVersion, taxTreatment?: TaxInclusionState, asOf = romeToday(), today: string = romeToday()): Promise<CteEligibilityCandidate> {
   let offer: CalculationReadyOffer;
   try {
     offer = toCalculationReadyOffer(version.contract);
@@ -502,10 +504,13 @@ async function evaluateCte(repository: BillDrivenRepositories["marketArchiveRepo
   if (unsupportedIndex) { const code = unsupportedIndexCode(unsupportedIndex); return offerMetadata(record, version, offer, "NOT_COMPATIBLE", code, "NOT_READY", [code]); }
   if (commercialStatusOf(record) !== "ACTIVE") return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_NOT_ACTIVE");
   if (version.status !== "APPROVED" || version.contract.approval.status !== "APPROVED") return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "REVIEW_REQUIRED", "NOT_READY", ["REVIEW_REQUIRED"]);
-  if (expired(offer.validity.periodEnd, asOf) || (offer.expiry.status === "EXPIRES_ON" && expired(offer.expiry.date, asOf))) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_EXPIRED", "READY", ["EXPIRED_CTE"]);
+  // Tony 17/12/2026 (14:08Z): the CTE must be subscribable on the server's Italian day as well, whatever calculation date the
+  // request carries: an expired CTE cannot be used through a direct API call with an earlier date.
+  const saleToday = cteSaleState(version.contract, today);
+  if (saleToday === "EXPIRED" || saleToday === "EXPIRY_UNVERIFIABLE" || expired(offer.validity.periodEnd, asOf) || (offer.expiry.status === "EXPIRES_ON" && expired(offer.expiry.date, asOf))) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_EXPIRED", "READY", ["EXPIRED_CTE"]);
   if (offer.vector !== context.vector) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "VECTOR_MISMATCH");
   // The competitor bill is only the consumption basis: the CTE must be subscribable today, not during the past bill period.
-  if (offer.validity.periodStart > asOf) return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_VALIDITY_MISMATCH", "READY", ["VALIDITY_MISMATCH"]);
+  if (offer.validity.periodStart > asOf || saleToday === "NOT_YET_ACTIVE") return offerMetadata(record, version, offer, "NOT_COMPATIBLE", "CTE_VALIDITY_MISMATCH", "READY", ["VALIDITY_MISMATCH"]);
   // Candidate rule for a competitor bill: first Consumer or Business, then the annual consumption band, then the voltage.
   // Tony (29/10): the commercial conditions below can be authorized for one bill by whoever holds the permission, so each one
   // is collected instead of stopping here; the checks that make the calculation impossible still run after them.
@@ -561,7 +566,7 @@ async function ensureOfficialIndexes(repositories: BillDrivenRepositories, conte
   }
 }
 
-export async function prepareBillDrivenSimulation(principal: AuthenticatedPrincipal, repositories: BillDrivenRepositories, billId: string, taxTreatment?: TaxInclusionState, asOf = new Date().toISOString().slice(0, 10), today: string = romeToday()): Promise<BillDrivenPreparation> {
+export async function prepareBillDrivenSimulation(principal: AuthenticatedPrincipal, repositories: BillDrivenRepositories, billId: string, taxTreatment?: TaxInclusionState, asOf: string = romeToday(), today: string = romeToday()): Promise<BillDrivenPreparation> {
   if (typeof billId !== "string" || !billId.trim()) fail("SOURCE_BILL_ID_REQUIRED");
   const documentValue = await getBillInScope(principal, repositories, billId);
   if (!documentValue) fail("SOURCE_BILL_NOT_FOUND");
@@ -594,7 +599,7 @@ export async function prepareBillDrivenSimulation(principal: AuthenticatedPrinci
     if (usability !== "USABLE") { unlist(record, usability === "EXPIRED" ? "ASSIGNMENT_EXPIRED" : usability === "NOT_YET_VALID" ? "ASSIGNMENT_NOT_YET_VALID" : usability); continue; }
     const current = currentApprovedCteVersion(record);
     if (!current) { unlist(record, "NOT_APPROVED"); continue; }
-    candidates.push(await applyAuthorizedOverride(principal, repositories, context, await evaluateCte(marketView, context, record, current, taxTreatment, asOf)));
+    candidates.push(await applyAuthorizedOverride(principal, repositories, context, await evaluateCte(marketView, context, record, current, taxTreatment, asOf, today)));
   }
   return { context, candidates, ...(unlisted.length ? { unlisted } : {}), canAuthorizeCte: hierarchy ? canAuthorizeCte(hierarchy) : false };
 }
@@ -616,6 +621,18 @@ export async function listBillDrivenSources(principal: AuthenticatedPrincipal, r
     const period = contract?.billingPeriod ?? null;
     return { billId: document.id, billVersionId: versionId, tenantId: document.tenantId, ownerUserId: document.ownerUserId ?? null, vector: contract?.vector ?? null, supplier: contract?.currentSupplier ?? null, period, status: "APPROVED", tooOld: period?.periodStart ? supplyPeriodTooOld(period, today) : false, ...(period ? { admission: supplyPeriodAdmission(period, today) } : {}), quoteWindowStart: quoteWindowStart(today) };
   });
+}
+
+/**
+ * Tony 17/12/2026 (14:08Z): server-side gate for every new calculation. The CTE is usable for the whole of its last day
+ * (Europe/Rome) and no longer from 00:00 of the following Italian day, whatever date the client sends. A CTE removed from
+ * the operating archive, or whose expiry cannot be verified, is refused as well.
+ */
+export function assertCteUsableToday(record: CteArchiveRecord, version: CteArchiveVersion, today: string): void {
+  if (commercialStatusOf(record) !== "ACTIVE") fail("CTE_NOT_ACTIVE");
+  const state = cteSaleState(version.contract, today);
+  if (state === "EXPIRED" || state === "EXPIRY_UNVERIFIABLE") fail("CTE_EXPIRED");
+  if (state === "NOT_YET_ACTIVE") fail("CTE_VALIDITY_MISMATCH");
 }
 
 export async function resolveBillDrivenExecution(principal: AuthenticatedPrincipal, repositories: BillDrivenRepositories, input: BillDrivenExecutionInput): Promise<BillDrivenResolvedExecution> {
@@ -642,6 +659,7 @@ export async function resolveBillDrivenExecution(principal: AuthenticatedPrincip
   if (!versionValue || versionValue.versionId !== input.cteVersionId) fail("CTE_VERSION_MISMATCH");
   const approvedCteRecord = record;
   const approvedCteVersion = versionValue as CteArchiveVersion;
+  assertCteUsableToday(record, approvedCteVersion, input.today ?? romeToday());
   const offer = toCalculationReadyOffer(approvedCteVersion.contract);
   const raw = requestFromContext(prepared.context, input.taxTreatment, input.calculationDate);
   const simulation = parseSimulationRequest(raw, principal.tenantId);
