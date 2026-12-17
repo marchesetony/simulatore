@@ -65,18 +65,15 @@ export interface MonthResult {
   readonly publication?: GmePublication;
 }
 /**
- * Tony (3/12/2026, decisione definitiva GME): from the 10th of each month the documents of the previous month are searched; while
- * they are not published the daily run searches again. Each document is DOCUMENTO_DISPONIBILE (read and checked),
- * ATTESA_PUBBLICAZIONE (not yet on the GME site, or before the 10th), ERRORE_TECNICO (site or download failure: the next run
+ * Tony (3/12/2026, calendario aggiornato 17/12/2026): the documents of the previous month are searched at every check (days 1, 3,
+ * 5 and 10 of each month, Europe/Rome); while they are not published the next check searches again. Each document is DOCUMENTO_DISPONIBILE (read and checked),
+ * ATTESA_PUBBLICAZIONE (not yet on the GME site), ERRORE_TECNICO (site or download failure: the next run
  * retries) or DOCUMENTO_NON_CONFORME (downloaded, but its checks failed: never published).
  */
 export type GmeDocumentStatus = "DOCUMENTO_DISPONIBILE" | "ATTESA_PUBBLICAZIONE" | "ERRORE_TECNICO" | "DOCUMENTO_NON_CONFORME";
 export interface GmePublication { readonly status: GmeDocumentStatus; readonly bands: GmeDocumentStatus; readonly monthly: GmeDocumentStatus }
-/** Day of the month (Italian date) from which the documents of the previous month are searched. */
-export const GME_SEARCH_FROM_DAY = 10;
-export const GME_BEFORE_SEARCH_DAY = "GME_RICERCA_DAL_GIORNO_10";
 const TECHNICAL = /DOWNLOAD|UNREACHABLE|OFFICIAL_HTTP|OFFICIAL_HOST|OFFICIAL_URL|TOO_LARGE|TIMEOUT|ABORT|fetch failed|GME_JOB_FAILED/i;
-const WAITING = /NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND|GME_NEWSLETTER_MONTH_NOT_PUBLISHED|GME_RICERCA_DAL_GIORNO_10/;
+const WAITING = /NOT_PUBLISHED_YET|GME_BANDS_PDF_NOT_FOUND|GME_NEWSLETTER_MONTH_NOT_PUBLISHED/;
 function documentStatus(present: boolean, errors: readonly string[]): GmeDocumentStatus {
   if (present) return "DOCUMENTO_DISPONIBILE";
   if (errors.some((error) => TECHNICAL.test(error))) return "ERRORE_TECNICO";
@@ -254,7 +251,6 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
   const market = input.store.market();
   const months = input.months ?? operationalMarketMonths(romeToday(new Date(input.now)));
   const window = operationalMarketMonths(romeToday(new Date(input.now)));
-  const beforeSearchDay = Number(romeToday(new Date(input.now)).slice(8, 10)) < GME_SEARCH_FROM_DAY;
   const results: MonthResult[] = [];
   let punopPage: Promise<string | null> | null = null;
   const pageHtml = () => (punopPage ??= fetchDocument(input.fetcher, GME_PUNOP_300_PAGE, input.recorded).then((page) => new TextDecoder().decode(page.bytes)).catch(() => null));
@@ -265,11 +261,7 @@ export async function runGmeJob(input: { readonly store: ServiceStore; readonly 
     const punop = window.includes(month) ? await acquirePunop({ store: input.store, fetcher: input.fetcher, recorded: input.recorded, month, mode: input.mode, pageHtml }).catch((error): PunopResult => ({ seriesId: GME_PUNOP_300_SERIES_ID, meaning: GME_PUNOP_300_MEANING, value: null, unit: "EUR_PER_MWH", label: null, url: null, sha256: null, conserved: null, errors: [`GME_PUNOP_FAILED:${error instanceof Error ? error.message : "errore"}`] })) : undefined;
     try {
       if (!window.includes(month)) { results.push({ month, state: "FAILED", bands: null, monthly: null, tenants: [], errors: ["OFFICIAL_PUBLISH_OUTSIDE_WINDOW"] }); continue; }
-      // Tony 3/12/2026: the documents of the previous month are searched from the 10th; before then nothing is downloaded.
-      if (month === window[0] && beforeSearchDay) {
-        if (input.mode === "PUBLISH") await status.recordCheck(input.store, { code: "GME_PUN_MONTH", period: month, at: input.now, outcome: "COVERED", detail: `documenti GME del mese cercati dal giorno ${GME_SEARCH_FROM_DAY}`, nextCheckAt: input.nextCheckAt, alertId: null });
-        results.push({ month, state: "INCOMPLETE", bands: null, monthly: null, tenants: [], errors: [GME_BEFORE_SEARCH_DAY] }); continue;
-      }
+      // Tony 17/12/2026: the documents are searched at every check (days 1, 3, 5 and 10); a month not yet published waits for the next one.
       const currents = await Promise.all(input.tenants.map(async (tenantId) => {
         const list = (await market.list(tenantId)).filter((record) => record.vector === "EE" && record.index === "PUN" && record.month === month);
         // A version prepared by the service and not yet approved: an interrupted replacement to take up.

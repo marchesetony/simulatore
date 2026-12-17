@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createServiceStore, memoryBackend } from "../services/dati-ufficiali/src/store.ts";
 import { createOfficialFetch } from "../services/dati-ufficiali/src/official-fetch.ts";
-import { runGmeJob, gmePublicationOf, GME_BEFORE_SEARCH_DAY } from "../services/dati-ufficiali/src/gme/job.ts";
+import { runGmeJob, gmePublicationOf } from "../services/dati-ufficiali/src/gme/job.ts";
 import { syntheticGmeBandsPdf } from "./fixtures/official-monitor/synthetic-gme-bands-pdf.mjs";
 import { syntheticGmeNewsletterPdf } from "./fixtures/official-data-service/synthetic-gme-newsletter-pdf.mjs";
 
 /**
- * Tony (3/12/2026, decisione definitiva GME): from the 10th of each month the documents of the previous month are searched; while
- * they are not published the daily run searches again, and each run says whether the documents are available, still awaited, or
+ * Tony (3/12/2026, calendario aggiornato 17/12/2026): the documents of the previous month are searched at every check (days 1, 3,
+ * 5 and 10 of each month, Europe/Rome); while they are not published the next check searches again, and each run says whether the documents are available, still awaited, or
  * not reachable because of a technical error. Synthetic GME documents (November 2026); no network, no Supabase.
  */
 const PAGE = "https://gme.mercatoelettrico.org/it-it/Home/Pubblicazioni/PrezzoMedioFasce";
@@ -40,19 +40,16 @@ async function run(now, gme, mode = "DRY_RUN") {
 }
 const gmeDocumentCalls = (calls) => calls.filter((call) => call.includes(PAGE) || call.includes("Prezzomedioperfasce") || call.includes("Newsletter"));
 
-// 1. Before the 10th: the documents of the previous month are not searched; the month is awaiting publication.
-for (const now of ["2026-12-01T05:20:00.000Z", "2026-12-05T05:20:00.000Z", "2026-12-09T22:59:00.000Z"]) {
+// 1. Tony 17/12/2026: checks on days 1, 3, 5 and 10 (Europe/Rome): the documents of the previous month are searched at every check.
+for (const now of ["2026-12-01T05:20:00.000Z", "2026-12-03T05:20:00.000Z", "2026-12-05T05:20:00.000Z", "2026-12-10T05:20:00.000Z"]) {
   const gme = site();
   const { result } = await run(now, gme);
-  assert.equal(result.state, "INCOMPLETE", now); assert.deepEqual(result.errors, [GME_BEFORE_SEARCH_DAY]);
-  assert.deepEqual(result.publication, { status: "ATTESA_PUBBLICAZIONE", bands: "ATTESA_PUBBLICAZIONE", monthly: "ATTESA_PUBBLICAZIONE" });
-  assert.deepEqual(gmeDocumentCalls(gme.calls), [], `${now}: no GME document downloaded before the 10th`);
+  assert.ok(!result.errors.includes("GME_RICERCA_DAL_GIORNO_10"), now);
+  assert.ok(gmeDocumentCalls(gme.calls).length > 0, `${now}: GME documents searched at every check`);
 }
-// 9/12 at 23:30 UTC is already the 10th in Italy: the search starts.
-{ const gme = site(); const { result } = await run("2026-12-09T23:30:00.000Z", gme); assert.notDeepEqual(result.errors, [GME_BEFORE_SEARCH_DAY]); assert.ok(gmeDocumentCalls(gme.calls).length > 0); }
-console.log("GME_SEARCH_FROM_THE_10TH=PASS");
+console.log("GME_SEARCH_ON_EVERY_CHECK_DAY=PASS");
 
-// 2. From the 10th, documents not yet published: awaiting publication (not an error), searched again by the next daily run.
+// 2. Documents not yet published: awaiting publication (not an error), searched again by the next check.
 {
   const { result } = await run("2026-12-10T05:20:00.000Z", site({ page: false, newsletter: false }));
   assert.equal(result.state, "INCOMPLETE");

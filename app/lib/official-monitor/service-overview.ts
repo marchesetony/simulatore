@@ -148,7 +148,7 @@ const LEVEL_LABEL: Readonly<Record<GmeMonthView["level"], string>> = {
 };
 const COMPARISON_LABEL: Readonly<Record<PunComparison["outcome"], string>> = { MATCH: "Coincide", DIVERGENT: "Diverso", ENGINE_MISSING: "Non usato dal motore", SERVICE_MISSING: "Non ancora letto dal servizio" };
 const SCHEDULE: Readonly<Record<ServiceJob, { readonly label: string; readonly maxAgeHours: number }>> = {
-  gme: { label: "ogni giorno alle 05:20 UTC", maxAgeHours: 30 }, regulatory: { label: "ogni giorno alle 03:40 UTC", maxAgeHours: 30 }, "audit-pun": { label: "ogni lunedì alle 06:00 UTC", maxAgeHours: 8 * 24 },
+  gme: { label: "giorni 1, 3, 5 e 10 di ogni mese alle 05:20 UTC (06:20 o 07:20 ora italiana)", maxAgeHours: 23 * 24 }, regulatory: { label: "ogni giorno alle 03:40 UTC", maxAgeHours: 30 }, "audit-pun": { label: "ogni lunedì alle 06:00 UTC", maxAgeHours: 8 * 24 },
 };
 const FIELDS: readonly PunField[] = ["f1", "f2", "f3", "monthly"];
 export const PLATFORM_TENANT = "tenant_piattaforma";
@@ -222,7 +222,7 @@ function sourceStatus(source: SourceStatus["source"], label: string, job: Servic
   const late = Date.parse(now) - Date.parse(run.startedAt) > schedule.maxAgeHours * 3_600_000;
   const blocking = errors.filter((error) => !error.informative);
   const status: SourceStatus["status"] = run.outcome === "FAILED" ? "FAILED" : late ? "LATE" : blocking.length ? "WARNING" : "OK";
-  const statusLabel = status === "FAILED" ? "Non riuscito" : status === "LATE" ? `In ritardo: nessuna esecuzione da oltre ${schedule.maxAgeHours} ore` : status === "WARNING" ? "Eseguito con anomalie" : "Eseguito senza anomalie";
+  const statusLabel = status === "FAILED" ? "Non riuscito" : status === "LATE" ? `In ritardo: nessuna esecuzione da oltre ${schedule.maxAgeHours >= 48 ? `${Math.round(schedule.maxAgeHours / 24)} giorni` : `${schedule.maxAgeHours} ore`}` : status === "WARNING" ? "Eseguito con anomalie" : "Eseguito senza anomalie";
   return { source, label, job, schedule: schedule.label, status, statusLabel, lastRun: { startedAt: run.startedAt, finishedAt: run.finishedAt, durationMs: duration(run), mode: run.mode, modeLabel: MODE_LABEL[run.mode], outcome: run.outcome, outcomeLabel: OUTCOME_LABEL[run.outcome], nextCheckAt: run.nextCheckAt }, errors, details, values };
 }
 

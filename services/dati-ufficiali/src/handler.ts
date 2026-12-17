@@ -7,7 +7,7 @@ import { createOfficialFetch } from "./official-fetch";
 import { gmeSourcePages, runGmeJob } from "./gme/job";
 import { runPunAudit } from "./gme/audit";
 import { runRegulatoryJob, type RegulatoryScope } from "./regulatory/job";
-import { nextDailyRun, nextMonthlyRun, recordRun, withJobLease, type ServiceMode } from "./status";
+import { GME_CHECK_DAYS, nextDailyRun, nextMonthlyRun, nextRunOnDays, recordRun, withJobLease, type ServiceMode } from "./status";
 import { SERVICE_IDENTITY } from "./identity";
 import { PLATFORM_TENANT } from "./documents";
 import { TEST_AREA_TENANT_ID } from "../../../app/lib/access/test-area";
@@ -15,7 +15,7 @@ import { TEST_AREA_TENANT_ID } from "../../../app/lib/access/test-area";
 /**
  * Entry point of the independent official data service (Tony 21/11/2026, opzione A). Called only by its own scheduled jobs with
  * the CRON_SECRET of its Vercel project; no user login, no session, no access to the commercial application.
- * - job=gme: PUN F1/F2/F3 and monthly value (daily);
+ * - job=gme: PUN F1/F2/F3, monthly value and 300/05 parameter (days 1, 3, 5 and 10 of each month, Tony 17/12/2026);
  * - job=regulatory: ARERA and Terna (daily);
  * - job=audit-pun: read-only audit of the approved PUN months (weekly, and on demand).
  * OFFICIAL_DATA_SERVICE_MODE=publish is required to write; anything else is a dry run that downloads, checks and reports only.
@@ -23,7 +23,7 @@ import { TEST_AREA_TENANT_ID } from "../../../app/lib/access/test-area";
  * memory (store.ts, dryRunBackend) and the complete report is returned in the response only.
  */
 export const SCHEDULE = {
-  gme: { path: "/api/run?job=gme", cron: "20 5 * * *", hour: 5, minute: 20 },
+  gme: { path: "/api/run?job=gme", cron: "20 5 1,3,5,10 * *", hour: 5, minute: 20 },
   regulatory: { path: "/api/run?job=regulatory", cron: "40 3 8 * *", hour: 3, minute: 40 },
   "audit-pun": { path: "/api/run?job=audit-pun", cron: "0 6 * * 1", hour: 6, minute: 0 },
 } as const;
@@ -169,7 +169,8 @@ const dryRunBlock = (dryRun: { readonly diverted: readonly DivertedWrite[] } | n
 async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null, dryRun: { readonly diverted: readonly DivertedWrite[] } | null = null): Promise<Response> {
   const runId = `svc_${job}_${randomUUID()}`;
   const timing = SCHEDULE[job === TEST_AREA_PUN_JOB ? "gme" : job];
-  const nextCheckAt = job === "regulatory" ? nextMonthlyRun(now, 8, timing.hour, timing.minute) : nextDailyRun(now, timing.hour, timing.minute);
+  // Tony 17/12/2026: GME checks on days 1, 3, 5 and 10 of each month (Europe/Rome); the other jobs keep their own calendar.
+  const nextCheckAt = job === "regulatory" ? nextMonthlyRun(now, 8, timing.hour, timing.minute) : job === "gme" || job === TEST_AREA_PUN_JOB ? nextRunOnDays(now, GME_CHECK_DAYS, timing.hour, timing.minute) : nextDailyRun(now, timing.hour, timing.minute);
   const official = createOfficialFetch({ fetchImpl: dependencies.fetchImpl, now: () => (dependencies.now ?? (() => new Date().toISOString()))(), sleep: dependencies.sleep });
   try {
     const companies = { list: (tenantId: string) => store.readOnly<Company>("companies").list(tenantId) } as never;
