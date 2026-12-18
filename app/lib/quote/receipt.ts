@@ -51,6 +51,9 @@ export interface QuoteReceipt {
   /** Tony (16/11/2026, "costi una tantum"): the CTE's one-off fees in this simulation (first bill of the new supply only), net,
    *  their VAT and the total. Already inside offerTotal; the recurring bill is offerTotal minus total. */
   readonly oneOff?: { readonly net: number; readonly taxes: number; readonly total: number } | null;
+  /** Tony (18/12/2026, motore GAS): mandatory charges no official source in the archive makes determinable for this offer, each
+   *  with its reason. While any is listed the saving is «Confronto non determinabile». Set for gas only. */
+  readonly officialMissing?: readonly string[];
 }
 /** NOT_VERIFIABLE (Tony 19/11/2026): the bill's amount is not printed on its own but derived by difference from an aggregate
  *  of the quadro sintetico, so it is never compared with ARERA as if it were billed; the gap per quota is only exposed. */
@@ -631,7 +634,7 @@ function splitPrintedNetworkAndSystem(input: QuoteReceiptInput): QuoteReceiptInp
 export function buildQuoteReceipt(original: QuoteReceiptInput): QuoteReceipt {
   const summaryDetail = summaryDetailComparison(original);
   const input = splitPrintedNetworkAndSystem(anchoredToPrintedSummary(original, summaryDetail.status === "DETAIL_PREVAILS"));
-  const receipt = withCommercialDiscount(buildReceipt(input), original.commercialDiscount);
+  const receipt = gasOfficialMissing(input, withCommercialDiscount(buildReceipt(input), original.commercialDiscount));
   return summaryDetail.status === "SUMMARY_ONLY" && summaryDetail.note === null ? receipt : { ...receipt, summaryDetail };
 }
 
@@ -698,6 +701,20 @@ function aggregateGaps(input: QuoteReceiptInput, derivedLines: readonly BillLine
     gaps.push({ quota, label: QUOTA_NAME[quota], derived, official: value, gap: cents(derived - value) });
   }
   return gaps;
+}
+
+/**
+ * Tony (18/12/2026, motore GAS, regole 5–6): the gas comparison is complete only when the network, the oneri and the taxes are
+ * calculated from official sources. The engine prices the materia gas only (PSV + CTE); no ARERA gas tariffs (distribuzione,
+ * misura, trasporto and oneri of the PdR's ambito tariffario) and no excise/regional surcharge rates are archived: those rows
+ * repeat the bill's amounts, so the total is provisional and the saving «Confronto non determinabile».
+ */
+export const GAS_OFFICIAL_MISSING: readonly string[] = [
+  "spesa per la rete e gli oneri generali di sistema del gas (tariffe ARERA di distribuzione, misura, trasporto e oneri dell'ambito tariffario del PdR non in archivio: riportati gli importi della bolletta solo come riferimento)",
+  "accise e addizionale regionale sul gas (aliquote per scaglione di consumo e regione non calcolate dal motore: riportate quelle della bolletta solo come riferimento)",
+];
+function gasOfficialMissing(input: QuoteReceiptInput, receipt: QuoteReceipt): QuoteReceipt {
+  return input.vector === "GAS" ? { ...receipt, officialMissing: GAS_OFFICIAL_MISSING } : receipt;
 }
 
 function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {

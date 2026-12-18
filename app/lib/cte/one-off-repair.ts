@@ -7,6 +7,8 @@ import type { CteContract } from "./types";
 import type { CteArchiveRecord, CteArchiveRepository } from "./archive/types";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { tryBuildAuthoritativeCteContract } from "./review.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { gasNeedsReading, withGasReading } from "./gas-repair.ts";
 
 /** The stored reading of one CTE, as far as the repair needs it. */
 export interface StoredCteReading {
@@ -33,15 +35,19 @@ export function withReadOneOff(contract: CteContract, reading: StoredCteReading 
   return { ...contract, commercialTerms: { ...terms, oneOffFees } } as CteContract;
 }
 
+// Tony 18/12/2026: a gas CTE also gets from its reading the definition of its PSV and the period of its fixed fee (gas-repair.ts).
+const needsReading = (contract: CteContract): boolean => lostOneOff(contract) || gasNeedsReading(contract);
+
 export async function repairArchiveRecord(record: CteArchiveRecord, readings: StoredCteReadings): Promise<CteArchiveRecord> {
-  if (!record.versions.some((version) => lostOneOff(version.contract))) return record;
+  if (!record.versions.some((version) => needsReading(version.contract))) return record;
   const cache = new Map<string, StoredCteReading | null>();
   const versions = [];
   for (const version of record.versions) {
-    if (!lostOneOff(version.contract)) { versions.push(version); continue; }
+    if (!needsReading(version.contract)) { versions.push(version); continue; }
     const id = version.contract.cteId;
     if (!cache.has(id)) cache.set(id, await readings.get(record.tenantId, id).then((found) => found?.payload ?? null, () => null));
-    versions.push({ ...version, contract: withReadOneOff(version.contract, cache.get(id) ?? null, record.tenantId) });
+    const reading = cache.get(id) ?? null;
+    versions.push({ ...version, contract: withGasReading(withReadOneOff(version.contract, reading, record.tenantId), reading) });
   }
   return { ...record, versions };
 }
@@ -55,7 +61,7 @@ export function withOneOffRepair(repository: CteArchiveRepository, readings: Sto
     // Versions are immutable once stored: a save writes back the stored contract of every repaired version, never the repair.
     save: async (record, capability) => {
       const stored = await repository.get(record.tenantId, record.archiveId);
-      const original = new Map((stored?.versions ?? []).filter((version) => lostOneOff(version.contract)).map((version) => [version.versionId, version.contract]));
+      const original = new Map((stored?.versions ?? []).filter((version) => needsReading(version.contract)).map((version) => [version.versionId, version.contract]));
       await repository.save(original.size ? { ...record, versions: record.versions.map((version) => original.has(version.versionId) ? { ...version, contract: original.get(version.versionId)! } : version) } : record, capability);
     },
     ...(repository.remove ? { remove: (tenantId: string, archiveId: string) => repository.remove!(tenantId, archiveId) } : {}),

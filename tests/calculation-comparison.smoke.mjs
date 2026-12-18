@@ -82,7 +82,7 @@ try {
   const indexedEe = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-ee-indexed", { offerName: "Offerta PUN per fasce F1, F2, F3", pricing: { mode: "INDEXED", reference: "PUN", spread: price(0.01, "EUR_PER_KWH") } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
   const punIndexEe = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-ee-pun-index", { offerName: "PUN Index GME + spread", pricing: { mode: "INDEXED", reference: "PUN", spread: price(0.01, "EUR_PER_KWH") } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
   const fixedGas = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("GAS", "cte-gas-fixed"), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
-  const indexedGas = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("GAS", "cte-gas-indexed", { pricing: { mode: "INDEXED", reference: "PSV", spread: price(0.08, "EUR_PER_SMC") } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
+  const indexedGas = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("GAS", "cte-gas-indexed", { pricing: { mode: "INDEXED", reference: "PSV", spread: price(0.08, "EUR_PER_SMC"), indexDefinition: { text: "PSV: CMEM,m pubblicato da ARERA", pcsGjPerSmc: null, source: "CTE_READING" } } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
 
   const fixedEeResult = await calculateApprovedOffer(cteRepository, marketRepository, eeRequest(), fixedEe.archiveId);
   assert.equal(fixedEeResult.vector, "EE");

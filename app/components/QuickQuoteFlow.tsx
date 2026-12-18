@@ -180,17 +180,19 @@ function factValue(bill: BillDocumentModel, ...codes: readonly string[]): string
  * CTE makes every charge determinable (Atlante 3/11: dispacciamento and capacity "non determinabili" are left out of the offer
  * while the bill still pays them). Otherwise no saving, no monthly or annual projection, no proposal (decision 6/11).
  */
-export function savingDetermined(receipt: Pick<QuoteReceipt, "status" | "savings" | "undetermined" | "rows">): boolean {
+export function savingDetermined(receipt: Pick<QuoteReceipt, "status" | "savings" | "undetermined" | "rows" | "officialMissing">): boolean {
   return receipt.status === "COMPLETE" && receipt.savings !== null && missingComponents(receipt).length === 0;
 }
 /**
  * Tony (24/11/2026, decisione B): the mandatory charges the offer total leaves out, each with its reason: the ones the CTE
  * leaves undetermined and the ones whose official value is missing (e.g. the month's CDISPD not yet in the archive).
  */
-export function missingComponents(receipt: Pick<QuoteReceipt, "undetermined" | "rows">): readonly string[] {
+export function missingComponents(receipt: Pick<QuoteReceipt, "undetermined" | "rows" | "officialMissing">): readonly string[] {
   const details = receipt.rows.flatMap((row) => row.details ?? []).filter((item) => item.offer === null && item.missingReason);
   const labels = details.map((item) => `${item.label.toLowerCase()} (${item.missingReason})`);
   for (const label of receipt.undetermined ?? []) if (!labels.some((text) => text.startsWith(label.toLowerCase()))) labels.push(`${label.toLowerCase()} (non determinabile dalla CTE)`);
+  // Tony (18/12/2026, motore GAS): charges no official source makes determinable (gas network, oneri and taxes).
+  labels.push(...(receipt.officialMissing ?? []));
   return labels;
 }
 /** What the bill pays for the charges missing from the offer: they are in the bill total, not in the offer's. */
@@ -1059,7 +1061,7 @@ function Receipt({ offer: quoted, today, business, context, bill, onPresentation
       {same || billOutcome !== "EQUAL" ? <strong>{euro(Math.abs(saving))}{receipt.savingsPercent !== null ? ` (${PERCENT.format(Math.abs(receipt.savingsPercent))}%)` : ""}</strong> : null}
     </div> : null}
     {receipt.status === "COMPLETE" && !determined && !same ? <div className="quote-saving undetermined" role="status" data-testid="saving-undetermined">
-      <span>{OUTCOME_LABEL.UNDETERMINED}<small>Mancano: {missingComponents(receipt).join("; ")}. Il totale dell&apos;offerta le esclude, la bolletta le comprende{billUndetermined !== null ? ` (${euro(billUndetermined)})` : ""}: la differenza parziale di {euro(Math.abs(saving))} {saving >= 0 ? "a favore dell'offerta" : "a sfavore dell'offerta"} non è un risparmio e non va proposta al cliente.</small></span>
+      <span>{OUTCOME_LABEL.UNDETERMINED}<small>Mancano: {missingComponents(receipt).join("; ")}. {receipt.officialMissing?.length ? "Queste voci non sono calcolate da fonte ufficiale: ripetono gli importi della bolletta" : <>Il totale dell&apos;offerta le esclude, la bolletta le comprende{billUndetermined !== null ? ` (${euro(billUndetermined)})` : ""}</>}: la differenza parziale di {euro(Math.abs(saving))} {saving >= 0 ? "a favore dell'offerta" : "a sfavore dell'offerta"} non è un risparmio e non va proposta al cliente.</small></span>
     </div> : null}
     {base ? <p className="muted quote-base" data-testid="comparison-base">{base}</p> : null}
     {annualSaving !== null && basis && !same ? <div className={`quote-saving annual${economicOutcome(annualSaving) === "EXTRA_COST" ? " negative" : economicOutcome(annualSaving) === "EQUAL" ? " equal" : ""}`}>

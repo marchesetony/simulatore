@@ -36,6 +36,7 @@ import { mergeTernaCapacityQuarters, ternaCapacityForPeriod, ternaCapacityMonthM
 import { isSameOffer } from "../quote/same-offer.ts";
 import { unsupportedIndexCode, unsupportedPriceIndex } from "../cte/price-index-support";
 import { authorizedPunIndex, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../market/pun-index-source";
+import { ARERA_CMEM_PCS_GJ_PER_SMC, GJ_PER_MWH, verifyGasIndex } from "../cte/gas-index";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { BTA6_REGULATED_COMPONENTS_INCLUDED, calculateRegulatedEeSubset, isDomesticNetOfTaxCompleteComponents, type RegulatedEeExecutionContext } from "./regulated-ee.ts";
 
@@ -525,18 +526,41 @@ function addElectricityEnergy(target: ComponentDraft[], request: ElectricitySimu
   });
 }
 
+// Tony (18/12/2026, motore GAS): the PSV of each month is the ARERA CMEM («Valore CMEM,m»), used only when the CTE defines its
+// index with the same method (cte/gas-index.ts); its €/Smc is ARERA's (PCS 0,038520 GJ/Smc) unless the CTE states its own PCS,
+// then the €/MWh is converted with it (€/Smc = €/MWh × PCS ÷ 3,6). Every month records source, period, €/MWh, PCS and formula.
+const CMEM_SOURCE_PATTERN = /([\d.]+,\d+|\d+(?:\.\d+)?)\s*€\/MWh[^)]*?PCS\s*([\d,.]+)\s*GJ\/Smc/i;
+function cmemOf(record: GasMonthlyPsvRecord): { readonly eurPerMwh: Rational; readonly eurPerMwhText: string; readonly pcs: number } {
+  const source = (record as { readonly source?: { readonly name?: unknown } }).source;
+  const match = typeof source?.name === "string" ? source.name.match(CMEM_SOURCE_PATTERN) : null;
+  const pcs = match ? Number.parseFloat(match[2].replace(",", ".")) : ARERA_CMEM_PCS_GJ_PER_SMC;
+  if (match) { const text = match[1].includes(",") ? match[1].replace(/\./g, "").replace(",", ".") : match[1]; return { eurPerMwh: fromNumber(Number.parseFloat(text)), eurPerMwhText: text, pcs }; }
+  // Without the €/MWh in the source, it is ARERA's €/Smc taken back with ARERA's own PCS.
+  const eurPerMwh = divide(multiply(fromNumber(record.value.value), fromNumber(GJ_PER_MWH)), fromNumber(pcs));
+  return { eurPerMwh, eurPerMwhText: String(toDecimal(eurPerMwh, 6)), pcs };
+}
 function addGasEnergy(target: ComponentDraft[], request: GasSimulationRequest, offer: CalculationReadyOffer, markets: readonly MarketArchiveRecord[]): Rational {
   const pricing = offer.pricing as GasPricing;
   const coefficient = request.consumption.correctionCoefficient.value === undefined ? fromNumber(1) : fromNumber(request.consumption.correctionCoefficient.value);
   const effectiveTotal = multiply(fromNumber(request.consumption.smc), coefficient);
   if (pricing.mode === "FIXED") target.push({ componentId: "energy:fixed", category: "ENERGY", label: "Energia GAS prezzo fisso", sign: "CHARGE", value: multiply(fromNumber(pricing.fixedPrice.amount), effectiveTotal), formulaId: "GAS_FIXED_PRICE_TIMES_SMC", formulaInputs: { unit: pricing.fixedPrice.unit, pricePerSmc: pricing.fixedPrice.amount, smc: request.consumption.smc, correctionCoefficient: request.consumption.correctionCoefficient.value ?? 1, correctionCoefficientRequired: request.consumption.correctionCoefficient.required, effectiveSmc: toDecimal(effectiveTotal, 6), taxTreatment: pricing.fixedPrice.taxTreatment } });
-  else markets.forEach((market) => {
-    const smc = profileForGas(request, market.month);
-    const marketRecord = market.record;
-    if (marketRecord.vector !== "GAS") fail("MARKET_DATA_INVALID");
-    const gasRecord = marketRecord as GasMonthlyPsvRecord;
-    target.push({ componentId: `energy:${market.month}`, category: "ENERGY", label: `Energia GAS indicizzata ${market.month}`, sign: "CHARGE", value: multiply(add(fromNumber(gasRecord.value.value), fromNumber(pricing.spread.amount)), multiply(fromNumber(smc), coefficient)), formulaId: "GAS_PSV_PLUS_SPREAD_TIMES_SMC", formulaInputs: { month: market.month, smc, correctionCoefficient: request.consumption.correctionCoefficient.value ?? 1, correctionCoefficientRequired: request.consumption.correctionCoefficient.required, effectiveSmc: toDecimal(multiply(fromNumber(smc), coefficient), 6), psvEurPerSmc: gasRecord.value.value, spreadPerSmc: pricing.spread.amount, marketRecordId: gasRecord.recordId, marketVersion: gasRecord.version, taxTreatment: pricing.spread.taxTreatment } });
-  });
+  else {
+    const verification = verifyGasIndex(pricing.indexDefinition, offer.offerCode);
+    if (verification.methodology !== "CORRESPONDING") fail("GAS_INDEX_NOT_VERIFIED");
+    const ctePcs = pricing.indexDefinition?.pcsGjPerSmc ?? null;
+    markets.forEach((market) => {
+      const smc = profileForGas(request, market.month);
+      const marketRecord = market.record;
+      if (marketRecord.vector !== "GAS") fail("MARKET_DATA_INVALID");
+      const gasRecord = marketRecord as GasMonthlyPsvRecord;
+      const cmem = cmemOf(gasRecord);
+      // The CTE's own PCS, when it differs from ARERA's, converts the €/MWh; otherwise ARERA's €/Smc is used as published.
+      const ownPcs = ctePcs !== null && Math.abs(ctePcs - cmem.pcs) > 1e-9;
+      const psv = ownPcs ? divide(multiply(cmem.eurPerMwh, fromNumber(ctePcs)), fromNumber(GJ_PER_MWH)) : fromNumber(gasRecord.value.value);
+      const source = (gasRecord as { readonly source?: { readonly sourceId?: string; readonly name?: string; readonly url?: string; readonly sourceSha256?: string } }).source;
+      target.push({ componentId: `energy:${market.month}`, category: "ENERGY", label: `Energia GAS indicizzata ${market.month}`, sign: "CHARGE", value: multiply(add(psv, fromNumber(pricing.spread.amount)), multiply(fromNumber(smc), coefficient)), formulaId: "GAS_PSV_PLUS_SPREAD_TIMES_SMC", formulaInputs: { month: market.month, smc, correctionCoefficient: request.consumption.correctionCoefficient.value ?? 1, correctionCoefficientRequired: request.consumption.correctionCoefficient.required, effectiveSmc: toDecimal(multiply(fromNumber(smc), coefficient), 6), psvEurPerSmc: ownPcs ? toDecimal(psv, 6) : gasRecord.value.value, psvEurPerSmcPublished: gasRecord.value.value, psvEurPerMwh: cmem.eurPerMwhText, pcsGjPerSmc: ownPcs ? ctePcs : cmem.pcs, pcsOrigin: ownPcs ? "CTE" : "ARERA_CMEM", spreadPerSmc: pricing.spread.amount, ctePriceFormula: "(PSV + spread) × Smc × C", indexMethodology: verification.methodology, indexVerification: verification.reason, marketSourceId: source?.sourceId ?? "", marketSource: source?.name ?? "", marketSourceUrl: source?.url ?? "", marketSourceSha256: source?.sourceSha256 ?? "", marketPeriod: `${gasRecord.effectiveFrom}/${gasRecord.effectiveTo}`, marketRecordId: gasRecord.recordId, marketVersion: gasRecord.version, taxTreatment: pricing.spread.taxTreatment } });
+    });
+  }
   if (pricing.mode === "FIXED" && pricing.spread.status === "DECLARED") target.push({ componentId: "energy:fixed-spread", category: "ENERGY", label: "Spread GAS", sign: "CHARGE", value: multiply(fromNumber(pricing.spread.component.amount), effectiveTotal), formulaId: "GAS_SPREAD_TIMES_SMC", formulaInputs: { spreadPerSmc: pricing.spread.component.amount, effectiveSmc: toDecimal(effectiveTotal, 6), taxTreatment: pricing.spread.component.taxTreatment } });
   return effectiveTotal;
 }
@@ -644,18 +668,27 @@ export async function calculatePreparedOffer(request: SimulationRequest, prepare
   // that spread repeated.
   const indexedSpread = prepared.offer.pricing.mode === "INDEXED" ? prepared.offer.pricing.spread.amount : null;
   const repeatsSpread = (fee: CalculationReadyOffer["variableFees"][number]) => indexedSpread !== null && fee.unit === "EUR_PER_KWH" && Math.abs(fee.amount - indexedSpread) < 1e-9 && !/commercializ|sbilanc|dispacc|capacit|perdit|gestion|servizi|verde|green/i.test(fee.label);
+  // Tony (18/12/2026, GAS FAMILY 26 «Totale corrispettivi a consumo del venditore PSV + 0,18 €/Smc»): the reading stored the
+  // offer box as the spread and again as «Quote variabili 0,18 €/Smc». A per-Smc fee equal to the CTE's own spread, with no name
+  // of its own, is that spread repeated (compared with the CTE's spread, before any company correttivo moves it). Gas only.
+  const cteGasSpread = request.vector === "GAS" && prepared.version.contract.vector === "GAS" && prepared.version.contract.pricing.mode === "INDEXED" ? prepared.version.contract.pricing.spread.amount : null;
+  const repeatsGasSpread = (fee: CalculationReadyOffer["variableFees"][number]) => cteGasSpread !== null && fee.unit === "EUR_PER_SMC" && Math.abs(fee.amount - cteGasSpread) < 1e-9 && /^\s*quot[ae]\s+variabil[ei]\s*$/i.test(fee.label ?? "");
   // Tony (29/10): "lo spread 0,03 è comprensivo di quello che prevede la norma". A household offer from 1 April 2026 has one
   // spread covering every cost outside the index, sbilanciamento and commercializzazione included (delibera 386/2025/R/com):
   // a per-kWh imbalance or commercialization charge read apart from it is the spread again, never a second charge.
   const householdSpreadOnly = request.vector === "EE" && indexedSpread !== null && dependencies.trustedElectricityContext?.regulatoryCustomerScope?.startsWith("DOMESTIC") === true && request.supplyPeriod.periodStart.slice(0, 10) >= "2026-04-01";
   const insideSpread = (fee: CalculationReadyOffer["variableFees"][number]) => householdSpreadOnly && fee.unit === "EUR_PER_KWH" && /commercializ|sbilanc/i.test(`${fee.label ?? ""} ${fee.feeId ?? ""}`);
-  addFeeComponents(drafts, prepared.offer.variableFees.filter((fee) => !repeatsSpread(fee) && !insideSpread(fee)), "VARIABLE_FEE", request, totalQuantity, months);
+  addFeeComponents(drafts, prepared.offer.variableFees.filter((fee) => !repeatsSpread(fee) && !insideSpread(fee) && !repeatsGasSpread(fee)), "VARIABLE_FEE", request, totalQuantity, months);
   if (!householdSpreadOnly) addDeclaredComponent(drafts, prepared.offer.imbalance, "IMBALANCE", request, totalQuantity, months);
   // Tony (28/10): "certamente il contributo una tantum solo sulla prima bolletta". A bill already issued with this CTE that
   // does not charge it is not the first one, so its simulation leaves the one-off fees out.
   const current = dependencies.currentOffer;
   const laterBill = current !== undefined && !current.oneOffBilled && isSameOffer({ billSupplier: current.supplier, billOffer: current.offer, offerSupplier: prepared.version.contract.supplier.name, offerCode: prepared.version.contract.offer.code, offerName: prepared.version.contract.offer.name });
-  if (!laterBill) addOneOffComponents(drafts, prepared.offer.oneOffFees);
+  // Tony (18/12/2026, motore GAS; reading rule «voltura, subentro, costo pratica ... non sono spesa di fornitura»): a gas one-off
+  // the CTE charges only on a voltura or subentro is not priced on a change of supplier; it is listed in the warnings. Gas only.
+  const conditionalGasOneOff = (fee: CteFeeComponent) => request.vector === "GAS" && /voltur|subentr|costo\s+pratica/i.test(fee.label ?? "");
+  const skippedOneOffs = prepared.offer.oneOffFees.filter(conditionalGasOneOff);
+  if (!laterBill) addOneOffComponents(drafts, prepared.offer.oneOffFees.filter((fee) => !conditionalGasOneOff(fee)));
   addFeeComponents(drafts, prepared.offer.commercialDiscounts, "DISCOUNT", request, totalQuantity, months);
   const bta6 = request.vector === "EE" && dependencies.trustedElectricityContext?.regulatoryCustomerScope === "NON_DOMESTIC_BT_BTA6";
   const contractual = bta6 ? evaluateContractualPassThrough(prepared.offer, request.supplyPeriod) : null;
@@ -715,7 +748,7 @@ export async function calculatePreparedOffer(request: SimulationRequest, prepare
   const contractualMetadata = contractual === null ? {} : { contractualPassThroughCompleteness: contractual.completeness, contractualPassThroughStates: contractual.states, bta6NetOfTaxCompleteCandidate: bta6CompleteCandidate };
   const payload = { schemaVersion: 1 as const, engineVersion: "1" as const, normalizedInput, sourceCte: { archiveId: prepared.record.archiveId, cteId: prepared.record.cteId, versionId: prepared.version.versionId, version: prepared.version.contract.version, supplier: prepared.version.contract.supplier.name, offerCode: prepared.offer.offerCode }, marketData, components, totalCommercialCost: money(totalCommercial), totalRegulatedSubsetCost: totalRegulated === null ? null : money(totalRegulated), totalCommercialPlusRegulatedSubsetCost: totalPlusRegulated === null ? null : money(totalPlusRegulated), costScope, regulatedComponentsIncluded: regulated === null ? [] : [...regulated.includedComponents], regulatoryData: { references: regulated?.references ?? [] }, unitCost, roundingPolicy: "ROUND_HALF_UP_TO_CENT_PER_COMPONENT" as const, ...contractualMetadata };
   const resultFingerprint = fingerprint(payload);
-  return { ...payload, calculationId: `calc_${resultFingerprint.slice(0, 32)}`, fingerprint: resultFingerprint, calculatedAt: `${request.calculationDate}T00:00:00.000Z`, tenantId: request.tenantId, vector: request.vector, customerCategory: request.customerCategory, ...(request.vector === "EE" ? { voltageLevel: request.voltageLevel } : {}), calculationDate: request.calculationDate, supplyPeriod: request.supplyPeriod, currency: "EUR", taxTreatment: request.taxTreatment, savingsVsBaseline: comparableSavings, warnings: [...componentWarning(request), ...(regulated === null || netOfTaxComplete ? [] : [regulated.partialWarning]), ...(request.baseline !== undefined && baselineScope !== costScope ? ["BASELINE_COST_SCOPE_MISMATCH"] : []), ...missingOfficial.map((item) => `OFFICIAL_VALUE_MISSING:${item}`), ...bta6PowerNotices] };
+  return { ...payload, calculationId: `calc_${resultFingerprint.slice(0, 32)}`, fingerprint: resultFingerprint, calculatedAt: `${request.calculationDate}T00:00:00.000Z`, tenantId: request.tenantId, vector: request.vector, customerCategory: request.customerCategory, ...(request.vector === "EE" ? { voltageLevel: request.voltageLevel } : {}), calculationDate: request.calculationDate, supplyPeriod: request.supplyPeriod, currency: "EUR", taxTreatment: request.taxTreatment, savingsVsBaseline: comparableSavings, warnings: [...componentWarning(request), ...(regulated === null || netOfTaxComplete ? [] : [regulated.partialWarning]), ...(request.baseline !== undefined && baselineScope !== costScope ? ["BASELINE_COST_SCOPE_MISMATCH"] : []), ...missingOfficial.map((item) => `OFFICIAL_VALUE_MISSING:${item}`), ...bta6PowerNotices, ...skippedOneOffs.map((fee) => `GAS_ONE_OFF_CONDITIONAL_EXCLUDED:${fee.feeId}`), ...(request.vector === "GAS" && request.sourceBill ? ["GAS_REGULATED_NOT_CALCULATED"] : [])] };
 }
 
 export async function calculateApprovedOffer(cteRepository: CteArchiveRepository, marketRepository: MarketArchiveRepository, request: SimulationRequest, archiveId: string, dependencies: CalculationDependencies = {}): Promise<CalculationResult> { const prepared = await prepareApprovedOffer(cteRepository, marketRepository, request, archiveId, dependencies.eligibilityOverriddenCteIds); return calculatePreparedOffer(request, prepared, dependencies); }

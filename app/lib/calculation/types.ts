@@ -114,7 +114,9 @@ export type CalculationExclusionCode =
   /** Tony 17/12/2026: CTE on the 300/05 parameter (PUNop), an index the engine does not support yet. */
   | "PRICE_INDEX_UNSUPPORTED"
   /** Tony 17/12/2026: CTE on the monthly PUN Index GME, whose official source is not configured («Fonte non configurata»). */
-  | "PUN_INDEX_SOURCE_NOT_CONFIGURED";
+  | "PUN_INDEX_SOURCE_NOT_CONFIGURED"
+  /** Tony 18/12/2026: gas CTE whose PSV definition does not correspond to the archived ARERA CMEM (or is not defined). */
+  | "GAS_INDEX_NOT_VERIFIED";
 
 export interface CalculationExclusion {
   readonly archiveId: string;

@@ -2,6 +2,8 @@ import type { CteExtractionField, CteExtractionFieldStatus, CteIngestionRecord }
 import type { CteCapacityMarketScheduleEntry, CteContract, CteDispatchingReference, CteEconomicDuration, CteExitFee, CteLossReference, CteLossSemantics, CtePassThroughComponent, CtePunResolutionRule, CteLossTreatment } from "./types";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { validateCteContract } from "./validation.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { statedPerYear } from "./gas-repair.ts";
 
 export type CteReviewValue = string | number | readonly string[] | readonly CtePassThroughComponent[] | CteEconomicDuration | CteLossSemantics | CteExitFee | null;
 
@@ -269,7 +271,10 @@ function feeComponent(field: CteReviewField | undefined, feeId: string, vector: 
     if (monthlyEquivalent !== null && Math.abs(monthlyEquivalent - amount / 12) > 0.000001) return null;
     return { feeId, label: label ?? field?.label ?? feeId, amount, currency: "EUR", unit, period: "YEAR", monthlyEquivalent: amount / 12, taxTreatment: tax, ...(lossTreatment === undefined ? {} : { lossTreatment }) };
   }
-  return { feeId, label: label ?? field?.label ?? feeId, amount, currency: "EUR", unit, taxTreatment: tax, ...(lossTreatment === undefined ? {} : { lossTreatment }) };
+  // Tony (18/12/2026, GAS FAMILY 26 «168 €/PdR/anno, fatturato in quote mensili pari a 14 €/mese»): a gas fee read per year
+  // with its monthly twelfth is a yearly fee, never 168 €/month. Gas only.
+  const yearly = vector === "GAS" && unit === "EUR_PER_MONTH" && field?.periodicity === "anno" && statedPerYear(amount, { approvedSnapshot: { reviewFields: [field] } });
+  return { feeId, label: label ?? field?.label ?? feeId, amount, currency: "EUR", unit: yearly ? "EUR_PER_YEAR" : unit, taxTreatment: tax, ...(lossTreatment === undefined ? {} : { lossTreatment }) };
 }
 
 // A fee field can declare several lines ("PCV 15 €/mese; spesa aggiuntiva FLEX 36 €/anno"): each line with an amount and a period is its own fee.

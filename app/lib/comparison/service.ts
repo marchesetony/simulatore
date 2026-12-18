@@ -41,6 +41,7 @@ const exclusionMessages: Readonly<Record<CalculationExclusionCode, string>> = {
   COMPARISON_INCOMPATIBLE: "The offer cannot be compared with this simulation",
   PRICE_INDEX_UNSUPPORTED: "The CTE price index (PUNop, ARERA 300/05) is not supported: the PUN Index is never used in its place",
   PUN_INDEX_SOURCE_NOT_CONFIGURED: "The CTE is indexed to the monthly PUN Index GME, whose official source is not configured: the bands and the 300/05 parameter are never used in its place",
+  GAS_INDEX_NOT_VERIFIED: "The CTE's PSV definition does not correspond to the archived ARERA CMEM (or is not defined): the CMEM is never used in its place without confirmation",
 };
 
 function codeOf(error: unknown): CalculationExclusionCode {
