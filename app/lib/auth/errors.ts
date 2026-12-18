@@ -7,7 +7,10 @@ export type AuthErrorCode =
   | "AUTHENTICATION_INVALID"
   | "AUTHORIZATION_DENIED"
   | "TENANT_MISMATCH"
-  | "TENANT_PRINCIPAL_INVALID";
+  | "TENANT_PRINCIPAL_INVALID"
+  /** Tony (12/12/2026, "PASSO 1"): recorded in the audit; callers receive AUTHENTICATION_REQUIRED / AUTHENTICATION_INVALID. */
+  | "COMPANY_SUSPENDED"
+  | "COMPANY_STATUS_UNAVAILABLE";
 
 export class AuthenticationError extends Error {
   readonly code: AuthErrorCode;

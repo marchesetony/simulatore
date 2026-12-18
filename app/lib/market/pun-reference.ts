@@ -1,12 +1,17 @@
 import type { PublicBillDocument } from "../foundation/real-bill";
-import type { StructuredBillExtraction } from "../ingestion/structured-bill";
+import type { StructuredBillExtraction } from "../ingestion/structured-bill.ts";
 import type { MarketArchiveRecord, MarketArchiveRepository } from "./types";
+import { authorizedPunIndex, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "./pun-index-source";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { compareMarketVersions } from "./service.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { buildBillAnalystReview } from "../foundation/bill-analyst-review.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { attachBillRegulatoryAudit } from "../foundation/bill-public-audit.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { estimateBillSpread } from "./bill-spread.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { operationalMarketMonths, operationalMarketView, romeToday } from "./operational-window.ts";
 
 export type PunTariffStructure = "MONO" | "F1_F2_F3";
 
@@ -24,6 +29,8 @@ export interface InvoicePunReference {
   readonly publishedAt: string | null;
   readonly retrievedAt: string | null;
   readonly status: "AVAILABLE" | "UNAVAILABLE";
+  /** Tony 17/12/2026: a single-rate reference needs the monthly PUN Index, whose source is not configured. */
+  readonly unavailableReason?: typeof PUN_INDEX_SOURCE_NOT_CONFIGURED;
   readonly billAppliedPun: number | null;
   readonly spread: number | null;
   readonly difference: number | null;
@@ -78,18 +85,20 @@ function isOfficialPunSource(record: MarketArchiveRecord): boolean {
 }
 
 function unavailableReference(referenceMonth: string, pricingMode: PunTariffStructure): InvoicePunReference {
-  return { referenceMonth, pricingMode, monthly: null, f1: null, f2: null, f3: null, unit: unavailableUnit, authority: "GME", sourceType: "OFFICIAL", sourceReference: null, publishedAt: null, retrievedAt: null, status: "UNAVAILABLE", billAppliedPun: null, spread: null, difference: null, differencePercent: null };
+  return { referenceMonth, pricingMode, monthly: null, f1: null, f2: null, f3: null, unit: unavailableUnit, authority: "GME", sourceType: "OFFICIAL", sourceReference: null, publishedAt: null, retrievedAt: null, status: "UNAVAILABLE", ...(pricingMode === "MONO" ? { unavailableReason: PUN_INDEX_SOURCE_NOT_CONFIGURED } : {}), billAppliedPun: null, spread: null, difference: null, differencePercent: null };
 }
 
 function availableReference(record: MarketArchiveRecord, pricingMode: PunTariffStructure): InvoicePunReference | null {
   const market = record.record;
   if (market.vector !== "EE" || market.index !== "PUN") return null;
-  if (pricingMode === "MONO" && (!market.monthly || !finite(market.monthly.value))) return null;
+  // Tony 17/12/2026: the monthly PUN Index only from an authorised source (none today): otherwise «Fonte non configurata».
+  const monthly = authorizedPunIndex(market);
+  if (pricingMode === "MONO" && (!monthly || !finite(monthly.value))) return null;
   if (pricingMode === "F1_F2_F3" && ![market.f1, market.f2, market.f3].every((rate) => rate && finite(rate.value))) return null;
   return {
     referenceMonth: record.month,
     pricingMode,
-    monthly: pricingMode === "MONO" ? market.monthly?.value ?? null : null,
+    monthly: pricingMode === "MONO" ? monthly?.value ?? null : null,
     f1: pricingMode === "F1_F2_F3" ? market.f1?.value ?? null : null,
     f2: pricingMode === "F1_F2_F3" ? market.f2?.value ?? null : null,
     f3: pricingMode === "F1_F2_F3" ? market.f3?.value ?? null : null,
@@ -127,9 +136,40 @@ export function officialPunInputFromPublicBill(document: Pick<PublicBillDocument
   return { tenantId: document.tenantId, vector: document.resolvedVector, billingPeriod: structuredPeriod ? { periodStart: structuredPeriod.from, periodEnd: structuredPeriod.to } : profilePeriod, structure: structureFromExtraction(document.structuredBill) };
 }
 
-export async function attachOfficialPun(document: PublicBillDocument, repository: MarketArchiveRepository): Promise<PublicBillDocument> {
-  const invoicePunReferences = await resolveOfficialPunForBill(repository, officialPunInputFromPublicBill(document));
-  const next = { ...document, invoicePunReferences };
+// Tony (5/11/2026, "cancellare e ripartire da zero"): a bill shows what Claude read from its pages (app/lib/reading/
+// bill-reader.ts). Nothing is added or replaced any more with values parsed from the PDF text layer (formula table, offer
+// box, scontrino, period, voltage): the read billing period only fills the review form.
+export async function withDocumentPriceRows<T extends Pick<PublicBillDocument, "resolvedVector" | "structuredBill" | "fileName">>(document: T, read?: () => Promise<Uint8Array>): Promise<T> {
+  void read;
+  return withReadBillingPeriodField(document);
+}
+
+export function withReadBillingPeriodField<T extends { readonly structuredBill?: StructuredBillExtraction | null }>(document: T): T {
+  const fields = (document as { readonly fields?: PublicBillDocument["fields"] }).fields;
+  const period = document.structuredBill?.billingPeriod;
+  if (!fields || fields.billingPeriod.value || period?.status !== "FOUND" || !period.value) return document;
+  return { ...document, fields: { ...fields, billingPeriod: { value: `${period.value.from} - ${period.value.to}`, confidence: period.confidence, source: "document-ai", confirmed: false } } };
+}
+
+/** Fetches the official PUN of the bill months when the archive lacks them (the cron only runs in production). */
+export async function ensureOfficialPunForBill(document: Pick<PublicBillDocument, "tenantId" | "resolvedVector" | "normalized" | "structuredBill">, repository: MarketArchiveRepository, refresh: (() => Promise<unknown>) | null): Promise<void> {
+  const input = officialPunInputFromPublicBill(document);
+  // Only months of the operational window can be fetched and used (Tony 17/11/2026); older ones never trigger a refresh.
+  const window = new Set(operationalMarketMonths(romeToday()));
+  const months = deriveInvoiceReferenceMonths(input.billingPeriod).filter((month) => window.has(month));
+  if (input.vector !== "EE" || months.length === 0 || !refresh) return;
+  const records = await repository.list(input.tenantId);
+  if (months.every((month) => records.some((record) => record.status === "APPROVED" && record.vector === "EE" && record.index === "PUN" && record.month === month && isOfficialPunSource(record)))) return;
+  try { await refresh(); } catch { /* A GME outage leaves the spread marked as not calculable. */ }
+}
+
+export async function attachOfficialPun(document: PublicBillDocument, archive: MarketArchiveRepository): Promise<PublicBillDocument> {
+  // The PUN shown with a bill and its spread estimate are calculations too: PUN outside the six operational months is not read.
+  const repository = operationalMarketView(archive);
+  const input = officialPunInputFromPublicBill(document);
+  const invoicePunReferences = await resolveOfficialPunForBill(repository, input);
+  const currentSpread = input.vector === "EE" ? estimateBillSpread(document.structuredBill, deriveInvoiceReferenceMonths(input.billingPeriod), await repository.list(input.tenantId), isOfficialPunSource) : null;
+  const next = { ...document, invoicePunReferences, currentSpread };
   const rebuiltReview = buildBillAnalystReview(next);
   const billingAddress = document.analystReview.receipt.billingAddress;
   const reviewed = { ...next, analystReview: { ...rebuiltReview, receipt: { ...rebuiltReview.receipt, billingAddress: billingAddress.status === "FOUND" ? billingAddress : rebuiltReview.receipt.billingAddress } } };

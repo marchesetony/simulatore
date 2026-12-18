@@ -35,7 +35,7 @@ function cte(kind, id, options = {}) {
     tenantId: options.tenantId ?? tenant,
     approval: options.approval ?? approval,
     supplier: { supplierId: `${id}-supplier`, name: options.supplierName ?? `${id} Supplier` },
-    offer: { offerId: `${id}-offer`, name: `${id} Offer`, code: options.offerCode ?? `${id}-CODE` },
+    offer: { offerId: `${id}-offer`, name: options.offerName ?? `${id} Offer`, code: options.offerCode ?? `${id}-CODE` },
     validity: options.validity ?? { periodStart: "2026-01-01", periodEnd: "2027-01-01" },
     expiry: options.expiry ?? { status: "NO_EXPIRY_DECLARED", reason: "NOT_PROVIDED" },
     eligibility: options.eligibility ?? (kind === "EE" ? { customerTypes: ["NON_RESIDENTIAL"], voltageLevels: ["LV"] } : { customerTypes: ["NON_RESIDENTIAL"] }),
@@ -70,24 +70,60 @@ try {
   const marketRepository = new LocalMarketArchiveRepository(path.join(root, "market"));
   await addMarket(marketRepository, pun("2026-01"));
   await addMarket(marketRepository, pun("2026-02"));
+  // Tony 17/12/2026: no source is authorised for the monthly PUN Index GME: a monthly value is refused at the archive.
+  await assert.rejects(() => addMarket(marketRepository, { ...pun("2026-03"), monthly: { value: 90, currency: "EUR", unit: "EUR_PER_MWH" } }), /PUN_INDEX_SOURCE_NOT_CONFIGURED/);
+  await addMarket(marketRepository, pun("2026-03"));
   await addMarket(marketRepository, psv("2026-01"));
   await addMarket(marketRepository, psv("2026-02"));
 
   const fixedEe = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-ee-fixed"), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
-  const indexedEe = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-ee-indexed", { pricing: { mode: "INDEXED", reference: "PUN", spread: price(0.01, "EUR_PER_KWH") } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
+  // Tony 17/12/2026: an indexed CTE is calculated on the bands only when it defines the PUN per time band (GME «Prezzo medio per
+  // fasce»); a CTE on the monthly PUN Index GME is «non determinabile» (source not configured).
+  const indexedEe = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-ee-indexed", { offerName: "Offerta PUN per fasce F1, F2, F3", pricing: { mode: "INDEXED", reference: "PUN", spread: price(0.01, "EUR_PER_KWH") } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
+  const punIndexEe = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-ee-pun-index", { offerName: "PUN Index GME + spread", pricing: { mode: "INDEXED", reference: "PUN", spread: price(0.01, "EUR_PER_KWH") } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
   const fixedGas = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("GAS", "cte-gas-fixed"), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
-  const indexedGas = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("GAS", "cte-gas-indexed", { pricing: { mode: "INDEXED", reference: "PSV", spread: price(0.08, "EUR_PER_SMC") } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
+  const indexedGas = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("GAS", "cte-gas-indexed", { pricing: { mode: "INDEXED", reference: "PSV", spread: price(0.08, "EUR_PER_SMC"), indexDefinition: { text: "PSV: CMEM,m pubblicato da ARERA", pcsGjPerSmc: null, source: "CTE_READING" } } }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
 
   const fixedEeResult = await calculateApprovedOffer(cteRepository, marketRepository, eeRequest(), fixedEe.archiveId);
   assert.equal(fixedEeResult.vector, "EE");
   assert.equal(fixedEeResult.totalCommercialCost.currency, "EUR");
   assert.ok(fixedEeResult.components.some((component) => component.formulaId === "EE_FIXED_PRICE_TIMES_KWH"));
   assert.deepEqual(fixedEeResult, await calculateApprovedOffer(cteRepository, marketRepository, eeRequest(), fixedEe.archiveId), "calculation must be reproducible");
+  // Tony (28/10): "certamente il contributo una tantum solo sulla prima bolletta". A bill already issued with this CTE that
+  // does not charge it is a later bill: no one-off fee. The first bill (it charges it) and a different supplier keep it.
+  const oneOff = (result) => result.components.filter((component) => component.category === "ONE_OFF_FEE").length;
+  const later = await calculateApprovedOffer(cteRepository, marketRepository, eeRequest(), fixedEe.archiveId, { currentOffer: { supplier: "cte-ee-fixed Supplier S.p.A.", offer: "Offerta cte-ee-fixed-CODE", oneOffBilled: false } });
+  assert.equal(oneOff(fixedEeResult), 1); assert.equal(oneOff(later), 0);
+  assert.equal(fixedEeResult.totalCommercialCost.minorUnits - later.totalCommercialCost.minorUnits, 200);
+  assert.equal(oneOff(await calculateApprovedOffer(cteRepository, marketRepository, eeRequest(), fixedEe.archiveId, { currentOffer: { supplier: "cte-ee-fixed Supplier", offer: "cte-ee-fixed-CODE", oneOffBilled: true } })), 1);
+  assert.equal(oneOff(await calculateApprovedOffer(cteRepository, marketRepository, eeRequest(), fixedEe.archiveId, { currentOffer: { supplier: "Altro fornitore", offer: "cte-ee-fixed-CODE", oneOffBilled: false } })), 1);
 
   const indexedEeRequest = eeRequest({ supplyPeriod: { periodStart: "2026-01-01", periodEnd: "2026-03-01" }, consumption: { basis: "PERIOD", unit: "KWH", f1: 300, f2: 100, f3: 100, monthlyProfile: [{ month: "2026-01", f1: 150, f2: 50, f3: 25 }, { month: "2026-02", f1: 150, f2: 50, f3: 75 }] } });
   const indexedEeResult = await calculateApprovedOffer(cteRepository, marketRepository, indexedEeRequest, indexedEe.archiveId);
   assert.equal(indexedEeResult.marketData.length, 2);
   assert.equal(indexedEeResult.components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD").length, 6);
+  // The CTE on the monthly PUN Index GME: never calculated on the bands in its place, whatever the bill.
+  await assert.rejects(() => calculateApprovedOffer(cteRepository, marketRepository, indexedEeRequest, punIndexEe.archiveId), /PUN_INDEX_SOURCE_NOT_CONFIGURED/);
+  // Tony (29/10, "stessa cte, stessa bolletta"): a monorario bill simulated with its own CTE needs the month's single PUN, as the
+  // bill does: with no authorised monthly PUN Index it stops (17/12/2026), never falls back to the bands; any other CTE, or a bill
+  // priced by band, keeps the F1/F2/F3 PUN.
+  const marchRequest = eeRequest({ supplyPeriod: { periodStart: "2026-03-01", periodEnd: "2026-04-01" }, consumption: { basis: "PERIOD", unit: "KWH", f1: 300, f2: 100, f3: 100 } });
+  const sameMono = { supplier: "cte-ee-indexed Supplier", offer: "cte-ee-indexed-CODE", oneOffBilled: false, indexStructure: "MONO" };
+  await assert.rejects(() => calculateApprovedOffer(cteRepository, marketRepository, marchRequest, indexedEe.archiveId, { currentOffer: sameMono }), /MARKET_MONTHLY_PUN_MISSING/);
+  const bandEnergy = (await calculateApprovedOffer(cteRepository, marketRepository, marchRequest, indexedEe.archiveId, { currentOffer: { ...sameMono, indexStructure: "BANDS" } })).components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD");
+  assert.equal(bandEnergy.length, 3);
+  const otherMono = (await calculateApprovedOffer(cteRepository, marketRepository, marchRequest, indexedEe.archiveId, { currentOffer: { ...sameMono, supplier: "Altro fornitore", offer: "Altra offerta" } })).components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD");
+  assert.equal(otherMono.length, 3, "another supplier's monorario bill does not decide this CTE's structure");
+  // Tony (20/11/2026, PUN maggio 2026 a sole fasce): a month without the official monthly PUN stops a monorario calculation with
+  // the same CTE; it never falls back to the bands. Band calculations of that month go on.
+  const januaryRequest = eeRequest({ supplyPeriod: { periodStart: "2026-01-01", periodEnd: "2026-02-01" }, consumption: { basis: "PERIOD", unit: "KWH", f1: 300, f2: 100, f3: 100 } });
+  await assert.rejects(() => calculateApprovedOffer(cteRepository, marketRepository, januaryRequest, indexedEe.archiveId, { currentOffer: sameMono }), /MARKET_MONTHLY_PUN_MISSING/);
+  assert.equal((await calculateApprovedOffer(cteRepository, marketRepository, januaryRequest, indexedEe.archiveId, { currentOffer: { ...sameMono, indexStructure: "BANDS" } })).components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD").length, 3);
+  // Tony (28/10, BPower BE Family Casa Protetta, "PUN Index GME + 0,03 €/kWh ... spread al lordo delle perdite di rete"):
+  // the spread read again as a generic per-kWh fee is not charged twice.
+  const grossSpread = await createCteArchive(cteRepository, { tenantId: tenant, contract: cte("EE", "cte-ee-gross-spread", { offerName: "PUN per fasce + spread lordo", pricing: { mode: "INDEXED", reference: "PUN", spread: { ...price(0.01, "EUR_PER_KWH"), lossTreatment: "GROSS_OF_LOSSES" } }, variableFees: [fee("cte-ee-gross-spread-variable", "Quote variabili", 0.01, "EUR_PER_KWH"), fee("cte-ee-gross-spread-comm", "Commercializzazione", 0.01, "EUR_PER_KWH")] }), now: "2026-01-02T00:00:00.000Z", actor: "SMOKE" });
+  const grossResult = await calculateApprovedOffer(cteRepository, marketRepository, indexedEeRequest, grossSpread.archiveId);
+  assert.deepEqual(grossResult.components.filter((component) => component.category === "VARIABLE_FEE" && component.formulaId === "FEE_RATE_TIMES_BASIS").map((component) => component.label), ["Commercializzazione"]);
 
   const fixedGasResult = await calculateApprovedOffer(cteRepository, marketRepository, gasRequest(), fixedGas.archiveId);
   assert.ok(fixedGasResult.components.some((component) => component.formulaId === "GAS_FIXED_PRICE_TIMES_SMC"));

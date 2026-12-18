@@ -87,6 +87,9 @@ export function generateProposal(rawRequest: unknown, tenantId: string, required
     : (() => { const result = selectedComparisonCalculation(request); return { calculation: result.calculation, comparison: result.comparison, rankingPosition: result.rankingPosition, tieGroup: result.tieGroup }; })();
   assertOfferMatches(request.selectedOffer, selected.calculation);
   assertCommon(request, selected.calculation);
+  // Tony (27/11/2026, attività 06): a BTA6 power quota left NON DETERMINABILE (the bill does not document the power of every
+  // month) gives a provisional total: no proposal, whatever the screen shows.
+  if (selected.calculation.warnings.some((warning) => warning.startsWith("OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:"))) proposalFail("PROPOSAL_BTA6_POWER_QUOTA_NOT_DETERMINABLE");
   const sourceBill = sourceBillFor(request, selected.calculation);
   const normalized = selected.calculation.normalizedInput;
   const baseline = baselineFrom(selected.calculation);

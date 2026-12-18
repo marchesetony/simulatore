@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type { RegulatoryValueRecord } from "../foundation/regulatory-types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { createRegulatoryValue, isAllowedAreraUrl } from "../foundation/arera-electricity-regulatory.ts";
+import { createRegulatoryValue, isAllowedAreraUrl, isAllowedOfficialRegulatoryUrl } from "../foundation/arera-electricity-regulatory.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { validateChecksum } from "../foundation/regulatory-validation.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { RegulatoryApprovalDomainService, regulatoryApprovalDomainId } from "../regulatory-approval-domain.ts";
+import { RegulatoryApprovalDomainService, regulatoryApprovalDomainId, type RegulatoryApprovalRole } from "../regulatory-approval-domain.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { ProductionRegulatoryPersistenceBridge } from "../regulatory-bridge.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -76,13 +76,20 @@ export interface RegulatoryRefreshDependencies {
   readonly dryRun?: boolean;
   /** Optional exact domain allow-list for a scoped projection run. */
   readonly domainKeys?: readonly string[];
+  /** Who approves: the independent official data service passes its technical identity (Tony 21/11/2026); default unchanged. */
+  readonly principal?: { readonly principalId: string; readonly role: RegulatoryApprovalRole };
 }
 
 const actor = "user_regulatory-auto-refresh";
 const validDate = (value: string): string => { if (!Number.isFinite(Date.parse(value))) throw new Error("REGULATORY_REFRESH_TIMESTAMP_INVALID"); return new Date(value).toISOString(); };
 const addDays = (value: string, days: number): string => new Date(Date.parse(value) + days * 86_400_000).toISOString();
 const runIdFor = (tenantId: string, trigger: string, now: string): string => `refresh_${createHash("sha256").update(`${tenantId}|${trigger}|${now}`, "utf8").digest("hex").slice(0, 40)}`;
-const errorText = (error: unknown): string => error instanceof Error ? error.message : "REGULATORY_REFRESH_UNKNOWN_ERROR";
+// The retry wrapper hides why the source failed: keep its last cause, so the archive page says what to fix (Tony, 28/10).
+const errorText = (error: unknown): string => {
+  if (!(error instanceof Error)) return "REGULATORY_REFRESH_UNKNOWN_ERROR";
+  const cause = (error as { readonly lastError?: unknown }).lastError;
+  return cause instanceof Error ? `${error.message}:${cause.message}` : error.message;
+};
 
 function initialState(tenantId: string): RegulatoryRefreshState {
   return { tenantId, status: "NEVER_SUCCESSFUL", lastAttemptAt: null, lastSuccessfulAt: null, nextExpectedCheckAt: null, consecutiveFailures: 0, sourceStatus: {}, errors: [], lease: null };
@@ -92,24 +99,25 @@ function stateId(tenantId: string): string { return deterministicRecordId("regul
 function runRecordId(runId: string): string { return `regulatory-refresh-run_${runId.slice(8)}`; }
 function stale(lastSuccessfulAt: string | null, now: string): boolean { return lastSuccessfulAt === null || Date.parse(now) - Date.parse(lastSuccessfulAt) > REGULATORY_REFRESH_STALE_DAYS * 86_400_000; }
 
-async function acquireLease(dependencies: RegulatoryRefreshDependencies, tenantId: string, runId: string, now: string): Promise<{ acquired: boolean; record: Awaited<ReturnType<RuntimeRepositories["regulatoryRefreshState"]["get"]>> }> {
+async function acquireLease(dependencies: RegulatoryRefreshDependencies, tenantId: string, runId: string, now: string): Promise<{ acquired: boolean; record: Awaited<ReturnType<RuntimeRepositories["regulatoryRefreshState"]["get"]>>; prior: RegulatoryRefreshState }> {
   const repository = dependencies.repositories.regulatoryRefreshState;
   const existing = await repository.get(tenantId, stateId(tenantId));
   const current = existing?.payload as RegulatoryRefreshState | undefined;
-  if (current?.lease && Date.parse(current.lease.expiresAt) > Date.parse(now) && current.lease.ownerRunId !== runId) return { acquired: false, record: existing };
+  if (current?.lease && Date.parse(current.lease.expiresAt) > Date.parse(now) && current.lease.ownerRunId !== runId) return { acquired: false, record: existing, prior: current };
   const payload: RegulatoryRefreshState = { ...(current ?? initialState(tenantId)), status: "RUNNING", lastAttemptAt: now, lease: { ownerRunId: runId, acquiredAt: now, expiresAt: addDays(now, 15 / (24 * 60)) } };
   try {
     const saved = await repository.put({ tenantId, recordId: stateId(tenantId), payload, expectedVersion: existing?.version, idempotencyKey: `lease:${runId}`, now });
-    return { acquired: true, record: saved };
+    return { acquired: true, record: saved, prior: current ?? initialState(tenantId) };
   } catch (error) {
-    if (errorText(error).includes("CONFLICT") || errorText(error).includes("ALREADY_EXISTS")) return { acquired: false, record: await repository.get(tenantId, stateId(tenantId)) };
+    if (errorText(error).includes("CONFLICT") || errorText(error).includes("ALREADY_EXISTS")) return { acquired: false, record: await repository.get(tenantId, stateId(tenantId)), prior: current ?? initialState(tenantId) };
     throw error;
   }
 }
 
 function assertCandidate(domain: RegulatoryRefreshDomain, candidate: RegulatoryValueRecord, tenantId: string): void {
   if (candidate.tenantId !== tenantId || candidate.componentCode !== domain.componentCode || candidate.customerScope !== domain.customerScope || candidate.normalizedUnit !== domain.normalizedUnit || candidate.regulatoryVariant !== domain.regulatoryVariant) throw new Error(`REGULATORY_REFRESH_DOMAIN_MISMATCH:${regulatoryDomainKey(domain)}`);
-  if (!isAllowedAreraUrl(candidate.sourceReference)) throw new Error("OFFICIAL_SOURCE_ALLOWLIST_FAILED");
+  const allowed = domain.sourceAdapter === "TERNA_CAPACITY" ? isAllowedOfficialRegulatoryUrl(candidate.sourceReference) && new URL(candidate.sourceReference).hostname.toLowerCase().endsWith("terna.it") : isAllowedAreraUrl(candidate.sourceReference);
+  if (!allowed) throw new Error("OFFICIAL_SOURCE_ALLOWLIST_FAILED");
   if (!candidate.sourceSha256 || !/^[a-f0-9]{64}$/i.test(candidate.sourceSha256)) throw new Error("SOURCE_SHA256_INVALID");
   validateChecksum(candidate);
   const from = Date.parse(candidate.effectiveFrom); const to = candidate.effectiveTo === null ? Number.POSITIVE_INFINITY : Date.parse(candidate.effectiveTo);
@@ -150,9 +158,11 @@ async function refreshDomain(domain: RegulatoryRefreshDomain, candidate: Regulat
   const approval = new RegulatoryApprovalDomainService({ regulatoryValues: dependencies.repositories.regulatoryValues, approvalDomains: dependencies.repositories.approvalDomains, auditEvents: dependencies.repositories.auditEvents });
   const evidenceReference = candidate.sourceReference;
   const correlationId = `regulatory-refresh:${runId}`;
+  const principalId = dependencies.principal?.principalId ?? actor;
+  const role: RegulatoryApprovalRole = dependencies.principal?.role ?? "ADMIN";
   const key = (action: string, target: string): string => `refresh:${runId}:${regulatoryDomainKey(domain)}:${action}:${target}`.slice(0, 160);
   if (same) {
-    await approval.approveRegulatoryValue({ tenantId, targetRecordId: same.payload.id, principalId: actor, role: "ADMIN", correlationId, idempotencyKey: key("approve", same.payload.id), evidenceReference });
+    await approval.approveRegulatoryValue({ tenantId, targetRecordId: same.payload.id, principalId, role, correlationId, idempotencyKey: key("approve", same.payload.id), evidenceReference });
     return { unchanged: 1, created: 0, approved: 0, replaced: 0 };
   }
   const samePeriod = values.find((stored) => stored.payload.componentCode === domain.componentCode && stored.payload.customerScope === domain.customerScope && stored.payload.normalizedUnit === domain.normalizedUnit && stored.payload.regulatoryVariant === domain.regulatoryVariant && stored.payload.effectiveFrom === candidate.effectiveFrom && stored.payload.effectiveTo === candidate.effectiveTo);
@@ -168,13 +178,13 @@ async function refreshDomain(domain: RegulatoryRefreshDomain, candidate: Regulat
     if (!openApproved) throw new Error("REGULATORY_OPEN_ENDED_ROLLOVER_NOT_APPROVED");
     const bounded = versionedRecord(openEnded.payload, `carry-forward-${candidate.effectiveFrom}`, { effectiveTo: candidate.effectiveFrom, carriedForwardFrom: openEnded.payload.id, confirmationSource: candidate.sourceReference });
     await saveIfMissing(dependencies.repositories.regulatoryValues, tenantId, bounded, now);
-    await approval.replaceRegulatoryValue({ tenantId, oldTargetRecordId: openEnded.payload.id, newTargetRecordId: bounded.id, principalId: actor, role: "ADMIN", correlationId, idempotencyKey: key("replace-open", bounded.id), evidenceReference });
+    await approval.replaceRegulatoryValue({ tenantId, oldTargetRecordId: openEnded.payload.id, newTargetRecordId: bounded.id, principalId, role, correlationId, idempotencyKey: key("replace-open", bounded.id), evidenceReference });
     replaced += 1;
   }
   await saveIfMissing(dependencies.repositories.regulatoryValues, tenantId, next, now);
   const result = approvedSamePeriod
-    ? await approval.replaceRegulatoryValue({ tenantId, oldTargetRecordId: samePeriod!.payload.id, newTargetRecordId: next.id, principalId: actor, role: "ADMIN", correlationId, idempotencyKey: key("replace-correction", next.id), evidenceReference })
-    : await approval.approveRegulatoryValue({ tenantId, targetRecordId: next.id, principalId: actor, role: "ADMIN", correlationId, idempotencyKey: key("approve", next.id), evidenceReference });
+    ? await approval.replaceRegulatoryValue({ tenantId, oldTargetRecordId: samePeriod!.payload.id, newTargetRecordId: next.id, principalId, role, correlationId, idempotencyKey: key("replace-correction", next.id), evidenceReference })
+    : await approval.approveRegulatoryValue({ tenantId, targetRecordId: next.id, principalId, role, correlationId, idempotencyKey: key("approve", next.id), evidenceReference });
   return { unchanged: 0, created: samePeriod && next.id === samePeriod.payload.id ? 0 : 1, approved: result.decision === "APPROVE" && !result.idempotent ? 1 : 0, replaced: replaced + (result.decision === "REPLACE" && !result.idempotent ? 1 : 0) };
 }
 
@@ -189,9 +199,11 @@ export async function runRegulatoryRefresh(input: { readonly tenantId: string } 
   const runId = input.runId ?? runIdFor(input.tenantId, trigger, now);
   const dryRun = input.dryRun === true;
   const reader = input.sourceReader ?? createAreraRegulatorySourceReader();
+  let stateBeforeRun: RegulatoryRefreshState | null = null;
   if (!dryRun) {
     const lease = await acquireLease(input, input.tenantId, runId, now);
     if (!lease.acquired) return { runId, tenantId: input.tenantId, status: "ALREADY_RUNNING", dryRun: false, unchangedCount: 0, createdCount: 0, approvedCount: 0, replacedCount: 0, failedCount: 0, errors: ["REGULATORY_REFRESH_ALREADY_RUNNING"], sourceChecks: [] };
+    stateBeforeRun = lease.prior;
   }
   const checks: Array<RegulatoryRefreshRun["sourceChecks"][number]> = [];
   const errors: string[] = [];
@@ -202,8 +214,11 @@ export async function runRegulatoryRefresh(input: { readonly tenantId: string } 
     : CALCULATED_REGULATORY_DOMAINS.filter((domain) => requestedDomainKeys.has(regulatoryDomainKey(domain)));
   if (requestedDomainKeys !== null && (domains.length !== requestedDomainKeys.size || domains.length === 0)) throw new Error("REGULATORY_REFRESH_DOMAIN_ALLOWLIST_INVALID");
   let candidates: readonly RegulatoryValueRecord[] = [];
-  try { candidates = (await withBoundedRetry(() => reader.load({ tenantId: input.tenantId, retrievedAt: now }), { maxAttempts: 3, baseDelayMs: 50, maxDelayMs: 250, jitterRatio: 0, sleep: async () => undefined })).value; } catch (error) { errors.push(errorText(error)); }
+  let sourcesRead = true;
+  try { candidates = (await withBoundedRetry(() => reader.load({ tenantId: input.tenantId, retrievedAt: now }), { maxAttempts: 3, baseDelayMs: 50, maxDelayMs: 250, jitterRatio: 0, sleep: async () => undefined })).value; errors.push(...(reader.lastErrors?.() ?? [])); } catch (error) { sourcesRead = false; errors.push(errorText(error)); }
   for (const domain of domains) {
+    // Sources that could not be read are one error, not one per domain.
+    if (!sourcesRead) { failedCount += 1; checks.push({ domain: regulatoryDomainKey(domain), status: "FAIL", error: "ARERA_SOURCES_UNREADABLE" }); continue; }
     try {
       const domainCandidates = recordsForDomain(domain, candidates);
       checks.push({ domain: regulatoryDomainKey(domain), status: "PASS", sourceReference: domainCandidates[0].sourceReference, sourceSha256: domainCandidates[0].sourceSha256 });
@@ -219,9 +234,16 @@ export async function runRegulatoryRefresh(input: { readonly tenantId: string } 
     const stateRepository = input.repositories.regulatoryRefreshState;
     const stored = await stateRepository.get(input.tenantId, stateId(input.tenantId));
     const previous = (stored?.payload as RegulatoryRefreshState | undefined) ?? initialState(input.tenantId);
-    const lastSuccessfulAt = status === "SUCCESS" ? now : previous.lastSuccessfulAt;
+    const scoped = requestedDomainKeys !== null;
+    const baseline = stateBeforeRun ?? initialState(input.tenantId);
+    const lastSuccessfulAt = scoped ? baseline.lastSuccessfulAt : status === "SUCCESS" ? now : previous.lastSuccessfulAt;
     const isStale = stale(lastSuccessfulAt, now);
-    const state: RegulatoryRefreshState = { tenantId: input.tenantId, status: status === "SUCCESS" ? "FRESH" : isStale ? "STALE" : "FAILED_REVIEW_REQUIRED", lastAttemptAt: now, lastSuccessfulAt, nextExpectedCheckAt: addDays(now, 1), consecutiveFailures: status === "SUCCESS" ? 0 : previous.consecutiveFailures + 1, sourceStatus: Object.fromEntries(checks.map((check) => [check.domain, check.status])), errors: isStale ? ["REGULATORY_REFRESH_STALE", ...errors] : errors, lease: null };
+    const date = new Date(now);
+    const next = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 8, 3, 15));
+    if (next.getTime() <= date.getTime()) next.setUTCMonth(next.getUTCMonth() + 1);
+    const state: RegulatoryRefreshState = scoped
+      ? { ...baseline, status: baseline.status === "RUNNING" ? "FAILED_REVIEW_REQUIRED" : baseline.status, lease: null }
+      : { tenantId: input.tenantId, status: status === "SUCCESS" ? "FRESH" : isStale ? "STALE" : "FAILED_REVIEW_REQUIRED", lastAttemptAt: now, lastSuccessfulAt, nextExpectedCheckAt: next.toISOString(), consecutiveFailures: status === "SUCCESS" ? 0 : previous.consecutiveFailures + 1, sourceStatus: Object.fromEntries(checks.map((check) => [check.domain, check.status])), errors: isStale ? ["REGULATORY_REFRESH_STALE", ...errors] : errors, lease: null };
     await stateRepository.put({ tenantId: input.tenantId, recordId: stateId(input.tenantId), payload: state, expectedVersion: stored?.version, idempotencyKey: `state:${runId}`, now });
     const run: RegulatoryRefreshRun = { runId, tenantId: input.tenantId, startedAt: now, finishedAt: new Date().toISOString(), status, trigger, sourceChecks: checks, domainsChecked: domains.map(regulatoryDomainKey), unchangedCount, createdCount, approvedCount, replacedCount, failedCount, lastSuccessfulAt, errors };
     await persistRun(input, run);
@@ -230,3 +252,10 @@ export async function runRegulatoryRefresh(input: { readonly tenantId: string } 
 }
 
 export function refreshStateIsStale(state: Pick<RegulatoryRefreshState, "lastSuccessfulAt"> | null, now: string): boolean { return state === null || stale(state.lastSuccessfulAt, validDate(now)); }
+
+/** Stores and approves one official candidate for a registered domain, reusing the nightly refresh rules. */
+export async function applyRegulatoryRefreshCandidate(domain: RegulatoryRefreshDomain, candidate: RegulatoryValueRecord, dependencies: RegulatoryRefreshDependencies, tenantId: string, runId: string, now: string): Promise<{ unchanged: number; created: number; approved: number; replaced: number }> {
+  const result = await refreshDomain(domain, candidate, dependencies, tenantId, runId, now);
+  await verifyTimeline(domain, candidate, dependencies, tenantId, now);
+  return result;
+}
