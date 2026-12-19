@@ -266,7 +266,8 @@ console.log("STORED=PASS");
   assert.match(component, /if \(!trace\.definitiveAllowed\) return `Importi NON VERIFICATI: /);
   const screen = await readFile("app/components/QuickQuoteFlow.tsx", "utf8");
   assert.match(screen, /<BillSummary context=\{quote\.context\} bill=\{quote\.bill\} \/>\n\s*\{uncertainDataNote\(quote\.bill\.fieldTrace\)/, "shown above the simulated offers");
-  assert.match(screen, /definitiveProposalBlock\(quote\.bill\.fieldTrace\) !== null\}/, "proposal button disabled");
+  // Tony (19/12/2026, anomalia BTA6): the commercial proposal stays disabled; the partial prospect only by non-BTA6 issues.
+  assert.match(screen, /savingDetermined\(selected\.receipt\) \? definitiveProposalBlock\(quote\.bill\.fieldTrace\) !== null : partialProspectBlock\(quote\.bill\.fieldTrace\) !== null\)\}/, "proposal button disabled");
   assert.equal(path.result.definitiveAllowed, false); assert.equal(valid.result.definitiveAllowed, true);
   // Absent and documented zero quantities are not P12 ambiguities. (This 22 kW business supply is BTA6: since 27/11 the missing
   // maximum drawn power blocks it on its own, BTA6_MAX_POWER_MISSING, group 15.)

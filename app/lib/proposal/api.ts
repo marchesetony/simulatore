@@ -9,6 +9,8 @@ import { exportCsv, exportHtml, exportJson } from "../export/serialization.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { renderReceiptProposal } from "../export/receipt-pdf.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { assertExportAllowed, marketSourceKey, type MarketSources } from "../export/comparison-facts.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { parseProposalPresentation, presentationMatches, fallbackPresentation, type ProposalPresentation } from "./presentation.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { COMPANY_PROFILE_RECORD_ID } from "../company/profile.ts";
@@ -55,7 +57,7 @@ async function canonicalProposal(body: Record<string, unknown>, tenantId: string
 
 export function proposalError(error: unknown, fallback = "PROPOSAL_REQUEST_INVALID"): Response {
   const code = error instanceof Error && /^[A-Z0-9_:-]+$/.test(error.message) ? error.message : fallback;
-  const status = code === "TENANT_ACCESS_DENIED" ? 403 : code.endsWith("NOT_FOUND") ? 404 : code.includes("MISMATCH") || code.includes("EXCLUDED") || code.startsWith("CTE_COMMERCIAL_") || code.startsWith("SOURCE_BILL_") ? 409 : 400;
+  const status = code === "TENANT_ACCESS_DENIED" ? 403 : code.endsWith("NOT_FOUND") ? 404 : code.includes("MISMATCH") || code.includes("EXCLUDED") || code === "PROPOSAL_SAVING_NOT_DETERMINABLE" || code.startsWith("CTE_COMMERCIAL_") || code.startsWith("SOURCE_BILL_") ? 409 : 400;
   return Response.json({ error: { code, message: "Proposal request denied", correlationId: PROPOSAL_CORRELATION_ID } }, { status });
 }
 
@@ -64,11 +66,14 @@ export function proposalError(error: unknown, fallback = "PROPOSAL_REQUEST_INVAL
  * screen's figures come with the request; they are kept so the PDF can be downloaded again later.
  */
 async function receiptPdf(proposal: Awaited<ReturnType<typeof canonicalProposal>>, tenantId: string, raw: unknown, repositories: ReturnType<typeof runtimeRepositories>): Promise<ProposalExportDocument> {
-  let presentation: ProposalPresentation | null = parseProposalPresentation(raw);
-  if (presentation && !presentationMatches(presentation, proposal)) throw new Error("PROPOSAL_PRESENTATION_MISMATCH");
+  const requested: ProposalPresentation | null = parseProposalPresentation(raw);
+  if (requested && !presentationMatches(requested, proposal)) throw new Error("PROPOSAL_PRESENTATION_MISMATCH");
   const stored = await repositories.proposalPresentations.get(tenantId, proposal.proposalId).catch(() => null);
-  if (presentation) await repositories.proposalPresentations.put({ tenantId, recordId: proposal.proposalId, payload: presentation, ...(stored ? { expectedVersion: stored.version } : {}) }).catch(() => undefined);
-  else presentation = stored?.payload ?? fallbackPresentation(proposal);
+  const presentation: ProposalPresentation = requested ?? stored?.payload ?? fallbackPresentation(proposal);
+  // Tony (19/12/2026, correzione 1): the commercial PDF with a saving is refused by the server when the overall comparison is
+  // not documented (same rule as the screen); only the «prospetto tecnico parziale», without saving, can be issued.
+  const gaps = assertExportAllowed("PDF", proposal, presentation);
+  if (requested) await repositories.proposalPresentations.put({ tenantId, recordId: proposal.proposalId, payload: requested, ...(stored ? { expectedVersion: stored.version } : {}) }).catch(() => undefined);
   // Tony (13/12/2026, D5): what the customer is shown is kept beside the proposal's photograph (append-only, never
   // overwritten), and the PDF prints the company data and logo photographed with the proposal, not today's.
   const reconstruction = await readProposalReconstruction(repositories.proposalSnapshots, tenantId, proposal.proposalId);
@@ -76,9 +81,27 @@ async function receiptPdf(proposal: Awaited<ReturnType<typeof canonicalProposal>
   const profile = companyProfileForProposal(reconstruction, (await repositories.companyProfiles.get(tenantId, COMPANY_PROFILE_RECORD_ID).catch(() => null))?.payload ?? null);
   // Tony (20/11/2026): a forced offer's PDF states the conditions applied, read from its trace (never from the request).
   // Tony (14/12/2026, «AREA DI PROVA»): PDFs generated in the Area di Prova say so on every page; commercial PDFs are unchanged.
-  const body = renderReceiptProposal(proposal, presentation, profile, await specialConditionCodesOf(repositories, tenantId, proposal.proposalId), isTestAreaTenant(tenantId) ? { testAreaNotice: TEST_AREA_PDF_NOTICE } : {});
+  const marketSources = await marketSourcesOf(repositories, tenantId, proposal);
+  const body = renderReceiptProposal(proposal, presentation, profile, await specialConditionCodesOf(repositories, tenantId, proposal.proposalId), { ...(isTestAreaTenant(tenantId) ? { testAreaNotice: TEST_AREA_PDF_NOTICE } : {}), gaps, marketSources });
   assertProposalOutputSize(body);
   return { format: "PDF", contentType: "application/pdf", filename: safeProposalFilename(proposal, "PDF"), body };
+}
+
+/**
+ * Tony (19/12/2026, correzioni 4–6): the source of each market record the engine applied (PUN GME, PSV), read from the
+ * archive by record and version; read-only, and a missing archive only leaves the source out of the PDF.
+ */
+async function marketSourcesOf(repositories: ReturnType<typeof runtimeRepositories>, tenantId: string, proposal: { readonly marketData: readonly { readonly recordId: string; readonly version: string }[] }): Promise<MarketSources> {
+  if (!proposal.marketData?.length) return {};
+  const wanted = new Set(proposal.marketData.map((item) => marketSourceKey(item.recordId, item.version)));
+  const archives = await repositories.marketArchiveRepository.list(tenantId).catch(() => []);
+  const sources: Record<string, { name: string; url?: string; publicationDate?: string | null; sha256?: string }> = {};
+  for (const archive of archives) {
+    const key = marketSourceKey(archive.record.recordId, archive.record.version);
+    if (!wanted.has(key)) continue;
+    sources[key] = { name: archive.record.source.name, url: archive.record.source.url, publicationDate: archive.record.publicationDate, ...(archive.record.source.sourceSha256 ? { sha256: archive.record.source.sourceSha256 } : {}) };
+  }
+  return sources;
 }
 
 export async function exportResponse(body: Record<string, unknown>, tenantId: string, format: ProposalExportFormat, principal?: AuthenticatedPrincipal): Promise<Response> {
@@ -86,6 +109,8 @@ export async function exportResponse(body: Record<string, unknown>, tenantId: st
   const proposal = await canonicalProposal(body, tenantId);
   if (principal) await assertProposalInScope(principal, runtimeRepositories(), proposal);
   const repositories = runtimeRepositories();
+  // Tony (19/12/2026, anomalia BTA6): with the BTA6 power quota not determinable only the partial PDF can be exported.
+  if (format !== "PDF") assertExportAllowed(format, proposal, null);
   const document: ProposalExportDocument = format === "JSON" ? exportJson(proposal, tenantId) : format === "CSV" ? exportCsv(proposal, tenantId) : format === "HTML" ? exportHtml(proposal, tenantId) : await receiptPdf(proposal, tenantId, body.presentation, repositories);
   await assertCommerciallyActive(repositories.cteArchiveRepository, tenantId, proposal.cte.archiveId, proposal.cte.versionId);
   const contentFingerprint = createHash("sha256").update(document.body).digest("hex");

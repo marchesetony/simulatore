@@ -117,7 +117,10 @@ assert.deepEqual(missingComponents(cdispdMissing), ["dispacciamento (CDISPD ARER
 assert.equal(savingDetermined({ ...row([]), undetermined: ["Capacity market"] }), false, "undetermined by the CTE: no saving");
 const flow = (await import("node:fs")).readFileSync(new URL("../app/components/QuickQuoteFlow.tsx", import.meta.url), "utf8");
 // Tony (25/11/2026, attività 01): the button is also disabled when the bill's indispensable fields are not verified.
-assert.match(flow, /disabled=\{readonly \|\| Boolean\(pending\) \|\| \(selected\.receipt\.status === "COMPLETE" && !savingDetermined\(selected\.receipt\)\)( \|\| definitiveProposalBlock\(quote\.bill\.fieldTrace\) !== null)?\}/, "proposal PDF blocked");
+// Tony (19/12/2026): without a determinable saving the button prepares only the «prospetto tecnico parziale» (no saving);
+// the commercial PDF is refused by the server (comparison-pdf-arera.smoke.mjs).
+assert.match(flow, /savingDetermined\(selected\.receipt\) \? "Scarica la proposta in PDF" : "Scarica il prospetto tecnico parziale"/, "proposal PDF blocked");
+assert.match(flow, /\.\.\.\(savingDetermined\(selected\.receipt\) \? \{\} : \{ requestedDocument: "TECHNICAL_PARTIAL" \}\)/, "partial requested");
 
 // 7. No double count: every case has at most one CDISPD and never a separate capacity line beside it.
 for (const result of [resident, nonResident, unknown, includedUnknown, includedNonResident]) {

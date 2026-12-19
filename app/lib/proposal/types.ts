@@ -52,6 +52,8 @@ export interface ProposalRequestBase {
   readonly offerValidity: { readonly periodStart: string; readonly periodEnd: string };
   readonly commercialNotes?: string;
   readonly requestedExportFormat: ProposalExportFormat;
+  /** Tony (19/12/2026, anomalia BTA6): TECHNICAL_PARTIAL asks for the «prospetto tecnico parziale» only (no saving). */
+  readonly requestedDocument?: "COMMERCIAL" | "TECHNICAL_PARTIAL";
 }
 
 export interface CalculationProposalRequest extends ProposalRequestBase {

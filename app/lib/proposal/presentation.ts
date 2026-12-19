@@ -29,13 +29,25 @@ export interface ProposalPresentation {
   readonly validUntil: string | null;
   readonly rows: readonly ProposalPresentationRow[];
   readonly comparison: readonly ProposalPresentationCompare[];
-  readonly excluded: readonly { readonly label: string; readonly amount: number }[];
+  readonly excluded: readonly { readonly label: string; readonly amount: number; readonly reason?: string }[];
   /** Tony (1/11): the offer as the ARERA "Scontrino dell'energia" (quantità, prezzo medio, importi), before the comparison. */
   readonly scontrino?: readonly ProposalScontrinoLine[];
   /** The uploaded bill's own scontrino, same layout (Tony 1/11, "dove è lo scontrino della fattura?"). */
   readonly billScontrino?: readonly ProposalScontrinoLine[];
   /** Tony (16/11/2026, "costi una tantum e risparmio annuo"): period, one-off, comparable month and year, as on screen. */
   readonly costs?: QuoteCostSummary;
+  /** Tony (19/12/2026): «PROPOSTA COMMERCIALE» only when the comparison is determinable; otherwise a «PROSPETTO TECNICO
+   *  PARZIALE» without overall saving or convenience. The server checks it again (comparison-facts.ts, comparisonGaps). */
+  readonly documentKind?: "COMMERCIAL" | "TECHNICAL_PARTIAL";
+  /** Tony (19/12/2026, correzione 6): the analysed bill, the calculation date and the CTE's own validity. */
+  readonly billNumber?: string;
+  readonly billIssueDate?: string | null;
+  readonly billTotal?: number | null;
+  readonly calculationDate?: string | null;
+  readonly cteValidFrom?: string | null;
+  readonly cteValidTo?: string | null;
+  /** The mandatory components the offer total leaves out, each with its reason (missingComponents on screen). */
+  readonly missing?: readonly string[];
 }
 export interface ProposalScontrinoLine { readonly kind: "section" | "main" | "sub" | "item" | "total"; readonly label: string; readonly quantity?: string; readonly price?: string; readonly amount: number | null }
 const SCONTRINO_KINDS = ["section", "main", "sub", "item", "total"] as const;
@@ -44,6 +56,7 @@ function fail(): never { throw new Error("PROPOSAL_PRESENTATION_INVALID"); }
 function text(value: unknown, max = 200): string { if (value === undefined || value === null) return ""; if (typeof value !== "string") fail(); return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max); }
 function amount(value: unknown): number | null { if (value === null || value === undefined) return null; if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1e9) fail(); return value; }
 function list(value: unknown, max: number): readonly unknown[] { if (value === undefined) return []; if (!Array.isArray(value) || value.length > max) fail(); return value; }
+function isoDate(value: unknown): string | null { if (value === undefined || value === null || value === "") return null; const date = text(value, 10); return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null; }
 function object(value: unknown): Record<string, unknown> { if (typeof value !== "object" || value === null || Array.isArray(value)) fail(); return value as Record<string, unknown>; }
 
 function costsOf(value: unknown): QuoteCostSummary {
@@ -75,9 +88,17 @@ export function parseProposalPresentation(value: unknown): ProposalPresentation 
     validUntil: /^\d{4}-\d{2}-\d{2}$/.test(validUntil) ? validUntil : null,
     rows: list(input.rows, 80).map((item) => { const row = object(item); return { label: text(row.label, 120), current: amount(row.current), offer: amount(row.offer), difference: amount(row.difference), detail: row.detail === true, ...(row.note ? { note: text(row.note, 120) } : {}) }; }),
     comparison: list(input.comparison, 20).map((item) => { const row = object(item); return { label: text(row.label, 80), bill: text(row.bill, 160), offer: text(row.offer, 160) }; }),
-    excluded: list(input.excluded, 20).map((item) => { const row = object(item); return { label: text(row.label, 120), amount: amount(row.amount) ?? 0 }; }),
+    excluded: list(input.excluded, 20).map((item) => { const row = object(item); return { label: text(row.label, 120), amount: amount(row.amount) ?? 0, ...(row.reason ? { reason: text(row.reason, 200) } : {}) }; }),
     scontrino: list(input.scontrino, 40).map((item) => { const row = object(item); const kind = SCONTRINO_KINDS.find((value) => value === row.kind) ?? fail(); return { kind, label: text(row.label, 200), ...(row.quantity ? { quantity: text(row.quantity, 60) } : {}), ...(row.price ? { price: text(row.price, 60) } : {}), amount: amount(row.amount) }; }),
     ...(input.costs === undefined || input.costs === null ? {} : { costs: costsOf(input.costs) }),
+    ...(input.documentKind === "TECHNICAL_PARTIAL" || input.documentKind === "COMMERCIAL" ? { documentKind: input.documentKind } : input.documentKind === undefined || input.documentKind === null ? {} : fail()),
+    ...(input.billNumber ? { billNumber: text(input.billNumber, 60) } : {}),
+    ...(isoDate(input.billIssueDate) ? { billIssueDate: isoDate(input.billIssueDate) } : {}),
+    ...(input.billTotal === undefined ? {} : { billTotal: amount(input.billTotal) }),
+    ...(isoDate(input.calculationDate) ? { calculationDate: isoDate(input.calculationDate) } : {}),
+    ...(isoDate(input.cteValidFrom) ? { cteValidFrom: isoDate(input.cteValidFrom) } : {}),
+    ...(isoDate(input.cteValidTo) ? { cteValidTo: isoDate(input.cteValidTo) } : {}),
+    ...(input.missing === undefined ? {} : { missing: list(input.missing, 30).map((item) => text(item, 240)).filter(Boolean) }),
     billScontrino: list(input.billScontrino, 40).map((item) => { const row = object(item); const kind = SCONTRINO_KINDS.find((value) => value === row.kind) ?? fail(); return { kind, label: text(row.label, 200), ...(row.quantity ? { quantity: text(row.quantity, 60) } : {}), ...(row.price ? { price: text(row.price, 60) } : {}), amount: amount(row.amount) }; }),
   };
 }

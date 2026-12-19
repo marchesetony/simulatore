@@ -14,6 +14,9 @@ import { parseSimulationRequest } from "../app/lib/calculation/input.ts";
 import { generateProposal } from "../app/lib/proposal/service.ts";
 import { buildCurrentBillEconomicAnalysis } from "../app/lib/foundation/bill-economic-analysis.ts";
 import { buildQuoteReceipt } from "../app/lib/quote/receipt.ts";
+import { assertExportAllowed } from "../app/lib/export/comparison-facts.ts";
+import { renderReceiptProposal } from "../app/lib/export/receipt-pdf.ts";
+import { parseProposalPresentation } from "../app/lib/proposal/presentation.ts";
 
 // Tony (27/11/2026, 17:36, attività 06): "Utilizzare la base di potenza tariffariamente applicabile per ciascun mese ...
 // Evitare che un'unica potenza massima venga applicata arbitrariamente a tutti i mesi ... In caso di dati insufficienti,
@@ -214,6 +217,29 @@ try {
   const complete = buildQuoteReceipt({ vector: "EE", offerSupplyCost: 200, analysis: bill, domestic: false, validUntil: null, offerComponents: [], warnings: priced.warnings });
   assert.equal(complete.rows.flatMap((row) => row.details ?? []).some((item) => item.key === "BTA6_POWER_QUOTA"), false);
   console.log("BTA6_POWER_RECEIPT_NOT_DETERMINABLE=PASS");
+
+  // Tony (19/12/2026, anomalia BTA6): the complete commercial proposal stays refused; the «prospetto tecnico parziale» can be
+  // prepared, names the power quota as not determinable, prints only verified amounts and no overall saving or convenience.
+  // The power quota calculation is unchanged (same engine calls as above).
+  assert.throws(() => generateProposal({ ...proposalRequest(undetermined), requestedDocument: "COMMERCIAL" }, tenant), /PROPOSAL_BTA6_POWER_QUOTA_NOT_DETERMINABLE/);
+  assert.throws(() => generateProposal({ ...proposalRequest(undetermined), requestedDocument: "FATTURA" }, tenant), /PROPOSAL_DOCUMENT_INVALID/);
+  const partialProposal = generateProposal({ ...proposalRequest(undetermined), requestedDocument: "TECHNICAL_PARTIAL" }, tenant);
+  assert.ok(partialProposal.warnings.includes("OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:MONTH_NOT_DOCUMENTED"));
+  const flatRows = receipt.rows.flatMap((row) => [{ label: row.label, current: row.current, offer: row.offer, difference: row.difference ?? null, detail: false }, ...(row.details ?? []).map((item) => ({ label: item.label, current: item.current, offer: item.offer, difference: item.difference, detail: true, ...(item.offer === null && item.missingReason ? { note: `non calcolato: ${item.missingReason}` } : {}) }))]);
+  const screen = { customerName: "Cliente di prova", supplyLabel: "POD IT001E000000", billSupplier: "Concorrente", billOfferName: "", offerSupplier: partialProposal.selectedOffer.supplier, offerName: "Offerta BTA6", offerCode: partialProposal.selectedOffer.offerCode, periodLabel: "01/08/2026 – 30/09/2026", consumptionLabel: "1.000 kWh", taxesIncluded: false, sameOffer: false, currentTotal: receipt.currentTotal, offerTotal: receipt.offerTotal, savings: receipt.savings, savingsPercent: receipt.savingsPercent, annualSaving: 300, annualCurrent: 3000, annualBasisLabel: "", validUntil: "2026-12-31", rows: flatRows, comparison: [], excluded: [], missing: [] };
+  assert.throws(() => assertExportAllowed("PDF", partialProposal, parseProposalPresentation({ ...screen, documentKind: "COMMERCIAL" })), /PROPOSAL_SAVING_NOT_DETERMINABLE/, "direct API call: commercial PDF refused");
+  for (const format of ["JSON", "CSV", "HTML"]) assert.throws(() => assertExportAllowed(format, partialProposal, null), /PROPOSAL_SAVING_NOT_DETERMINABLE/);
+  const partialScreen = parseProposalPresentation({ ...screen, documentKind: "TECHNICAL_PARTIAL" });
+  const gaps = assertExportAllowed("PDF", partialProposal, partialScreen);
+  assert.ok(gaps.some((gap) => /^quota potenza bta6/i.test(gap)), gaps.join(" | "));
+  const words = (Buffer.from(renderReceiptProposal(partialProposal, partialScreen, null, [], { gaps })).toString("latin1").match(/\((?:[^()\\]|\\.)*\)\s*Tj/g) ?? []).map((item) => item.replace(/\)\s*Tj$/, "").slice(1).replace(/\\([()\\])/g, "$1")).join(" ").replace(/\s+/g, " ");
+  assert.ok(words.includes("PROSPETTO TECNICO PARZIALE") && !words.includes("PROPOSTA COMMERCIALE"));
+  assert.ok(/quota potenza BTA6 \(rete, ARIM, ASOS\)/i.test(words) && words.includes("COMPONENTI NON DETERMINABILI"), "power quota named");
+  assert.ok(!/RISPARMIO|MAGGIOR COSTO|pi\xf9 conveniente|Offerta valida fino al/i.test(words.replace("non indica risparmi complessivi", "")), "no overall saving or convenience");
+  const network = receipt.rows.find((row) => row.key === "NETWORK");
+  assert.ok(words.includes("importo dell'offerta non determinabile"), "the incomplete network quota shows no offer amount");
+  if (network.offer !== null) assert.ok(!words.includes(`${new Intl.NumberFormat("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(network.offer)} \x80`) || network.current === network.offer, "partial offer amount not printed");
+  console.log("BTA6_PARTIAL_PROSPECT_ONLY=PASS");
 
   // Tony (28/11/2026, decisione A): the same checks in the engine, the scontrino and the proposal.
   // Above the available power: priced (26 + 27 kW·mese: rete 10 × 53 / 12 = 44,17 €), an AVVISO, the proposal allowed.

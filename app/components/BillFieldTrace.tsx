@@ -66,6 +66,13 @@ export function definitiveProposalBlock(trace: BillFieldTrace | undefined): stri
   return `Proposta definitiva non disponibile: dati della bolletta da completare o verificare (${fieldLabels(trace, trace.openIssues)}).`;
 }
 
+/** Tony (19/12/2026, anomalia BTA6): the partial prospect is refused only by open issues other than the BTA6 power ones. */
+export function partialProspectBlock(trace: BillFieldTrace | undefined): string | null {
+  const open = (trace?.openIssues ?? []).filter((issue) => !issue.code.startsWith("BTA6_"));
+  if (!trace || !open.length) return null;
+  return `Prospetto tecnico parziale non disponibile: dati della bolletta da completare o verificare (${fieldLabels(trace, open)}).`;
+}
+
 /** "Simulazione basata su dati incerti: …" when indispensable data are estimated, calculated or not verified. */
 export function uncertainDataNote(trace: BillFieldTrace | undefined): string | null {
   if (!trace || (!trace.uncertainFields.length && trace.definitiveAllowed)) return null;

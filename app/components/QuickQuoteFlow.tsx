@@ -3,6 +3,7 @@
 import { SPECIAL_CONDITIONS_TITLE, specialConditionsSentence } from "../lib/eligibility/special-conditions";
 import { isValidElement, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProposalPresentation } from "../lib/proposal/presentation";
+import { appliedIndexLines } from "../lib/export/comparison-facts";
 import { areraNote, billedMonths, offerScontrino, pairScontrini, type ScontrinoLine, type ScontrinoPairRow } from "../lib/quote/offer-scontrino";
 import { technicalScontrino, type TechnicalComponent, type TechnicalScontrinoInput } from "../lib/quote/technical-scontrino";
 import { EmptyState, ErrorState } from "./UiStates";
@@ -15,7 +16,7 @@ import { withoutPrintedTotals } from "../lib/reading/bill-reader-checks";
 import { BillArchivePicker } from "./BillArchivePicker";
 import { BillAnalysisControl, type AnalysisSummary } from "./BillAnalysisControl";
 import { ActivityIndicator, OperationSteps } from "./OperationSteps";
-import { BillFieldIssues, definitiveProposalBlock, uncertainDataNote } from "./BillFieldTrace";
+import { BillFieldIssues, definitiveProposalBlock, partialProspectBlock, uncertainDataNote } from "./BillFieldTrace";
 import { CTE_SEARCH_STEPS, cteCountText, endStep, failRunning, finished, newSteps, startStep, totalMs, type OperationStep } from "../lib/ui/operation-steps";
 import { durationText } from "../lib/ui/bill-analysis-steps";
 import { requestBillDelete, approvedBillEntry, archiveLoadError, canDeleteBills, deleteConfirmText, deleteReportText, deleteSelectedBills, deleteSummaryText, pendingBillEntry, type ArchiveList, type BillArchiveEntry, type BillDeleteReport } from "../lib/ui/bill-archive";
@@ -884,7 +885,9 @@ function offerBoxRows(offer: Offer, bill: BillDocumentModel, context: Context): 
   const rows: readonly OfferBoxRow[] = [
     ["Offerta", billOfferName(bill, context) ?? "non indicata in bolletta", offer.offerName, undefined],
     ["Tipo di prezzo", priceType(bill), offerType, undefined],
-    ...(ee && indexedBill(bill) ? [["Indice nel periodo (GME)", referencePun(bill), "stesso indice e stesso periodo", undefined] as const] : []),
+    // Tony (19/12/2026, correzioni 4–5): the offer column shows the index the engine applied (PUN GME or PSV, from the archive).
+    ...(ee && indexedBill(bill) ? [["Indice nel periodo (GME)", referencePun(bill), appliedIndexText(offer) ?? "stesso indice e stesso periodo", undefined] as const] : []),
+    ...(!ee && appliedIndexText(offer) ? [["Indice nel periodo (PSV)", "—", appliedIndexText(offer) ?? "", undefined] as const] : []),
     ["Spread sull'indice", billSpread === null ? "—" : `${RATE.format(billSpread)} ${unit}`, terms?.spread == null ? "—" : `${RATE.format(terms.spread)} ${unit}`, billSpread !== null && terms?.spread != null ? difference(terms.spread - billSpread) : undefined],
     ...(effective !== null && terms?.spread != null ? [["Spread effettivo (perdite comprese, delibera 386/2025)", `${RATE.format(effective)} ${unit}`, `${RATE.format(terms.spread)} ${unit}`, difference(terms.spread - effective)] as const] : []),
     ...(terms?.fixedPrice != null || billFixed ? [["Prezzo fisso energia", billFixed ? `${billFixed} ${unit}` : "—", terms?.fixedPrice == null ? "—" : `${RATE.format(terms.fixedPrice)} ${unit}`, undefined] as const] : []),
@@ -906,6 +909,17 @@ function OfferBox({ offer, bill, context }: { readonly offer: Offer; readonly bi
   </div>;
 }
 
+/** The index values the engine applied for this offer, without their sources (shown in full in the PDF). */
+function appliedIndexText(offer: Offer): string | null {
+  const lines = appliedIndexLines({ vector: offer.calculation.vector, components: offer.calculation.components }).filter((line) => /^(PUN|PSV)/.test(line));
+  return lines.length ? lines.map((line) => line.split(" · ")[0]).join("; ") : null;
+}
+/** An ISO day (2026-10-15) from a read date, either ISO or Italian (15/10/2026); null when it is neither. */
+function isoDay(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(value); if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const it = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value.trim()); return it ? `${it[3]}-${it[2].padStart(2, "0")}-${it[1].padStart(2, "0")}` : null;
+}
 /** The plain text of a cell of the offer box, for the proposal PDF. */
 function nodeText(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -935,8 +949,11 @@ function presentationOf(offer: Offer, receipt: QuoteReceipt, bill: BillDocumentM
     annualSaving, annualCurrent, annualBasisLabel: basisLabel, validUntil: receipt.validUntil,
     rows: receipt.rows.flatMap((row) => [{ label: row.label, current: row.current, offer: row.offer, difference: row.difference ?? null, detail: false }, ...(row.details ?? []).map((item) => ({ label: item.label, current: item.current, offer: item.offer, difference: item.difference, detail: true, ...(item.offer === null && item.missingReason ? { note: `non calcolato: ${item.missingReason}` } : item.currentDerived ? { note: item.currentDerived } : {}) }))]).slice(0, 80),
     comparison: offerBoxRows(offer, bill, context).map(([label, current, simulated]) => ({ label, bill: nodeText(current), offer: nodeText(simulated) })).slice(0, 20),
-    // Tony (1/11): "semplificare per evitare domande e confusione": the customer's proposal never lists them.
-    excluded: [],
+    // Tony (19/12/2026) supersedes 1/11 («semplificare»): the customer tells apart the bill items excluded from the
+    // comparison, each with its reason.
+    excluded: (receipt.excluded ?? []).slice(0, 20).map((item) => ({ ...item, reason: /^Ricalcoli/i.test(item.label) ? "riferiti a periodi precedenti, non al periodo confrontato" : "partita della bolletta non legata ai consumi del periodo confrontato" })),
+    billNumber: bill.analystReview?.receipt?.invoiceNumber?.value ?? "", billIssueDate: isoDay(bill.analystReview?.dates?.billIssueDate?.value), billTotal: receipt.status === "COMPLETE" ? receipt.currentTotal : null,
+    calculationDate: offer.calculation.calculationDate ?? null, cteValidFrom: isoDay(offer.candidate.validity?.periodStart), cteValidTo: isoDay(offer.candidate.validity?.periodEnd),
   };
 }
 
@@ -1050,7 +1067,9 @@ function Receipt({ offer: quoted, today, business, context, bill, onPresentation
   const costs = determined && !same ? quoteCostSummary(receipt, billedMonthsOf(context), projection) : null;
   const base = comparisonBase(receipt, bill);
   const billUndetermined = billUndeterminedAmount(receipt);
-  const presentation = { ...presentationOf(offer, receipt, bill, context, same ? null : annualSaving, annualCurrent, basisLabel, same), scontrino: offerLines, billScontrino, ...(costs ? { costs } : {}) };
+  // Tony (19/12/2026): without a determinable comparison the PDF is the «prospetto tecnico parziale» (no saving), with the
+  // missing components and their reasons; the server checks the same rule again.
+  const presentation = { ...presentationOf(offer, receipt, bill, context, same ? null : annualSaving, annualCurrent, basisLabel, same), scontrino: offerLines, billScontrino, ...(costs ? { costs } : {}), documentKind: determined ? "COMMERCIAL" as const : "TECHNICAL_PARTIAL" as const, missing: determined ? [] : missingComponents(receipt) };
   const presentationKey = JSON.stringify(presentation);
   useEffect(() => { onPresentation?.(JSON.parse(presentationKey) as ProposalPresentation); }, [presentationKey, onPresentation]);
   return <section className="ui-card quote-receipt" aria-label="Scontrino dell'energia">
@@ -1417,7 +1436,7 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false, openReq
     const ranking = comparison.ranking.find((entry) => entry.calculationId === result.calculationId);
     setPending("proposal"); setError(undefined);
     try {
-      const body = { schemaVersion: 1, tenantId: comparison.tenantId, sourceType: "COMPARISON", comparisonId: comparison.comparisonId, comparisonFingerprint: comparison.fingerprint, selectedCalculationId: result.calculationId, selectedOffer: { archiveId: result.sourceCte.archiveId, cteId: result.sourceCte.cteId, versionId: result.sourceCte.versionId, version: result.sourceCte.version, supplier: result.sourceCte.supplier, offerCode: result.sourceCte.offerCode }, customer: { customerId, category: context.customerType }, supply: { supplyId, ...(context.vector === "EE" ? { pod: supplyId, voltageLevel: result.voltageLevel } : { pdr: supplyId }) }, proposalIssueDate: today, offerValidity: { periodStart: context.billingPeriod.periodStart, periodEnd: validUntil }, requestedExportFormat: "PDF" };
+      const body = { schemaVersion: 1, tenantId: comparison.tenantId, sourceType: "COMPARISON", comparisonId: comparison.comparisonId, comparisonFingerprint: comparison.fingerprint, selectedCalculationId: result.calculationId, selectedOffer: { archiveId: result.sourceCte.archiveId, cteId: result.sourceCte.cteId, versionId: result.sourceCte.versionId, version: result.sourceCte.version, supplier: result.sourceCte.supplier, offerCode: result.sourceCte.offerCode }, customer: { customerId, category: context.customerType }, supply: { supplyId, ...(context.vector === "EE" ? { pod: supplyId, voltageLevel: result.voltageLevel } : { pdr: supplyId }) }, proposalIssueDate: today, offerValidity: { periodStart: context.billingPeriod.periodStart, periodEnd: validUntil }, requestedExportFormat: "PDF", /* Tony 19/12/2026: an undetermined comparison asks only for the partial prospect. */ ...(savingDetermined(selected.receipt) ? {} : { requestedDocument: "TECHNICAL_PARTIAL" }) };
       const created = (await requestJson<{ readonly proposal: ProposalModel }>("/api/proposal/comparison", { method: "POST", body: JSON.stringify(body) })).proposal;
       if (created.selectedResult.calculationId !== result.calculationId || created.selectedResult.rankingPosition !== (ranking?.rank ?? null)) throw new Error("PROPOSAL_RESPONSE_INVALID");
       setProposal(created);
@@ -1535,7 +1554,7 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false, openReq
         {quote.offers.length || quote.failure ? null : <><EmptyState title="Nessuna offerta utilizzabile" detail="Nessuna CTE a te assegnata è adatta a questa bolletta. Chiedi all'amministratore di assegnartene una." /><NoOfferReasons quote={quote} onAuthorize={readonly ? undefined : authorizeCte} onTechnical={readonly ? undefined : (archiveId) => void runTechnical(archiveId)} /></>}
       </section>
       {pending === "technical" ? <ActivityIndicator label="Simulazione tecnica in corso" /> : technical ? <TechnicalSimulation result={technical} context={quote.context} bill={quote.bill} /> : null}
-      {selected ? <><Receipt offer={selected} today={today} business={quote.context.customerType === "NON_RESIDENTIAL"} context={quote.context} bill={quote.bill} onPresentation={keepPresentation} showExcluded={showExcluded} /><div className="button-row"><button className="button primary" type="button" onClick={() => void saveProposal()} disabled={readonly || Boolean(pending) || (selected.receipt.status === "COMPLETE" && !savingDetermined(selected.receipt)) || definitiveProposalBlock(quote.bill.fieldTrace) !== null}>{pending === "proposal" ? "Preparazione" : "Scarica la proposta in PDF"}</button>{definitiveProposalBlock(quote.bill.fieldTrace) ? <span className="muted" role="status">{definitiveProposalBlock(quote.bill.fieldTrace)}</span> : null}{selected.receipt.status === "COMPLETE" && !savingDetermined(selected.receipt) ? <span className="muted" role="status">Proposta non disponibile: il risparmio non è determinabile (mancano: {missingComponents(selected.receipt).join("; ")}).</span> : null}{proposal ? <span className="muted" role="status">Proposta salvata in Proposte.</span> : null}</div>{pending === "proposal" ? <ActivityIndicator label="Preparazione della proposta e del PDF in corso" /> : null}</> : null}
+      {selected ? <><Receipt offer={selected} today={today} business={quote.context.customerType === "NON_RESIDENTIAL"} context={quote.context} bill={quote.bill} onPresentation={keepPresentation} showExcluded={showExcluded} /><div className="button-row"><button className="button primary" type="button" onClick={() => void saveProposal()} disabled={readonly || Boolean(pending) || (savingDetermined(selected.receipt) ? definitiveProposalBlock(quote.bill.fieldTrace) !== null : partialProspectBlock(quote.bill.fieldTrace) !== null)}>{pending === "proposal" ? "Preparazione" : savingDetermined(selected.receipt) ? "Scarica la proposta in PDF" : "Scarica il prospetto tecnico parziale"}</button>{savingDetermined(selected.receipt) && definitiveProposalBlock(quote.bill.fieldTrace) ? <span className="muted" role="status">{definitiveProposalBlock(quote.bill.fieldTrace)}</span> : null}{!savingDetermined(selected.receipt) && partialProspectBlock(quote.bill.fieldTrace) ? <span className="muted" role="status">{partialProspectBlock(quote.bill.fieldTrace)}</span> : null}{selected.receipt.status === "COMPLETE" && !savingDetermined(selected.receipt) ? <span className="muted" role="status">Proposta non disponibile: il risparmio non è determinabile (mancano: {missingComponents(selected.receipt).join("; ")}). Il prospetto tecnico parziale mostra le componenti verificate senza risparmio.</span> : null}{selected.receipt.status !== "COMPLETE" ? <span className="muted" role="status">Proposta non disponibile: senza le voci di spesa della bolletta il confronto non è determinabile. Il prospetto tecnico parziale mostra la sola offerta, senza risparmio.</span> : null}{proposal ? <span className="muted" role="status">Proposta salvata in Proposte.</span> : null}</div>{pending === "proposal" ? <ActivityIndicator label="Preparazione della proposta e del PDF in corso" /> : null}</> : null}
     </> : null : null}
     {error ? <ErrorState message={error} /> : null}
   </div>;

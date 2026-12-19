@@ -21,6 +21,7 @@ function parseOffer(value: unknown): ProposalOfferIdentity { const item = record
 function parseSourceBill(value: unknown): { readonly billId: string; readonly version: string } | undefined { if (value === undefined) return undefined; const item = record(value, "PROPOSAL_SOURCE_BILL_INVALID"); return { billId: text(item.billId, "PROPOSAL_SOURCE_BILL_INVALID", 128), version: text(item.version, "PROPOSAL_SOURCE_BILL_INVALID", 64) }; }
 function parseSourceComparison(value: unknown): ProposalSourceComparisonReference | undefined { if (value === undefined) return undefined; const item = record(value, "PROPOSAL_SOURCE_COMPARISON_INVALID"); const comparisonId = text(item.comparisonId, "PROPOSAL_SOURCE_COMPARISON_INVALID", 128); const fingerprintValue = text(item.fingerprint, "PROPOSAL_SOURCE_COMPARISON_INVALID", 128); if (!/^comparison_[a-f0-9]{32}$/.test(comparisonId) || !/^[a-f0-9]{64}$/.test(fingerprintValue)) proposalFail("PROPOSAL_SOURCE_COMPARISON_INVALID"); return { comparisonId, fingerprint: fingerprintValue }; }
 
+export const BTA6_POWER_MISSING = "OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:";
 export function parseProposalRequest(value: unknown, tenantId: string, requiredSourceType?: "CALCULATION" | "COMPARISON", requiredFormat?: ProposalExportFormat): ProposalRequest {
   assertInputSize(value);
   const item = record(value, "PROPOSAL_REQUEST_INVALID");
@@ -37,9 +38,10 @@ export function parseProposalRequest(value: unknown, tenantId: string, requiredS
   const sourceBill = parseSourceBill(item.sourceBill);
   const sourceComparison = parseSourceComparison(item.sourceComparison);
   const selectedOffer = parseOffer(item.selectedOffer);
-  if (sourceType === "CALCULATION") return { schemaVersion: 1, tenantId, sourceType, calculation: item.calculation as CalculationResult, selectedOffer, customer, supply, proposalIssueDate, offerValidity, ...(sourceBill ? { sourceBill } : {}), ...(sourceComparison ? { sourceComparison } : {}), ...(commercialNotes ? { commercialNotes } : {}), requestedExportFormat };
+  const requestedDocument = item.requestedDocument === undefined ? undefined : enumValue(item.requestedDocument, ["COMMERCIAL", "TECHNICAL_PARTIAL"], "PROPOSAL_DOCUMENT_INVALID");
+  if (sourceType === "CALCULATION") return { schemaVersion: 1, tenantId, sourceType, calculation: item.calculation as CalculationResult, selectedOffer, customer, supply, proposalIssueDate, offerValidity, ...(sourceBill ? { sourceBill } : {}), ...(sourceComparison ? { sourceComparison } : {}), ...(commercialNotes ? { commercialNotes } : {}), requestedExportFormat, ...(requestedDocument ? { requestedDocument } : {}) };
   const selectedCalculationId = text(item.selectedCalculationId, "PROPOSAL_SELECTION_INVALID", 128);
-  return { schemaVersion: 1, tenantId, sourceType, comparison: item.comparison as ComparisonResult, selectedCalculationId, selectedOffer, customer, supply, proposalIssueDate, offerValidity, ...(sourceBill ? { sourceBill } : {}), ...(sourceComparison ? { sourceComparison } : {}), ...(commercialNotes ? { commercialNotes } : {}), requestedExportFormat };
+  return { schemaVersion: 1, tenantId, sourceType, comparison: item.comparison as ComparisonResult, selectedCalculationId, selectedOffer, customer, supply, proposalIssueDate, offerValidity, ...(sourceBill ? { sourceBill } : {}), ...(sourceComparison ? { sourceComparison } : {}), ...(commercialNotes ? { commercialNotes } : {}), requestedExportFormat, ...(requestedDocument ? { requestedDocument } : {}) };
 }
 
 function same(left: unknown, right: unknown): boolean { return canonical(left) === canonical(right); }
@@ -88,8 +90,9 @@ export function generateProposal(rawRequest: unknown, tenantId: string, required
   assertOfferMatches(request.selectedOffer, selected.calculation);
   assertCommon(request, selected.calculation);
   // Tony (27/11/2026, attività 06): a BTA6 power quota left NON DETERMINABILE (the bill does not document the power of every
-  // month) gives a provisional total: no proposal, whatever the screen shows.
-  if (selected.calculation.warnings.some((warning) => warning.startsWith("OFFICIAL_VALUE_MISSING:BTA6_POWER_QUOTA:"))) proposalFail("PROPOSAL_BTA6_POWER_QUOTA_NOT_DETERMINABLE");
+  // month) gives a provisional total: no commercial proposal, whatever the screen shows. Tony (19/12/2026, anomalia BTA6):
+  // only the «prospetto tecnico parziale» may be prepared; its exports are refused except that PDF (api.ts).
+  if (request.requestedDocument !== "TECHNICAL_PARTIAL" && selected.calculation.warnings.some((warning) => warning.startsWith(BTA6_POWER_MISSING))) proposalFail("PROPOSAL_BTA6_POWER_QUOTA_NOT_DETERMINABLE");
   const sourceBill = sourceBillFor(request, selected.calculation);
   const normalized = selected.calculation.normalizedInput;
   const baseline = baselineFrom(selected.calculation);

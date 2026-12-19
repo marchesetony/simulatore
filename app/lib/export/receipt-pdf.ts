@@ -7,6 +7,8 @@ import { jpegSize } from "../company/profile.ts";
 import { SAME_CTE_TOLERANCE_PERCENT } from "../quote/receipt";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { economicOutcome, OUTCOME_LABEL, outcomeAmount, outcomeTitle } from "../quote/economic-outcome.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { appliedConditions, appliedIndexLines, COMPARISON_NATURE_FOOTER, COMPARISON_NATURE_NOTICE, cteFormula, customerCategoryLabel, PARTIAL_NOTICE, PARTIAL_TITLE, REGULATORY_REFERENCES, type MarketSources } from "./comparison-facts.ts";
 import type { CompanyProfile } from "../company/profile";
 import type { ProposalPresentation } from "../proposal/presentation";
 import type { ProposalCanonicalSnapshot } from "../proposal/types";
@@ -99,7 +101,8 @@ class Sheet {
     for (const line of wrap(value, width, size, options.bold)) { this.need(lineHeight); this.text(line, x, this.y - size, size, options); this.y -= lineHeight; }
   }
   section(title: string): void {
-    this.need(40);
+    // Tony (19/12/2026): a title never stays alone at the bottom of a page, apart from the first lines of its content.
+    this.need(64);
     this.y -= 14;
     this.text(title.toUpperCase(), L, this.y - 10, 9, { bold: true, color: TEAL });
     this.y -= 16;
@@ -132,7 +135,14 @@ function box(sheet: Sheet, x: number, top: number, width: number, title: string,
  * options.testAreaNotice (Tony 14/12/2026, «AREA DI PROVA»): text printed in red on every page of the PDFs generated in the
  * Area di Prova; without it (every commercial PDF) the document is exactly as before.
  */
-export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, presentation: ProposalPresentation, profile: CompanyProfile | null, specialConditionCodes: readonly string[] = [], options: { readonly testAreaNotice?: string } = {}): Uint8Array {
+/**
+ * Tony (19/12/2026, «PDF di comparazione e norme ARERA»): presentation.documentKind TECHNICAL_PARTIAL prints a «PROSPETTO
+ * TECNICO PARZIALE» (no overall saving, no convenience, no offer total) with options.gaps, the components not determinable;
+ * options.marketSources gives the archive source of each market record the engine applied (read-only lookup by the server).
+ */
+export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, presentation: ProposalPresentation, profile: CompanyProfile | null, specialConditionCodes: readonly string[] = [], options: { readonly testAreaNotice?: string; readonly gaps?: readonly string[]; readonly marketSources?: MarketSources } = {}): Uint8Array {
+  const partial = presentation.documentKind === "TECHNICAL_PARTIAL";
+  const documentLabel = partial ? "Prospetto tecnico parziale" : "Proposta commerciale";
   const images: PdfImage[] = [];
   const logoBytes = profile?.logo ? new Uint8Array(Buffer.from(profile.logo.slice(profile.logo.indexOf(",") + 1), "base64")) : null;
   const logoSize = logoBytes ? jpegSize(logoBytes) : null;
@@ -144,8 +154,8 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     if (!first) {
       // Later pages: a slim band with the company and the proposal number.
       page.rect(0, H - 6, W, 6, NAVY);
-      page.text(companyName || "Proposta commerciale", L, H - 28, 9, { bold: true });
-      page.text(`Proposta del ${issued}`, R, H - 28, 8, { color: MUTED, align: "right" });
+      page.text(companyName || documentLabel, L, H - 28, 9, { bold: true });
+      page.text(`${documentLabel} del ${issued}`, R, H - 28, 8, { color: MUTED, align: "right" });
       page.line(L, H - 36, R, H - 36);
       page.y = H - 48;
       return;
@@ -160,30 +170,52 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     }
     if (companyName) page.text(companyName, textLeft, H - 40, 13, { bold: true });
     companyLines(profile).forEach((line, index) => page.text(line, textLeft, H - 54 - index * 10.5, 7.5, { color: MUTED }));
-    page.text("PROPOSTA COMMERCIALE", R, H - 38, 14, { bold: true, color: NAVY, align: "right" });
-    page.text(`Emessa il ${issued}`, R, H - 52, 8, { color: MUTED, align: "right" });
-    page.text(`Offerta valida fino al ${italianDate(presentation.validUntil)}`, R, H - 63, 8, { bold: true, color: TEAL, align: "right" });
+    page.text(partial ? PARTIAL_TITLE : "PROPOSTA COMMERCIALE", R, H - 38, 14, { bold: true, color: partial ? RED : NAVY, align: "right" });
+    page.text(`Emesso il ${issued}`, R, H - 52, 8, { color: MUTED, align: "right" });
+    if (!partial) page.text(`Offerta valida fino al ${italianDate(presentation.validUntil)}`, R, H - 63, 8, { bold: true, color: TEAL, align: "right" });
     page.line(L, H - 96, R, H - 96, LINE, 0.8);
     page.y = H - 106;
   });
 
-  // Customer and offer boxes, side by side.
+  // Tony (19/12/2026, correzione 3): what the document is not, under the title of every PDF.
+  sheet.paragraph(COMPARISON_NATURE_NOTICE, L, R - L, 7.5, { color: MUTED });
+  if (partial) { sheet.y -= 2; sheet.paragraph(PARTIAL_NOTICE, L, R - L, 8.5, { bold: true, color: RED }); }
+  sheet.y -= 6;
+
+  // Tony (19/12/2026, correzione 6): customer and supply, then the analysed bill, side by side; then the CTE applied.
   const half = (R - L - 12) / 2;
   const top = sheet.y;
   const left = box(sheet, L, top, half, "Cliente e fornitura", [
-    ["Cliente", presentation.customerName || proposal.customer.displayName || ""],
+    ["Cliente", presentation.customerName || proposal.customer?.displayName || ""],
+    ["Categoria", customerCategoryLabel(proposal.customer?.category)],
     ["Fornitura", presentation.supplyLabel],
-    ["Periodo", presentation.periodLabel],
     ["Consumi", presentation.consumptionLabel],
-    ["Fornitore attuale", [presentation.billSupplier, presentation.billOfferName].filter(Boolean).join(" · ")],
   ]);
-  const right = box(sheet, L + half + 12, top, half, "Offerta proposta", [
+  const right = box(sheet, L + half + 12, top, half, "Bolletta analizzata", [
+    ["Fornitore", [presentation.billSupplier, presentation.billOfferName].filter(Boolean).join(" · ")],
+    ["Numero", presentation.billNumber || "non letto"],
+    ["Emessa il", presentation.billIssueDate ? italianDate(presentation.billIssueDate) : "non letta"],
+    ["Periodo", presentation.periodLabel],
+    ["Totale", presentation.billTotal === undefined || presentation.billTotal === null ? "—" : euro(presentation.billTotal)],
+  ]);
+  sheet.y = top - Math.max(left, right) - 8;
+  const cteValidity = presentation.cteValidFrom || presentation.cteValidTo ? `dal ${italianDate(presentation.cteValidFrom ?? null)} al ${italianDate(presentation.cteValidTo ?? null)}` : "non indicata";
+  const cteHeight = box(sheet, L, sheet.y, R - L, "CTE utilizzata", [
     ["Fornitore", presentation.offerSupplier || proposal.selectedOffer.supplier],
     ["Nome CTE", presentation.offerName],
-    ["Codice", presentation.offerCode || proposal.selectedOffer.offerCode],
-    ["Validità", `fino al ${italianDate(presentation.validUntil)}`],
+    ["Codice", [presentation.offerCode || proposal.selectedOffer.offerCode, proposal.cte?.version ? `versione ${proposal.cte.version}` : ""].filter(Boolean).join(" · ")],
+    ["Validità CTE", cteValidity],
+    ["Formula", cteFormula(proposal)],
+    ["Condizioni", appliedConditions(proposal, presentation).join(" ")],
+    ...(partial ? [] : [["Proposta", `valida fino al ${italianDate(presentation.validUntil)}`] as const]),
   ]);
-  sheet.y = top - Math.max(left, right) - 12;
+  sheet.y -= cteHeight + 4;
+
+  // Tony (19/12/2026, correzioni 4–5): the index the engine applied (PUN GME or PSV) with its source, never the bill's.
+  const indexLines = appliedIndexLines(proposal, options.marketSources ?? {});
+  sheet.section("Prezzo di mercato applicato e fonti");
+  for (const line of indexLines.length ? indexLines : ["Nessun indice di mercato registrato nella proposta."]) sheet.paragraph(`- ${line}`, L + 4, R - L - 4, 8);
+  sheet.y -= 4;
 
   // Savings: annual, monthly and on the simulated bill, in euro and percent.
   const annual = presentation.annualSaving;
@@ -194,9 +226,10 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
   const leading = economicOutcome(annual ?? saving);
   const positive = leading === "SAVING";
   const neutral = leading === "EQUAL" || leading === "UNDETERMINED";
-  const savingsHeight = 74;
+  const savingsHeight = partial ? 0 : 74;
   sheet.need(savingsHeight + 10);
   const sTop = sheet.y;
+  if (!partial) {
   sheet.rect(L, sTop - savingsHeight, R - L, savingsHeight, neutral ? PANEL : positive ? TEAL_SOFT : RED_SOFT);
   const tone = neutral ? MUTED : positive ? TEAL : RED;
   const third = (R - L) / 3;
@@ -223,10 +256,11 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     cell(1, title(monthly, "mensile", "mensile"), shown(monthly), presentation.costs ? (presentation.costs.monthly.basis === "ANNUAL_AVERAGE" ? "media mensile, senza una tantum" : "costo ricorrente del periodo") : "media su 12 mesi");
     cell(2, title(saving, "sulla bolletta", "sulla bolletta"), shown(saving), percent(saving, presentation.savingsPercent, "della bolletta simulata") ?? "sulla bolletta simulata");
   }
+  }
   sheet.y = sTop - savingsHeight - 4;
-  if (presentation.annualBasisLabel && !presentation.sameOffer) { sheet.y -= 4; sheet.paragraph(presentation.annualBasisLabel, L, R - L, 7.5, { color: MUTED }); }
+  if (!partial && presentation.annualBasisLabel && !presentation.sameOffer) { sheet.y -= 4; sheet.paragraph(presentation.annualBasisLabel, L, R - L, 7.5, { color: MUTED }); }
   // Tony (16/11/2026): the one-off initial cost, the recurring cost and the annual spend, the same lines as on screen.
-  const costs = presentation.sameOffer ? undefined : presentation.costs;
+  const costs = presentation.sameOffer || partial ? undefined : presentation.costs;
   if (costs) {
     const parts = [
       costs.oneOff ? `Costo iniziale una tantum ${euro(costs.oneOff.total)} (${euro(costs.oneOff.net)}${presentation.taxesIncluded ? ` + IVA ${euro(costs.oneOff.taxes)}` : ""}), dovuto una sola volta sulla prima bolletta: la bolletta simulata costa ${euro(costs.periodOffer)}, le successive ${euro(costs.periodOfferRecurring)} (${recurringText(costs.periodRecurringSaving)}).` : "",
@@ -239,8 +273,9 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
   // Tony (1/11, "queste le voci che dobbiamo avere visibili nell'offerta come una fattura reale, poi il dettaglio con il
   // paragone"): the new offer first as the ARERA "Scontrino dell'energia" (quantità × prezzo medio = importi).
   const scontrinoBlocks = [
-    ...(presentation.billScontrino?.length ? [{ title: `Scontrino della bolletta attuale: ${presentation.billSupplier || "fornitore attuale"}`, lines: presentation.billScontrino }] : []),
-    ...(presentation.scontrino?.length ? [{ title: `Scontrino dell'energia della nuova offerta: ${presentation.offerName || presentation.offerSupplier}`, lines: presentation.scontrino }] : []),
+    // Tony (19/12/2026, correzione 3): the voci of del. 315/2024, never titled as the seller's regulated «Scontrino dell'energia».
+    ...(presentation.billScontrino?.length ? [{ title: `Ricostruzione della bolletta attuale: ${presentation.billSupplier || "fornitore attuale"}`, lines: presentation.billScontrino }] : []),
+    ...(presentation.scontrino?.length && !partial ? [{ title: `Simulazione con la nuova offerta: ${presentation.offerName || presentation.offerSupplier}`, lines: presentation.scontrino }] : []),
   ];
   for (const block of scontrinoBlocks) {
     sheet.section(block.title);
@@ -285,7 +320,12 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     sheet.y -= 18;
   };
   headerRow();
-  for (const row of presentation.rows) {
+  // Tony (19/12/2026, anomalia BTA6): in the partial prospect a quota whose details include an undetermined component shows
+  // no offer amount (it would be partial): only verified amounts are printed.
+  const incomplete = new Set<number>();
+  presentation.rows.forEach((row, index) => { if (row.detail) return; for (let next = index + 1; next < presentation.rows.length && presentation.rows[next].detail; next++) { const item = presentation.rows[next]; if (item.offer === null && item.note && /^non calcolato/i.test(item.note)) incomplete.add(index); } });
+  presentation.rows.forEach((source, index) => {
+    const row = partial && incomplete.has(index) ? { ...source, offer: null, difference: null, note: "importo dell'offerta non determinabile" } : source;
     const size = row.detail ? 7.5 : 8.5;
     const labelLines = wrap(row.label + (row.note ? ` (${row.note})` : ""), cols.current - cols.label - 70, size, !row.detail);
     const height = Math.max(15, labelLines.length * (size + 3) + 5);
@@ -301,16 +341,27 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     sheet.text(signed(row.difference), cols.diff, baseline, size, { bold: !row.detail, align: "right", color: !changed ? MUTED : row.difference! < 0 ? TEAL : RED });
     sheet.y -= height;
     sheet.line(L, sheet.y, R, sheet.y);
-  }
+  });
   sheet.need(24);
-  sheet.rect(L, sheet.y - 22, R - L, 22, TEAL_SOFT);
+  sheet.rect(L, sheet.y - 22, R - L, 22, partial ? PANEL : TEAL_SOFT);
   const totalLabel = presentation.taxesIncluded ? "Totale (imposte comprese)" : "Totale imposte escluse";
-  sheet.text(totalLabel, cols.label, sheet.y - 15, 9.5, { bold: true });
+  sheet.text(partial ? `${totalLabel}: offerta non totalizzabile` : totalLabel, cols.label, sheet.y - 15, 9.5, { bold: true });
   sheet.text(euro(presentation.currentTotal), cols.current, sheet.y - 15, 9.5, { bold: true, align: "right" });
-  sheet.text(euro(presentation.offerTotal), cols.offer, sheet.y - 15, 9.5, { bold: true, align: "right", color: TEAL });
-  sheet.text(signed(saving === null ? null : -saving), cols.diff, sheet.y - 15, 9.5, { bold: true, align: "right", color: saving !== null && saving >= 0 ? TEAL : RED });
+  if (!partial) {
+    sheet.text(euro(presentation.offerTotal), cols.offer, sheet.y - 15, 9.5, { bold: true, align: "right", color: TEAL });
+    sheet.text(signed(saving === null ? null : -saving), cols.diff, sheet.y - 15, 9.5, { bold: true, align: "right", color: saving !== null && saving >= 0 ? TEAL : RED });
+  } else { sheet.text("—", cols.offer, sheet.y - 15, 9.5, { bold: true, align: "right", color: MUTED }); sheet.text("—", cols.diff, sheet.y - 15, 9.5, { bold: true, align: "right", color: MUTED }); }
   sheet.y -= 26;
-  if (presentation.excluded.length) sheet.paragraph(`Escluse dal confronto: ${presentation.excluded.map((item) => `${item.label} ${euro(item.amount)}`).join("; ")}.`, L, R - L, 7.5, { color: MUTED });
+  // Tony (19/12/2026): the customer tells apart verified components (the table above), the components not determinable and
+  // the bill items excluded from the comparison, each with its reason.
+  if (options.gaps?.length) {
+    sheet.section("Componenti non determinabili");
+    for (const gap of options.gaps) sheet.paragraph(`- ${gap}`, L + 4, R - L - 4, 8);
+  }
+  if (presentation.excluded.length) {
+    sheet.section("Partite escluse dal confronto");
+    for (const item of presentation.excluded) sheet.paragraph(`- ${item.label}: ${euro(item.amount)}${item.reason ? `, ${item.reason}` : ""}.`, L + 4, R - L - 4, 8);
+  }
 
   // Specchietto: the offer against the simulated bill.
   if (presentation.comparison.length) {
@@ -344,17 +395,28 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     sheet.paragraph(SPECIAL_CONDITIONS_FOOTNOTE, L, R - L, 7.5, { color: MUTED });
   }
 
-  sheet.section("Note");
-  sheet.paragraph(`Simulazione sugli stessi consumi e sullo stesso periodo della bolletta, con le voci di spesa della delibera ARERA 386/2025. Tariffa per l'uso della rete, oneri generali di sistema e accise non dipendono dal fornitore. Importi ${presentation.taxesIncluded ? "comprensivi di IVA e accise" : "al netto di IVA e imposte"}. Prezzi dell'energia dai dati ufficiali GME/ARERA del periodo. L'offerta va sottoscritta entro il ${italianDate(presentation.validUntil)}.`, L, R - L, 7.5, { color: MUTED });
+  // Tony (19/12/2026, correzioni 2 e 6): hypotheses, calculation date and references; 315/2024 for the bill's voci.
+  sheet.section("Ipotesi, data di calcolo e riferimenti");
+  const indexed = indexLines.some((line) => /^(PUN|PSV)/.test(line));
+  const fingerprint = typeof proposal.calculationFingerprint === "string" ? proposal.calculationFingerprint.slice(0, 12) : "";
+  sheet.paragraph([
+    `Calcolo del ${italianDate(presentation.calculationDate ?? null)}${fingerprint ? ` (impronta ${fingerprint})` : ""}, documento emesso il ${issued}.`,
+    "Simulazione sugli stessi consumi e sullo stesso periodo della bolletta analizzata. Tariffa per l'uso della rete, oneri generali di sistema e accise non dipendono dal fornitore.",
+    `Importi ${presentation.taxesIncluded ? "comprensivi di IVA e accise" : "al netto di IVA e imposte"}.`,
+    indexed ? "Indici di mercato dall'archivio ufficiale del simulatore (non dalla bolletta); spesa e importi annui stimati con prezzi indicizzati sono indicativi." : "",
+    partial ? "" : `L'offerta va sottoscritta entro il ${italianDate(presentation.validUntil)}.`,
+    REGULATORY_REFERENCES,
+  ].filter(Boolean).join(" "), L, R - L, 7.5, { color: MUTED });
 
   // Footer on every page.
   sheet.pages.forEach((page, index) => {
     page.commands.push(`q ${LINE} RG 0.5 w ${L} 40 m ${R} 40 l S Q`);
-    page.commands.push(`BT /F1 7 Tf ${MUTED} rg 1 0 0 1 ${L} 28 Tm (${pdfText([companyName, "Proposta commerciale", issued].filter(Boolean).join(" · "))}) Tj ET`);
+    page.commands.push(`BT /F1 7 Tf ${MUTED} rg 1 0 0 1 ${L} 31 Tm (${pdfText([companyName, documentLabel, issued].filter(Boolean).join(" · "))}) Tj ET`);
+    page.commands.push(`BT /F1 6.5 Tf ${MUTED} rg 1 0 0 1 ${L} 23 Tm (${pdfText(COMPARISON_NATURE_FOOTER)}) Tj ET`);
     const label = `Pagina ${index + 1} di ${sheet.pages.length}`;
-    page.commands.push(`BT /F1 7 Tf ${MUTED} rg 1 0 0 1 ${(R - textWidth(label, 7)).toFixed(2)} 28 Tm (${pdfText(label)}) Tj ET`);
+    page.commands.push(`BT /F1 7 Tf ${MUTED} rg 1 0 0 1 ${(R - textWidth(label, 7)).toFixed(2)} 31 Tm (${pdfText(label)}) Tj ET`);
     if (options.testAreaNotice) {
-      page.commands.push(`BT /F2 9 Tf ${RED} rg 1 0 0 1 ${L} 14 Tm (${pdfText(options.testAreaNotice)}) Tj ET`);
+      page.commands.push(`BT /F2 9 Tf ${RED} rg 1 0 0 1 ${L} 11 Tm (${pdfText(options.testAreaNotice)}) Tj ET`);
       page.commands.push(`BT /F2 10 Tf ${RED} rg 1 0 0 1 ${(R - textWidth("AREA DI PROVA", 10, true)).toFixed(2)} ${H - 19} Tm (${pdfText("AREA DI PROVA")}) Tj ET`);
     }
   });

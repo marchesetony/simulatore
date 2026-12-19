@@ -550,3 +550,12 @@ export function traceBillFields(input: BillFieldTraceInput): BillFieldTrace {
 export function assertDefinitiveBillFields(trace: BillFieldTrace): void {
   if (!trace.definitiveAllowed) throw new Error("SOURCE_BILL_FIELDS_UNVERIFIED");
 }
+
+/**
+ * Tony (19/12/2026, anomalia BTA6): the «prospetto tecnico parziale» may rest on a bill whose only open issues concern the
+ * BTA6 power (the power quota is then NON DETERMINABILE and printed as such); every other open issue still blocks it.
+ */
+export function partialProspectOpenIssues(trace: BillFieldTrace): readonly TraceIssue[] { return trace.openIssues.filter((issue) => !issue.code.startsWith("BTA6_")); }
+export function assertPartialProspectBillFields(trace: BillFieldTrace): void {
+  if (partialProspectOpenIssues(trace).length) throw new Error("SOURCE_BILL_FIELDS_UNVERIFIED");
+}
