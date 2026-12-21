@@ -39,6 +39,12 @@ export interface RegulatoryApprovalRepositories {
  */
 export const OFFICIAL_DATA_SERVICE_PRINCIPAL = "user_svc-dati-ufficiali" as const;
 export const OFFICIAL_DATA_SERVICE_ROLE = "OFFICIAL_DATA_SERVICE" as const;
+/**
+ * Tony (21/12/2026, «Terna solo nell'Area di Prova»): a second technical identity of the official data service, dedicated to the
+ * Area di Prova. Same role, but every approval it asks for on any tenant other than tenant_area-prova is refused here.
+ */
+export const OFFICIAL_DATA_TEST_AREA_PRINCIPAL = "user_svc-dati-ufficiali-area-prova" as const;
+export const OFFICIAL_DATA_TEST_AREA_TENANT = "tenant_area-prova" as const;
 export type RegulatoryApprovalRole = AuthRole | typeof OFFICIAL_DATA_SERVICE_ROLE;
 
 export interface RegulatoryApprovalRequest {
@@ -85,7 +91,9 @@ function assertRequest(input: RegulatoryApprovalRequest | RegulatoryApprovalRepl
   assertIdentifier(primaryTargetId, "REGULATORY_APPROVAL_TARGET_INVALID");
   if ("oldTargetRecordId" in input) assertIdentifier(input.oldTargetRecordId, "REGULATORY_APPROVAL_TARGET_INVALID");
   if (!principalPattern.test(input.principalId)) fail("REGULATORY_APPROVAL_PRINCIPAL_INVALID");
-  const service = input.principalId === OFFICIAL_DATA_SERVICE_PRINCIPAL;
+  const testArea = input.principalId === OFFICIAL_DATA_TEST_AREA_PRINCIPAL;
+  if (testArea && input.tenantId !== OFFICIAL_DATA_TEST_AREA_TENANT) fail("REGULATORY_APPROVAL_TENANT_FORBIDDEN");
+  const service = input.principalId === OFFICIAL_DATA_SERVICE_PRINCIPAL || testArea;
   if (service ? input.role !== OFFICIAL_DATA_SERVICE_ROLE : input.role !== "ADMIN") fail("REGULATORY_APPROVAL_ADMIN_REQUIRED");
   assertIdentifier(input.correlationId, "REGULATORY_APPROVAL_CORRELATION_INVALID");
   if (typeof input.idempotencyKey !== "string" || input.idempotencyKey.length === 0 || input.idempotencyKey.length > 160) fail("REGULATORY_APPROVAL_IDEMPOTENCY_INVALID");

@@ -2,16 +2,18 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { officialDataTenants } from "../../../app/lib/automation/official-data-tenants";
 import type { Company } from "../../../app/lib/access/types";
 import { createServiceStore, type ServiceStore } from "./store";
-import { postgresBackend, serviceDatabaseConfig, type ServiceDatabaseBackend, type ServiceDatabaseEnvironment } from "./database";
+import { postgresBackend, serviceDatabaseConfig, testAreaDatabaseConfig, type ServiceDatabaseBackend, type ServiceDatabaseEnvironment } from "./database";
 import { createOfficialFetch } from "./official-fetch";
 import { gmeSourcePages, runGmeJob } from "./gme/job";
 import { runPunAudit } from "./gme/audit";
 import { runRegulatoryJob, type RegulatoryScope } from "./regulatory/job";
 import { GME_CHECK_DAYS, nextDailyRun, nextRunOnDays, recordRun, withJobLease, type ServiceMode } from "./status";
-import { SERVICE_IDENTITY } from "./identity";
+import { SERVICE_IDENTITY, TEST_AREA_SERVICE_IDENTITY } from "./identity";
 import { PLATFORM_TENANT } from "./documents";
 import { TEST_AREA_TENANT_ID } from "./test-area";
 import type { RecordBackend } from "./store";
+import { parseTernaPublishAuthorization, runTestAreaTerna, testAreaTernaBackend, TEST_AREA_TERNA_JOB, TEST_AREA_TERNA_PUBLISH_JOB, type TernaPublishAuthorization } from "./regulatory/test-area-terna";
+export { TEST_AREA_TERNA_JOB, TEST_AREA_TERNA_PUBLISH_JOB } from "./regulatory/test-area-terna";
 
 /**
  * Entry point of the independent official data service (Tony 21/11/2026, opzione A). Called only by its own scheduled jobs with
@@ -25,6 +27,12 @@ export const SCHEDULE = {
   gme: { path: "/api/run?job=gme", cron: "20 5 1,3,5,10 * *", hour: 5, minute: 20 },
   regulatory: { path: "/api/run?job=regulatory", cron: "40 3 * * *", hour: 3, minute: 40 },
   "audit-pun": { path: "/api/run?job=audit-pun", cron: "0 6 * * 1", hour: 6, minute: 0 },
+  // Tony 21/12/2026: Terna TIDE and capacity only into tenant_area-prova, with no personal session and no global switch. The dry
+  // run comes first every day. The publication is DISABLED by default: its call refuses before any read or write until the separate
+  // authorization OFFICIAL_DATA_TEST_AREA_TERNA_PUBLISH names the quarter and the verified Terna documents; even then it needs a
+  // recent OK dry run with an identical plan (regulatory/test-area-terna.ts).
+  [TEST_AREA_TERNA_JOB]: { path: `/api/run?job=${TEST_AREA_TERNA_JOB}`, cron: "10 4 * * *", hour: 4, minute: 10 },
+  [TEST_AREA_TERNA_PUBLISH_JOB]: { path: `/api/run?job=${TEST_AREA_TERNA_PUBLISH_JOB}`, cron: "30 4 * * *", hour: 4, minute: 30 },
 } as const;
 export type JobName = keyof typeof SCHEDULE | typeof TEST_AREA_PUN_JOB | typeof TEST_AREA_PUN_PUBLISH_JOB;
 /**
@@ -78,6 +86,13 @@ export interface ServiceEnvironment extends ServiceDatabaseEnvironment {
   readonly OFFICIAL_DATA_REPLACE_DERIVED_PUN_ONLY?: string;
   /** Tony 15/12/2026: "publish" lets the manual job gme-area-prova write the PUN of the Area di Prova only; anything else = dry run. */
   readonly OFFICIAL_DATA_TEST_AREA_PUN?: string;
+  /**
+   * Tony 21/12/2026: the explicit authorization to publish Terna into the Area di Prova, separate from the code release and from
+   * the global switch. Absent (default) = the publication job refuses before any read or write. Otherwise a comma-separated list
+   * of quarter and SHA-256 (at least 12 hex) of the original Terna document that was verified, e.g. "2027Q1:360f7786e1d9,2027Q1:074be3135bcb":
+   * only values of those quarters read from those documents can be published.
+   */
+  readonly OFFICIAL_DATA_TEST_AREA_TERNA_PUBLISH?: string;
 }
 export interface HandlerDependencies { readonly store?: ServiceStore; readonly backend?: RecordBackend; readonly fetchImpl?: typeof fetch; readonly now?: () => string; readonly sleep?: (ms: number) => Promise<void> }
 
@@ -111,35 +126,51 @@ export async function handle(request: Request, env: ServiceEnvironment, dependen
   const job = new URL(request.url).searchParams.get("job") as JobName | null;
   if (!job || !(job in SCHEDULE || job === TEST_AREA_PUN_JOB || job === TEST_AREA_PUN_PUBLISH_JOB)) return json(400, { error: "JOB_UNKNOWN" });
   const testArea = job === TEST_AREA_PUN_JOB || job === TEST_AREA_PUN_PUBLISH_JOB;
+  const testAreaTerna = job === TEST_AREA_TERNA_JOB || job === TEST_AREA_TERNA_PUBLISH_JOB;
   // The destination is fixed on the server: a request that names a tenant, a month or anything else is refused.
-  if (testArea && [...new URL(request.url).searchParams.keys()].some((key) => key !== "job")) return json(400, { error: "TEST_AREA_REQUEST_INVALID" });
+  if ((testArea || testAreaTerna) && [...new URL(request.url).searchParams.keys()].some((key) => key !== "job")) return json(400, { error: "TEST_AREA_REQUEST_INVALID" });
   // Manual commands of the Control Room (Tony 23/11/2026) may run only ARERA or only Terna; the cron runs both.
   const scopeParam = new URL(request.url).searchParams.get("scope");
   if (scopeParam !== null && !(job === "regulatory" && (scopeParam === "arera" || scopeParam === "terna"))) return json(400, { error: "SCOPE_UNKNOWN" });
   const scope = scopeParam as RegulatoryScope;
   // The publication of the Area di Prova needs its switch: without it nothing is read or written, not even a run report.
   if (job === TEST_AREA_PUN_PUBLISH_JOB && env.OFFICIAL_DATA_TEST_AREA_PUN !== "publish") return json(409, { job, error: "TEST_AREA_PUBLISH_SWITCH_OFF" });
-  const mode: ServiceMode = job === TEST_AREA_PUN_PUBLISH_JOB ? "PUBLISH" : job === TEST_AREA_PUN_JOB ? "DRY_RUN" : env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
+  // The Terna publication of the Area di Prova is disabled by default: without its own authorization nothing is read or written.
+  let ternaAuthorization: TernaPublishAuthorization | null = null;
+  if (job === TEST_AREA_TERNA_PUBLISH_JOB) {
+    const parsed = parseTernaPublishAuthorization(env.OFFICIAL_DATA_TEST_AREA_TERNA_PUBLISH);
+    if (parsed === "INVALID") return json(409, { job, error: "TEST_AREA_TERNA_AUTHORIZATION_INVALID" });
+    ternaAuthorization = parsed;
+    if (ternaAuthorization === null) return json(409, { job, error: "TEST_AREA_TERNA_PUBLISH_NOT_AUTHORIZED" });
+  }
+  // The Terna jobs of the Area di Prova never read the global switch: the dry run is always a dry run, the publication is guarded.
+  const mode: ServiceMode = job === TEST_AREA_PUN_PUBLISH_JOB || job === TEST_AREA_TERNA_PUBLISH_JOB ? "PUBLISH" : job === TEST_AREA_PUN_JOB || job === TEST_AREA_TERNA_JOB ? "DRY_RUN" : env.OFFICIAL_DATA_SERVICE_MODE === "publish" ? "PUBLISH" : "DRY_RUN";
   const now = (dependencies.now ?? (() => new Date().toISOString()))();
   // Fase B (Tony 21/11/2026): only the database role svc_dati_ufficiali, never a Supabase key.
   let store: ServiceStore;
   let database: ServiceDatabaseBackend | null = null;
+  let guarded: RecordBackend | null = null;
   try {
     // The Area di Prova job always goes through the guarded backend: a ready-made store would bypass the guard.
-    if (testArea && dependencies.store) throw new Error("TEST_AREA_STORE_UNGUARDED");
+    if ((testArea || testAreaTerna) && dependencies.store) throw new Error("TEST_AREA_STORE_UNGUARDED");
     if (dependencies.store) store = dependencies.store;
     else {
       let backend: RecordBackend;
       if (dependencies.backend) backend = dependencies.backend;
-      else { database = postgresBackend(serviceDatabaseConfig(env)); backend = database; }
-      store = createServiceStore(testArea ? testAreaPunBackend(backend, job === TEST_AREA_PUN_JOB ? TEST_AREA_PUN_DRY_RUN_WRITES : TEST_AREA_PUN_WRITES) : backend);
+      // The Terna jobs of the Area di Prova use only their dedicated database role (servizio_area_prova), never svc_dati_ufficiali.
+      else { database = postgresBackend(testAreaTerna ? testAreaDatabaseConfig(env) : serviceDatabaseConfig(env)); backend = database; }
+      if (testAreaTerna) guarded = testAreaTernaBackend(backend, mode);
+      store = createServiceStore(guarded ?? (testArea ? testAreaPunBackend(backend, job === TEST_AREA_PUN_JOB ? TEST_AREA_PUN_DRY_RUN_WRITES : TEST_AREA_PUN_WRITES) : backend));
     }
   } catch (error) { return json(500, { error: error instanceof Error ? error.message : "SERVICE_CONFIGURATION_INVALID" }); }
-  try { return await runJob(job, mode, env, store, dependencies, now, scope); }
+  try { return await runJob(job, mode, env, store, dependencies, now, scope, guarded, ternaAuthorization); }
   finally { await database?.close().catch(() => undefined); }
 }
 
-async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null): Promise<Response> {
+/** The Terna jobs of the Area di Prova act with their own dedicated identity (Tony 21/12/2026, punto 3). */
+const identityOf = (job: JobName): string => job === TEST_AREA_TERNA_JOB || job === TEST_AREA_TERNA_PUBLISH_JOB ? TEST_AREA_SERVICE_IDENTITY.principalId : SERVICE_IDENTITY.principalId;
+
+async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, store: ServiceStore, dependencies: HandlerDependencies, now: string, scope: RegulatoryScope = null, guarded: RecordBackend | null = null, ternaAuthorization: TernaPublishAuthorization | null = null): Promise<Response> {
   const runId = `svc_${job}_${randomUUID()}`;
   const testArea = job === TEST_AREA_PUN_JOB || job === TEST_AREA_PUN_PUBLISH_JOB;
   const timing = SCHEDULE[testArea ? "gme" : job];
@@ -149,8 +180,14 @@ async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, 
   try {
     const companies = { list: (tenantId: string) => store.readOnly<Company>("companies").list(tenantId) } as never;
     const clientTenants = await officialDataTenants(() => configuredTenants(env), companies);
-    // The Area di Prova job shares the lease of the GME job: the two never run together.
-    const lease = await withJobLease(store, testArea ? "gme" : job, runId, now, async () => {
+    // The Area di Prova job shares the lease of the GME job: the two never run together. The Terna jobs of the Area di Prova
+    // share the lease of the regulatory job.
+    const testAreaTerna = job === TEST_AREA_TERNA_JOB || job === TEST_AREA_TERNA_PUBLISH_JOB;
+    const lease = await withJobLease(store, testArea ? "gme" : testAreaTerna ? "regulatory" : job, runId, now, async () => {
+      if (testAreaTerna) {
+        if (!guarded) throw new Error("TEST_AREA_STORE_UNGUARDED");
+        return await runTestAreaTerna({ store, backend: guarded, fetcher: official.fetch, recorded: official.recorded, now, mode, runId, authorization: ternaAuthorization });
+      }
       if (testArea) {
         // The service's database role cannot read company records (servizio_dati.leggi refuses "companies" with
         // SERVIZIO_COLLEZIONE_NEGATA): it sees only the identifiers of the registered companies (aziende_clienti()). The Area di
@@ -176,11 +213,11 @@ async function runJob(job: JobName, mode: ServiceMode, env: ServiceEnvironment, 
     const value = lease.value!;
     const outcome = value.errors.length === 0 ? "OK" : "PARTIAL";
     const summary = { ...value, downloads: official.recorded.map((doc) => ({ url: doc.url, sha256: doc.sha256, size: doc.size })), downloadFailures: official.failures };
-    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt: new Date().toISOString(), identity: SERVICE_IDENTITY.principalId, outcome, nextCheckAt, summary: JSON.parse(JSON.stringify({ ...summary, downloads: summary.downloads.slice(0, 200) })), errors: value.errors.slice(0, 100) }).catch(() => undefined);
-    return json(200, { job, mode, identity: SERVICE_IDENTITY.principalId, outcome, nextCheckAt, ...summary });
+    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt: new Date().toISOString(), identity: identityOf(job), outcome, nextCheckAt, summary: JSON.parse(JSON.stringify({ ...summary, downloads: summary.downloads.slice(0, 200) })), errors: value.errors.slice(0, 100) }).catch(() => undefined);
+    return json(200, { job, mode, identity: identityOf(job), outcome, nextCheckAt, ...summary });
   } catch (error) {
     const message = error instanceof Error ? error.message : "SERVICE_JOB_FAILED";
-    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt: new Date().toISOString(), identity: SERVICE_IDENTITY.principalId, outcome: "FAILED", nextCheckAt, summary: {}, errors: [message] }).catch(() => undefined);
+    await recordRun(store, { runId, job, mode, startedAt: now, finishedAt: new Date().toISOString(), identity: identityOf(job), outcome: "FAILED", nextCheckAt, summary: {}, errors: [message] }).catch(() => undefined);
     return json(500, { job, mode, outcome: "FAILED", error: message });
   }
 }

@@ -1,5 +1,7 @@
 {
   "gme": { "path": "/api/run?job=gme", "cron": "20 5 1,3,5,10 * *" },
   "regulatory": { "path": "/api/run?job=regulatory", "cron": "40 3 * * *" },
-  "audit-pun": { "path": "/api/run?job=audit-pun", "cron": "0 6 * * 1" }
+  "audit-pun": { "path": "/api/run?job=audit-pun", "cron": "0 6 * * 1" },
+  "terna-area-prova": { "path": "/api/run?job=terna-area-prova", "cron": "10 4 * * *" },
+  "terna-area-prova-pubblica": { "path": "/api/run?job=terna-area-prova-pubblica", "cron": "30 4 * * *" }
 }
