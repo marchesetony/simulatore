@@ -7,7 +7,7 @@ import { ProductionCteRegulatoryRuntimeResolver } from "../../lib/calculation/re
 import { compareApprovedOffers } from "../../lib/comparison/service";
 import { runtimeRepositories } from "../../lib/persistence/adapter";
 import { recordRuntimeAudit } from "../../lib/persistence/audit";
-import { prepareBillDrivenSimulation, resolveBillDrivenExecution } from "../../lib/calculation/bill-driven";
+import { prepareBillDrivenSimulation, resolveBillDrivenExecution, validatedArchiveVersions } from "../../lib/calculation/bill-driven";
 import { authorizedOverrideCteIds, forcingActorOf, markEligibilityOverrideUsed } from "../../lib/eligibility/override";
 import { cteUsability, loadHierarchyAccess } from "../../lib/hierarchy/service";
 import { operationalMarketView, romeToday } from "../../lib/market/operational-window";
@@ -42,7 +42,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     const hierarchy = await loadHierarchyAccess(principal, repositories, resolved.simulation.calculationDate);
     const eligibilityOverriddenCteIds = await authorizedOverrideCteIds(repositories, tenantId, parsedSimulation.sourceBill, undefined, forcingActorOf(principal));
-    const result = await compareApprovedOffers(repositories.cteArchiveRepository, operationalMarketView(repositories.marketArchiveRepository), parsedSimulation, { ...(dependencies ?? {}), eligibilityOverriddenCteIds, cteUsable: (archiveId) => cteUsability(hierarchy, archiveId) === "USABLE" });
+    const result = await compareApprovedOffers(repositories.cteArchiveRepository, operationalMarketView(repositories.marketArchiveRepository), parsedSimulation, { ...(dependencies ?? {}), eligibilityOverriddenCteIds, validatedCteVersions: await validatedArchiveVersions(repositories, tenantId), cteUsable: (archiveId) => cteUsability(hierarchy, archiveId) === "USABLE" });
     await repositories.comparisonResults.put({ tenantId, recordId: result.comparisonId, payload: { comparisonId: result.comparisonId, fingerprint: result.fingerprint, result }, idempotencyKey: result.fingerprint });
     if (resolved.binding.eligibilityOverride) await markEligibilityOverrideUsed(principal, repositories, resolved.binding.eligibilityOverride.overrideId, romeToday());
     await recordRuntimeAudit({ principal, action: "COMPARISON", resourceType: "COMPARISON", resourceId: result.comparisonId, outcome: "ALLOWED", correlationId: "comparison-v1", metadata: { fingerprint: result.fingerprint } });

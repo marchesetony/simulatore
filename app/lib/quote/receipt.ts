@@ -714,7 +714,12 @@ export const GAS_OFFICIAL_MISSING: readonly string[] = [
   "accise e addizionale regionale sul gas (aliquote per scaglione di consumo e regione non calcolate dal motore: riportate quelle della bolletta solo come riferimento)",
 ];
 function gasOfficialMissing(input: QuoteReceiptInput, receipt: QuoteReceipt): QuoteReceipt {
-  return input.vector === "GAS" ? { ...receipt, officialMissing: GAS_OFFICIAL_MISSING } : receipt;
+  if (input.vector === "GAS") return { ...receipt, officialMissing: GAS_OFFICIAL_MISSING };
+  // Tony (5/11 e 24/11/2026, decisione B; collaudo 22/12/2026): network and oneri come only from the ARERA tables of the
+  // period. When the engine could not apply them, the offer column repeats the bill's amounts only as a reference: the
+  // saving is provisional on the screen too, as the server already says (comparison-facts.ts, OFFICIAL_VALUE_MISSING).
+  const regulated = (input.warnings ?? []).some((warning) => warning.startsWith("OFFICIAL_VALUE_MISSING:REGULATED:"));
+  return regulated ? { ...receipt, officialMissing: [...(receipt.officialMissing ?? []), `spesa per la rete e gli oneri generali di sistema (${regulatedUnavailable(input)}: riportati gli importi della bolletta solo come riferimento)`] } : receipt;
 }
 
 function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {

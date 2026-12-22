@@ -17,6 +17,8 @@ import type { ElectricitySupplyContext } from "./trusted-ee-supply-context.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { tisTable4LossCoefficient } from "./network-losses.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { cteIndexOnlyLossFormula } from "../cte/loss-formula.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { resolveCteRegulatoryRuntime, type CteRegulatoryRuntimeResolver, type CteRuntimeResolution, type ResolvedOfficialRuntimeValue } from "./regulatory-runtime-resolvers.ts";
 import type { ProductionRegulatoryPersistenceBridge } from "../regulatory-bridge.ts";
 import type { TenantRecordRepository } from "../persistence/types.ts";
@@ -210,7 +212,12 @@ function addCtePassThroughs(target: ComponentDraft[], request: ElectricitySimula
   const energyBasis = priceState === "" || priceState === "NOT_DECLARED" ? "NOT_STATED_PRICE_NET" : priceGross ? "PRICE_GROSS_OF_LOSSES" : "PRICE_NET_OF_LOSSES";
   // The index bears the losses unless the whole price includes them; the spread or the fixed price only when not stated gross.
   const indexLoss = priceState !== "INCLUDED" && !(offer.pricing.mode === "FIXED" && priceGross);
+  // Tony (21/12/2026, Be Smile FLEX 25: "Applica esattamente la formula contrattuale: PUN Index GME × (1 + λ) + 0,05942
+  // €/kWh. Il fattore perdite non deve maggiorare lo spread ... senza introdurre una regola generalizzata per tutte le
+  // offerte"): when this CTE's own text writes λ on the index alone, the spread bears no losses. Other CTEs are unchanged.
+  const indexOnlyFormula = offer.pricing.mode === "INDEXED" ? cteIndexOnlyLossFormula([offer.lossSemantics?.rawText, offer.lossReference?.sourceEvidence]) : null;
   const priceNet = !priceGross;
+  const spreadLoss = priceNet && indexOnlyFormula === null;
   if (!priced.has("LOSSES") && (indexLoss || priceNet)) {
     const energy = target.filter((draft) => draft.category === "ENERGY" && ["EE_PUN_MWH_TO_KWH_PLUS_SPREAD", "EE_FIXED_PRICE_TIMES_KWH", "EE_SPREAD_TIMES_KWH"].includes(draft.formulaId));
     const quantityOf = (value: unknown) => fromNumber(Number(value ?? 0));
@@ -220,8 +227,8 @@ function addCtePassThroughs(target: ComponentDraft[], request: ElectricitySimula
         const kwh = quantityOf(draft.formulaInputs.quantityKwh);
         const index = divide(fromNumber(Number(draft.formulaInputs.punEurPerMwh ?? 0)), fromNumber(1000));
         const spread = fromNumber(Number(draft.formulaInputs.spreadPerKwh ?? 0));
-        const unit = add(indexLoss ? index : fromNumber(0), priceNet ? spread : fromNumber(0));
-        lines.push({ id: `${String(draft.formulaInputs.month)}:${String(draft.formulaInputs.band).toLowerCase()}`, label: `Perdite di rete ${String(draft.formulaInputs.band)} ${String(draft.formulaInputs.month)}`, kwh, unit, inputs: { band: String(draft.formulaInputs.band), month: String(draft.formulaInputs.month), punEurPerMwh: Number(draft.formulaInputs.punEurPerMwh ?? 0), spreadPerKwh: Number(draft.formulaInputs.spreadPerKwh ?? 0), indexIncluded: indexLoss ? 1 : 0, spreadIncluded: priceNet ? 1 : 0 } });
+        const unit = add(indexLoss ? index : fromNumber(0), spreadLoss ? spread : fromNumber(0));
+        lines.push({ id: `${String(draft.formulaInputs.month)}:${String(draft.formulaInputs.band).toLowerCase()}`, label: `Perdite di rete ${String(draft.formulaInputs.band)} ${String(draft.formulaInputs.month)}`, kwh, unit, inputs: { band: String(draft.formulaInputs.band), month: String(draft.formulaInputs.month), punEurPerMwh: Number(draft.formulaInputs.punEurPerMwh ?? 0), spreadPerKwh: Number(draft.formulaInputs.spreadPerKwh ?? 0), indexIncluded: indexLoss ? 1 : 0, spreadIncluded: spreadLoss ? 1 : 0, ...(indexOnlyFormula ? { contractFormula: indexOnlyFormula } : {}) } });
       } else if (priceNet && draft.formulaId === "EE_FIXED_PRICE_TIMES_KWH") {
         const price = fromNumber(Number(draft.formulaInputs.pricePerKwh ?? 0));
         (["f1Kwh", "f2Kwh", "f3Kwh"] as const).forEach((key, band) => { const kwh = quantityOf(draft.formulaInputs[key]); if (kwh.numerator !== BigInt(0)) lines.push({ id: `fixed:f${band + 1}`, label: `Perdite di rete F${band + 1} (prezzo fisso)`, kwh, unit: price, inputs: { band: `F${band + 1}`, pricePerKwh: Number(draft.formulaInputs.pricePerKwh ?? 0) } }); });
@@ -234,7 +241,7 @@ function addCtePassThroughs(target: ComponentDraft[], request: ElectricitySimula
     // other component. Bills may print the loss kWh rounded to the unit (BPower), which the bill comparison shows.
     if (loss) for (const line of lines) {
       const lossKwh = multiply(line.kwh, loss);
-      target.push({ componentId: `cte-pass-through:losses:${line.id}`, category: "VARIABLE_FEE", label: line.label, sign: "CHARGE", value: multiply(lossKwh, line.unit), formulaId: "CTE_PASS_THROUGH_LOSSES_ON_ENERGY", formulaInputs: { kind: "LOSSES", ...lossInputs, ...line.inputs, quantityKwh: toDecimal(line.kwh, 6), lossKwh: toDecimal(lossKwh, 6), unitPricePerKwh: toDecimal(line.unit, 6), base: toDecimal(multiply(line.kwh, line.unit), 6), lossTreatment: energyBasis, source: coefficient?.source ?? "" } });
+      target.push({ componentId: `cte-pass-through:losses:${line.id}`, category: "VARIABLE_FEE", label: line.label, sign: "CHARGE", value: multiply(lossKwh, line.unit), formulaId: "CTE_PASS_THROUGH_LOSSES_ON_ENERGY", formulaInputs: { kind: "LOSSES", ...lossInputs, ...line.inputs, quantityKwh: toDecimal(line.kwh, 6), lossKwh: toDecimal(lossKwh, 6), unitPricePerKwh: toDecimal(line.unit, 6), base: toDecimal(multiply(line.kwh, line.unit), 6), lossTreatment: indexOnlyFormula && line.inputs.contractFormula ? "CTE_FORMULA_INDEX_ONLY" : energyBasis, source: coefficient?.source ?? "" } });
     }
   }
   // Tony (29/10, BPower BE SPECIAL 26: "solo se la CTE lo dice"; 15/11 rule 6): imbalance and per-kWh seller fees apply to the
@@ -340,8 +347,11 @@ function addCtePassThroughs(target: ComponentDraft[], request: ElectricitySimula
       if (official !== undefined && Number.isFinite(official) && official > 0) {
         if (!loss) { coefficientNeeded = true; missing.push("CAPACITY_MARKET:LOSS_COEFFICIENT_UNAVAILABLE"); }
         else {
+          // Tony (21/12/2026, "CAPACITY"): 386/2025/R/com art. 3 prices this charge "tenendo conto delle perdite di rete", so the
+          // factor stays, once. That the ARERA art. 4.1 value is net of losses is stated by the acquisition code
+          // (arera-capacity.ts), not read from the resolution: the line carries NOT_VERIFIED_ON_SOURCE until it is.
           const unitRate = multiply(fromNumber(official), add(fromNumber(1), loss));
-          target.push({ componentId: "cte-pass-through:capacity", category: "VARIABLE_FEE", label: "Mercato della capacità", sign: "CHARGE", value: multiply(unitRate, totalQuantity), formulaId: "CTE_PASS_THROUGH_RATE_TIMES_KWH", formulaInputs: { kind: "CAPACITY_MARKET", capacityNature: "REGULATED", feeUnit: "EUR_PER_KWH", feeRate: toDecimal(unitRate, 6), officialRate: official, ...lossInputs, lossTreatment: "OFFICIAL_NET_OF_LOSSES", basisQuantity: toDecimal(totalQuantity, 3), source: officialSource } });
+          target.push({ componentId: "cte-pass-through:capacity", category: "VARIABLE_FEE", label: "Mercato della capacità", sign: "CHARGE", value: multiply(unitRate, totalQuantity), formulaId: "CTE_PASS_THROUGH_RATE_TIMES_KWH", formulaInputs: { kind: "CAPACITY_MARKET", capacityNature: "REGULATED", feeUnit: "EUR_PER_KWH", feeRate: toDecimal(unitRate, 6), officialRate: official, ...lossInputs, lossTreatment: "OFFICIAL_NET_OF_LOSSES", lossBasisVerification: "NOT_VERIFIED_ON_SOURCE", basisQuantity: toDecimal(totalQuantity, 3), source: officialSource } });
         }
       } else {
         // Tony (1/11): when ARERA has no value for the billed period, the value the CTE prints for the supply's voltage. Tony
@@ -422,6 +432,8 @@ export interface CalculationDependencies {
   readonly regulatoryRuntimeResolver?: CteRegulatoryRuntimeResolver;
   /** Commercial chain gate: when present, only CTEs it accepts take part in a comparison. */
   readonly cteUsable?: (archiveId: string) => boolean;
+  /** Tony 22/12/2026 (regola 8): archive id → approved version enabled by its normative validation; others take no part. */
+  readonly validatedCteVersions?: ReadonlyMap<string, string> | null;
   /** Why the bill's technical readings could not be trusted, so a quote without ARERA charges can say so. */
   readonly regulatedUnavailableReason?: string;
   /** The supplier and offer of the source bill, and whether it charges a one-off fee. */

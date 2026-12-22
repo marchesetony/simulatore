@@ -59,7 +59,7 @@ export function appliedIndexLines(proposal: ProposalFacts, sources: MarketSource
     const parts = [found?.name ? `fonte ${found.name}` : "fonte: archivio ufficiale del simulatore"];
     if (found && "publicationDate" in found && found.publicationDate) parts.push(`acquisito il ${italianDate(found.publicationDate)}`);
     if (inputs.marketRecordId) parts.push(`rif. archivio ${String(inputs.marketRecordId)} v. ${String(inputs.marketVersion ?? "")}`);
-    if (found?.sha256) parts.push(`SHA-256 ${found.sha256.slice(0, 12)}…`);
+    if (found?.sha256) parts.push(`SHA-256 ${found.sha256.slice(0, 12)}...`);
     return parts.join(", ");
   };
   const seen = new Set<string>();
@@ -98,11 +98,39 @@ export function cteFormula(proposal: ProposalFacts): string {
   }
 }
 
+// Tony (21/12/2026, Be Smile FLEX 25): the losses line says what the factor was applied to, and quotes the CTE formula when
+// the CTE writes one, instead of a generic "secondo la CTE".
+function lossCondition(components: readonly { readonly formulaId: string; readonly formulaInputs?: Readonly<Record<string, unknown>> }[]): string {
+  const losses = components.filter((component) => component.formulaId === "CTE_PASS_THROUGH_LOSSES_ON_ENERGY");
+  if (!losses.length) return "Perdite di rete: nessuna voce separata (secondo la CTE incluse nel prezzo o non applicate).";
+  const inputs = losses.map((component) => component.formulaInputs ?? {});
+  const percent = inputs.map((input) => input.lossPercent).find((value) => value !== undefined);
+  const factor = percent === undefined ? "fattore perdite" : `fattore perdite ${String(percent).replace(".", ",")}%`;
+  const index = inputs.some((input) => Number(input.indexIncluded) === 1);
+  const spread = inputs.some((input) => Number(input.spreadIncluded) === 1);
+  const formula = inputs.map((input) => input.contractFormula).find((value): value is string => typeof value === "string" && value.length > 0);
+  const base = index && spread ? "sull'indice e sullo spread" : index ? "sul solo indice, non sullo spread" : spread ? "sul solo spread" : "sul prezzo energia";
+  return `Perdite di rete: voce separata, ${factor} ARERA del periodo applicato ${base}${formula ? ` (formula della CTE: ${formula.replace(/λ/gu, "lambda")}, lambda = fattore perdite)` : ""}.`;
+}
+
+/** Tony (21/12/2026, PDF: "Non dichiarare verificati importi ancora dipendenti da componenti normative non accertate"): the
+ *  amounts that depend on a regulatory point not yet verified on the original document, with what they would be without it. */
+export function unverifiedRegulatoryLines(proposal: Pick<ProposalFacts, "components">): readonly string[] {
+  return (proposal.components ?? []).filter((component) => component.formulaInputs?.lossBasisVerification === "NOT_VERIFIED_ON_SOURCE").map((component) => {
+    const inputs = component.formulaInputs ?? {};
+    const official = Number(inputs.officialRate); const kwh = Number(inputs.basisQuantity); const charged = Number(inputs.feeRate);
+    const without = Number.isFinite(official) && Number.isFinite(kwh) ? Math.round(official * kwh * 100) / 100 : null;
+    const withFactor = Number.isFinite(charged) && Number.isFinite(kwh) ? Math.round(charged * kwh * 100) / 100 : null;
+    const fmt = (value: number | null) => value === null ? "non calcolabile" : `${value.toFixed(2).replace(".", ",")} €`;
+    return `${component.label}: valore ARERA ${Number.isFinite(official) ? official.toFixed(6).replace(/0+$/, "").replace(".", ",") : "non letto"} €/kWh (${String(inputs.source ?? "")}) maggiorato del fattore perdite come previsto dalla delibera 386/2025/R/com art. 3. Che il valore ARERA sia al netto delle perdite non è verificato sul documento originale: importo applicato ${fmt(withFactor)}, senza il fattore ${fmt(without)} (imposte escluse). Il risultato dipende da questo punto.`;
+  });
+}
+
 /** The conditions the engine applied: losses, discounts, one-off fees, taxes (Tony 19/12/2026, correzione 6). */
 export function appliedConditions(proposal: ProposalFacts, presentation: Pick<ProposalPresentation, "taxesIncluded">): readonly string[] {
   const components = proposal.components ?? [];
   const lines: string[] = [];
-  if (proposal.vector !== "GAS" && energy(proposal).length) lines.push(components.some((component) => component.formulaId === "CTE_PASS_THROUGH_LOSSES_ON_ENERGY") ? "Perdite di rete: aggiunte come voce separata secondo la CTE." : "Perdite di rete: nessuna voce separata (secondo la CTE incluse nel prezzo o non applicate).");
+  if (proposal.vector !== "GAS" && energy(proposal).length) lines.push(lossCondition(components));
   const discounts = components.filter((component) => component.category === "DISCOUNT");
   if (discounts.length) lines.push(`Sconti applicati: ${discounts.map((component) => component.label).join("; ")}.`);
   const oneOff = components.filter((component) => component.category === "ONE_OFF_FEE");

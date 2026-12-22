@@ -43,6 +43,8 @@ export interface ProposalPresentation {
   readonly billNumber?: string;
   readonly billIssueDate?: string | null;
   readonly billTotal?: number | null;
+  /** Tony (21/12/2026): the components compared with the offer, when the invoice total also holds extraordinary items. */
+  readonly billComparableTotal?: number | null;
   readonly calculationDate?: string | null;
   readonly cteValidFrom?: string | null;
   readonly cteValidTo?: string | null;
@@ -95,6 +97,7 @@ export function parseProposalPresentation(value: unknown): ProposalPresentation 
     ...(input.billNumber ? { billNumber: text(input.billNumber, 60) } : {}),
     ...(isoDate(input.billIssueDate) ? { billIssueDate: isoDate(input.billIssueDate) } : {}),
     ...(input.billTotal === undefined ? {} : { billTotal: amount(input.billTotal) }),
+    ...(input.billComparableTotal === undefined || input.billComparableTotal === null ? {} : { billComparableTotal: amount(input.billComparableTotal) }),
     ...(isoDate(input.calculationDate) ? { calculationDate: isoDate(input.calculationDate) } : {}),
     ...(isoDate(input.cteValidFrom) ? { cteValidFrom: isoDate(input.cteValidFrom) } : {}),
     ...(isoDate(input.cteValidTo) ? { cteValidTo: isoDate(input.cteValidTo) } : {}),

@@ -3,7 +3,7 @@ import { authorizedOverrideCteIds } from "../eligibility/override.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { cteUsability } from "../hierarchy/service.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { assertCteUsableToday } from "../calculation/bill-driven.ts";
+import { assertCteUsableToday, validatedArchiveVersions } from "../calculation/bill-driven.ts";
 import type { CteArchiveRecord, CteArchiveVersion } from "../cte/archive/types";
 import type { HierarchyAccess } from "../hierarchy/service";
 import type { CalculationResult } from "../calculation/types";
@@ -126,7 +126,7 @@ export async function rebuildAuthoritativeComparison(repositories: RuntimeReposi
   const comparison = assertStoredComparison(stored, comparisonId, expectedFingerprint, tenantId);
   const request = parseSimulationRequest(comparison.normalizedInput, tenantId);
   await assertProposalSourceAdmitted(repositories, tenantId, request, today, partialProspect);
-  const dependencies = { ...(await dependenciesFor(repositories, tenantId, request) ?? {}), eligibilityOverriddenCteIds: await authorizedOverrideCteIds(repositories, tenantId, request.sourceBill, undefined, forcingActorFor(hierarchy)) };
+  const dependencies = { ...(await dependenciesFor(repositories, tenantId, request) ?? {}), eligibilityOverriddenCteIds: await authorizedOverrideCteIds(repositories, tenantId, request.sourceBill, undefined, forcingActorFor(hierarchy)), validatedCteVersions: await validatedArchiveVersions(repositories, tenantId) };
   const rebuilt = await compareApprovedOffers(repositories.cteArchiveRepository, operationalMarketView(repositories.marketArchiveRepository, today), request, hierarchy ? { ...(dependencies ?? {}), cteUsable: (archiveId) => cteUsability(hierarchy, archiveId) === "USABLE" } : dependencies);
   if (rebuilt.comparisonId !== comparison.comparisonId || rebuilt.fingerprint !== comparison.fingerprint) throw new Error("PROPOSAL_COMPARISON_STALE");
   return rebuilt;

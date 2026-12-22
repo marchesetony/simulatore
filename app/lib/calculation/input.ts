@@ -51,15 +51,22 @@ type CommonInput = {
   readonly eligibilityOverride?: EligibilityOverrideProvenance;
 };
 
+// Collaudo 22/12/2026: same list as the forcing (eligibility/override.ts). A comparison forced on voltage, consumption, power
+// or condominium was refused when re-read for the proposal (ELIGIBILITY_OVERRIDE_INVALID), so it could never become a proposal.
+const OVERRIDEABLE_REASONS = ["CUSTOMER_LEGAL_TYPE_MISMATCH", "SUPPLY_USE_MISMATCH", "IDENTIFIER_TYPE_MISMATCH", "VOLTAGE_MISMATCH", "CONSUMPTION_THRESHOLD_MISMATCH", "POWER_THRESHOLD_MISMATCH", "CONDOMINIUM_ONLY"] as const;
+
 function parseEligibilityOverride(value: unknown): EligibilityOverrideProvenance {
   const item = recordValue(value, "ELIGIBILITY_OVERRIDE_INVALID");
   const overrideId = requiredString(item.overrideId, "ELIGIBILITY_OVERRIDE_INVALID");
   const authorizedByUserId = requiredString(item.authorizedByUserId, "ELIGIBILITY_OVERRIDE_INVALID");
   const authorizedAt = dateOnly(String(item.authorizedAt).slice(0, 10), "ELIGIBILITY_OVERRIDE_INVALID");
   const reason = requiredString(item.reason, "ELIGIBILITY_OVERRIDE_INVALID");
-  const originalMismatchReasons = Array.isArray(item.originalMismatchReasons) ? item.originalMismatchReasons.map((reasonValue) => enumValue(reasonValue, ["CUSTOMER_LEGAL_TYPE_MISMATCH", "SUPPLY_USE_MISMATCH", "IDENTIFIER_TYPE_MISMATCH"], "ELIGIBILITY_OVERRIDE_INVALID")) : fail("ELIGIBILITY_OVERRIDE_INVALID");
+  const originalMismatchReasons = Array.isArray(item.originalMismatchReasons) ? item.originalMismatchReasons.map((reasonValue) => enumValue(reasonValue, OVERRIDEABLE_REASONS, "ELIGIBILITY_OVERRIDE_INVALID")) : fail("ELIGIBILITY_OVERRIDE_INVALID");
   if (!overrideId.startsWith("override_") || !authorizedByUserId || !reason) fail("ELIGIBILITY_OVERRIDE_INVALID");
-  return { overrideId, authorizedByUserId, authorizedAt: `${authorizedAt}T00:00:00.000Z`, reason, originalMismatchReasons: originalMismatchReasons as EligibilityOverrideProvenance["originalMismatchReasons"] };
+  // Collaudo 22/12/2026: the forcing keeps its own authorization instant. Cutting it to midnight made a stored forced
+  // comparison differ from its re-reading, so the proposal refused it (COMPARISON_RESULT_MISMATCH).
+  const instant = typeof item.authorizedAt === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(item.authorizedAt) && item.authorizedAt.startsWith(authorizedAt) ? item.authorizedAt : `${authorizedAt}T00:00:00.000Z`;
+  return { overrideId, authorizedByUserId, authorizedAt: instant, reason, originalMismatchReasons: originalMismatchReasons as EligibilityOverrideProvenance["originalMismatchReasons"] };
 }
 
 function assertCommon(value: Record<string, unknown>): CommonInput {

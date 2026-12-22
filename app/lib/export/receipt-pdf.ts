@@ -8,7 +8,7 @@ import { SAME_CTE_TOLERANCE_PERCENT } from "../quote/receipt";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { economicOutcome, OUTCOME_LABEL, outcomeAmount, outcomeTitle } from "../quote/economic-outcome.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { appliedConditions, appliedIndexLines, COMPARISON_NATURE_FOOTER, COMPARISON_NATURE_NOTICE, cteFormula, customerCategoryLabel, PARTIAL_NOTICE, PARTIAL_TITLE, REGULATORY_REFERENCES, type MarketSources } from "./comparison-facts.ts";
+import { appliedConditions, appliedIndexLines, unverifiedRegulatoryLines, COMPARISON_NATURE_FOOTER, COMPARISON_NATURE_NOTICE, cteFormula, customerCategoryLabel, PARTIAL_NOTICE, PARTIAL_TITLE, REGULATORY_REFERENCES, type MarketSources } from "./comparison-facts.ts";
 import type { CompanyProfile } from "../company/profile";
 import type { ProposalPresentation } from "../proposal/presentation";
 import type { ProposalCanonicalSnapshot } from "../proposal/types";
@@ -197,6 +197,8 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     ["Emessa il", presentation.billIssueDate ? italianDate(presentation.billIssueDate) : "non letta"],
     ["Periodo", presentation.periodLabel],
     ["Totale", presentation.billTotal === undefined || presentation.billTotal === null ? "—" : euro(presentation.billTotal)],
+    // Tony (21/12/2026, "RICONCILIAZIONE BOLLETTA"): the compared components beside the invoice total.
+    ...(typeof presentation.billComparableTotal === "number" ? [["Confrontato", `${euro(presentation.billComparableTotal)} (senza partite escluse)`] as const] : []),
   ]);
   sheet.y = top - Math.max(left, right) - 8;
   const cteValidity = presentation.cteValidFrom || presentation.cteValidTo ? `dal ${italianDate(presentation.cteValidFrom ?? null)} al ${italianDate(presentation.cteValidTo ?? null)}` : "non indicata";
@@ -249,11 +251,13 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     const title = (value: number | null, masculine: string, feminine: string) => { const outcome = economicOutcome(value); return outcome === "UNDETERMINED" ? OUTCOME_LABEL.UNDETERMINED : outcomeTitle(outcome, masculine, feminine); };
     const shown = (value: number | null) => { const amount = outcomeAmount(value); return amount === null ? value === null ? "—" : euro(0) : euro(amount); };
     const percent = (value: number | null, share: number | null, text: string) => share === null || outcomeAmount(value) === null ? null : `${PERCENT.format(Math.abs(share))}% ${text}`;
-    cell(0, title(annual, "annuo", "annua"), shown(annual), percent(annual, annualPercent, "della spesa annua") ?? (presentation.annualBasisLabel || "su 12 mesi"));
+    // Tony (21/12/2026): the annual saving is only ever an estimate.
+    cell(0, title(annual, "annuo stimato", "annua stimata"), shown(annual), percent(annual, annualPercent, "della spesa annua stimata") ?? (presentation.annualBasisLabel || "stima su 12 mesi"));
     // Tony (16/11/2026, "costi una tantum"): the monthly saving is the comparable recurring month, never the one-off spread
     // over 12 months; without the costs summary (older screens) it stays the annual average.
     const monthly = presentation.costs ? presentation.costs.monthly.saving : annual === null ? null : annual / 12;
-    cell(1, title(monthly, "mensile", "mensile"), shown(monthly), presentation.costs ? (presentation.costs.monthly.basis === "ANNUAL_AVERAGE" ? "media mensile, senza una tantum" : "costo ricorrente del periodo") : "media su 12 mesi");
+    const monthlyEstimated = !presentation.costs || presentation.costs.monthly.basis === "ANNUAL_AVERAGE";
+    cell(1, title(monthly, monthlyEstimated ? "mensile stimato" : "mensile", monthlyEstimated ? "mensile stimata" : "mensile"), shown(monthly), presentation.costs ? (presentation.costs.monthly.basis === "ANNUAL_AVERAGE" ? "stima: media mensile, senza una tantum" : "costo ricorrente del periodo") : "stima: media su 12 mesi");
     cell(2, title(saving, "sulla bolletta", "sulla bolletta"), shown(saving), percent(saving, presentation.savingsPercent, "della bolletta simulata") ?? "sulla bolletta simulata");
   }
   }
@@ -265,7 +269,7 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     const parts = [
       costs.oneOff ? `Costo iniziale una tantum ${euro(costs.oneOff.total)} (${euro(costs.oneOff.net)}${presentation.taxesIncluded ? ` + IVA ${euro(costs.oneOff.taxes)}` : ""}), dovuto una sola volta sulla prima bolletta: la bolletta simulata costa ${euro(costs.periodOffer)}, le successive ${euro(costs.periodOfferRecurring)} (${recurringText(costs.periodRecurringSaving)}).` : "",
       `Costo mensile ricorrente confrontabile: bolletta attuale ${euro(costs.monthly.current)}, nuova offerta ${euro(costs.monthly.offer)}.`,
-      costs.annual ? `Spesa annua prevista: attuale ${euro(costs.annual.current)}, nuova offerta ${euro(costs.annual.offer)}${costs.annual.oneOff ? ` (ricorrente ${euro(costs.annual.offerRecurring)} + una tantum ${euro(costs.annual.oneOff)} una sola volta)` : ""}.` : "",
+      costs.annual ? `Spesa annua stimata (stima, non un importo verificato): attuale ${euro(costs.annual.current)}, nuova offerta ${euro(costs.annual.offer)}${costs.annual.oneOff ? ` (ricorrente ${euro(costs.annual.offerRecurring)} + una tantum ${euro(costs.annual.oneOff)} una sola volta)` : ""}.` : "",
     ].filter(Boolean);
     sheet.y -= 2; sheet.paragraph(parts.join(" "), L, R - L, 7.5, { color: MUTED });
   }
@@ -358,9 +362,17 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     sheet.section("Componenti non determinabili");
     for (const gap of options.gaps) sheet.paragraph(`- ${gap}`, L + 4, R - L - 4, 8);
   }
+  // Tony (21/12/2026): amounts that depend on a regulatory point not yet verified are never presented as verified.
+  const unverified = unverifiedRegulatoryLines(proposal);
+  if (unverified.length) {
+    sheet.section("Componenti normative non accertate");
+    for (const line of unverified) sheet.paragraph(`- ${line}`, L + 4, R - L - 4, 8);
+  }
   if (presentation.excluded.length) {
     sheet.section("Partite escluse dal confronto");
     for (const item of presentation.excluded) sheet.paragraph(`- ${item.label}: ${euro(item.amount)}${item.reason ? `, ${item.reason}` : ""}.`, L + 4, R - L - 4, 8);
+    // Tony (21/12/2026): the invoice total reconciled from the document's items, the extraordinary items one by one.
+    if (typeof presentation.billComparableTotal === "number" && typeof presentation.billTotal === "number") sheet.paragraph(`Riconciliazione: componenti confrontabili ${euro(presentation.billComparableTotal)}${presentation.excluded.map((item) => ` + ${item.label.replace(/^Altre partite\s*-\s*/i, "")} ${euro(item.amount)}`).join("")} = totale fattura ${euro(presentation.billTotal)}.`, L + 4, R - L - 4, 8);
   }
 
   // Specchietto: the offer against the simulated bill.

@@ -1,3 +1,4 @@
+import type { CteValidationRecord } from "../cte/regulatory-check";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { isTestAreaTenant } from "../access/test-area.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -63,7 +64,7 @@ export class BillDrivenSimulationError extends Error {
 const fail = (code: string): never => { throw new BillDrivenSimulationError(code); };
 const NO_STORE_HEADERS = { "cache-control": "no-store, private", "vary": "Cookie, Authorization", "x-content-type-options": "nosniff" } as const;
 
-export type BillDrivenRepositories = Pick<RuntimeRepositories, "billRepository" | "foundationMemberships" | "cteArchiveRepository" | "marketArchiveRepository"> & { readonly marketRefreshState?: RuntimeRepositories["marketRefreshState"]; readonly marketRefreshRuns?: RuntimeRepositories["marketRefreshRuns"]; readonly marketRefreshLocks?: RuntimeRepositories["marketRefreshLocks"]; readonly eligibilityOverrides?: RuntimeRepositories["eligibilityOverrides"]; readonly orgChain?: RuntimeRepositories["orgChain"]; readonly cteAssignments?: RuntimeRepositories["cteAssignments"] };
+export type BillDrivenRepositories = Pick<RuntimeRepositories, "billRepository" | "foundationMemberships" | "cteArchiveRepository" | "marketArchiveRepository"> & { readonly marketRefreshState?: RuntimeRepositories["marketRefreshState"]; readonly marketRefreshRuns?: RuntimeRepositories["marketRefreshRuns"]; readonly marketRefreshLocks?: RuntimeRepositories["marketRefreshLocks"]; readonly eligibilityOverrides?: RuntimeRepositories["eligibilityOverrides"]; readonly orgChain?: RuntimeRepositories["orgChain"]; readonly cteAssignments?: RuntimeRepositories["cteAssignments"]; readonly cteValidations?: RuntimeRepositories["cteValidations"] };
 
 export interface ContractExpiryStatus {
   readonly status: "KNOWN" | "UNKNOWN";
@@ -566,6 +567,25 @@ async function ensureOfficialIndexes(repositories: BillDrivenRepositories, conte
   }
 }
 
+/**
+ * Tony 22/12/2026 (regola 8): archive id → approved version enabled by its latest normative validation (VALIDATA).
+ * A CTE approved before the validation existed, or whose latest validation is DA_CHIARIRE, is absent. null when the
+ * runtime has no validation store (isolated unit fixtures only; the production and local adapters always have one).
+ */
+export async function validatedArchiveVersions(repositories: BillDrivenRepositories, tenantId: string): Promise<ReadonlyMap<string, string> | null> {
+  if (!repositories.cteValidations) return null;
+  const latest = new Map<string, CteValidationRecord>();
+  for (const item of await repositories.cteValidations.list(tenantId)) {
+    const validation = item.payload;
+    if (validation.tenantId !== tenantId || !validation.archiveId) continue;
+    const before = latest.get(validation.archiveId);
+    if (!before || validation.at >= before.at) latest.set(validation.archiveId, validation);
+  }
+  const enabled = new Map<string, string>();
+  for (const [archiveId, validation] of latest) if (validation.result.outcome === "VALIDATA" && validation.archiveVersionId) enabled.set(archiveId, validation.archiveVersionId);
+  return enabled;
+}
+
 export async function prepareBillDrivenSimulation(principal: AuthenticatedPrincipal, repositories: BillDrivenRepositories, billId: string, taxTreatment?: TaxInclusionState, asOf: string = romeToday(), today: string = romeToday()): Promise<BillDrivenPreparation> {
   if (typeof billId !== "string" || !billId.trim()) fail("SOURCE_BILL_ID_REQUIRED");
   const documentValue = await getBillInScope(principal, repositories, billId);
@@ -593,12 +613,16 @@ export async function prepareBillDrivenSimulation(principal: AuthenticatedPrinci
     const contract = (currentApprovedCteVersion(record) ?? record.versions.find((item) => item.versionId === record.currentWorkingVersionId) ?? record.versions.at(-1))?.contract;
     unlisted.push({ archiveId: record.archiveId, supplier: contract?.supplier.name ?? "", offer: { name: contract?.offer.name ?? "", code: contract?.offer.code ?? record.cteId }, reason });
   };
+  const validated = await validatedArchiveVersions(repositories, principal.tenantId);
   for (const record of records) {
     // CTEs outside the operator's assignment or validity window are not offered at all.
     const usability = hierarchy ? cteUsability(hierarchy, record.archiveId) : "USABLE";
     if (usability !== "USABLE") { unlist(record, usability === "EXPIRED" ? "ASSIGNMENT_EXPIRED" : usability === "NOT_YET_VALID" ? "ASSIGNMENT_NOT_YET_VALID" : usability); continue; }
     const current = currentApprovedCteVersion(record);
     if (!current) { unlist(record, "NOT_APPROVED"); continue; }
+    // Tony 22/12/2026 (regola 8): «La validazione normativa della CTE deve precedere la sua utilizzabilità nel motore.»
+    // Usable only when the latest validation of this archive is VALIDATA for the approved version in use.
+    if (validated && validated.get(record.archiveId) !== current.versionId) { candidates.push(offerMetadata(record, current, null, "NOT_COMPATIBLE", "CTE_VALIDATION_REQUIRED", "NOT_READY", ["REVIEW_REQUIRED"])); continue; }
     candidates.push(await applyAuthorizedOverride(principal, repositories, context, await evaluateCte(marketView, context, record, current, taxTreatment, asOf, today)));
   }
   return { context, candidates, ...(unlisted.length ? { unlisted } : {}), canAuthorizeCte: hierarchy ? canAuthorizeCte(hierarchy) : false };

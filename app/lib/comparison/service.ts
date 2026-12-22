@@ -117,7 +117,7 @@ export function buildComparisonResult(request: SimulationRequest, results: reado
 
 export async function compareApprovedOffers(cteRepository: CteArchiveRepository, marketRepository: MarketArchiveRepository, request: SimulationRequest, dependencies: CalculationDependencies = {}): Promise<ComparisonResult> {
   if (request.vector === "EE" && request.taxTreatment !== "EXCLUDED") throw new Error("TAX_TREATMENT_INCOMPATIBLE");
-  const records = [...await cteRepository.list(request.tenantId)].filter((record) => !dependencies.cteUsable || dependencies.cteUsable(record.archiveId)).sort((left, right) => compareText(left.archiveId, right.archiveId));
+  const records = [...await cteRepository.list(request.tenantId)].filter((record) => !dependencies.cteUsable || dependencies.cteUsable(record.archiveId)).filter((record) => !dependencies.validatedCteVersions || dependencies.validatedCteVersions.get(record.archiveId) === record.currentApprovedVersionId).sort((left, right) => compareText(left.archiveId, right.archiveId));
   const results: CalculationResult[] = [];
   const excludedOffers = [] as ReturnType<typeof exclusionFor>[];
   // Tony (1/11, "come si può velocizzare l'analisi?"): every CTE is simulated at the same time; the outcomes are then
