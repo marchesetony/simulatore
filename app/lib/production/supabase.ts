@@ -1,3 +1,4 @@
+import type { CteValidationRecord } from "../cte/regulatory-check";
 import type { CteForcingRecord } from "../eligibility/forcing";
 import type { BillLinkRecord, CustomerRecord, SupplyRecord } from "../customers/model";
 import type { BillAnalysisRecord } from "../reading/bill-analysis";
@@ -398,6 +399,7 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
   readonly customerSupplies: TenantRecordRepository<SupplyRecord>;
   readonly customerBillLinks: TenantRecordRepository<BillLinkRecord>;
   readonly billAnalyses: TenantRecordRepository<BillAnalysisRecord>;
+  readonly cteValidations: TenantRecordRepository<CteValidationRecord>;
 
   constructor(client: ProviderClient, storageBucket: string, authClient?: () => ProviderClient) {
     this.cteArchiveRepository = new SupabaseCteArchiveRepository(client);
@@ -437,6 +439,7 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
     this.customerSupplies = new SupabaseRecordRepository<SupplyRecord>(client, "customer-supplies");
     this.customerBillLinks = new SupabaseRecordRepository<BillLinkRecord>(client, "customer-bill-links");
     this.billAnalyses = new SupabaseRecordRepository<BillAnalysisRecord>(client, "bill-analyses");
+    this.cteValidations = new SupabaseRecordRepository<CteValidationRecord>(client, "cte-validations");
     this.orgChain = new SupabaseRecordRepository<OrgNode>(client, "org-chain") as SupabaseRecordRepository<OrgNode> & OrgChainRepository;
     this.cteAssignments = new SupabaseRecordRepository<CteAssignment>(client, "cte-assignments");
     this.companies = new SupabaseRecordRepository<Company>(client, "companies");

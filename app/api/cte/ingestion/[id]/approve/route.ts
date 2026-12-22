@@ -4,6 +4,7 @@ import { runtimeRepositories } from "../../../../../lib/persistence/adapter";
 import { approveCteArchive, createCteArchive } from "../../../../../lib/cte/archive/service";
 import { approveCteIngestion, toPublicCteIngestion, type CteIngestionRepository } from "../../../../../lib/cte/ingestion";
 import { cteError, CTE_INGESTION_HEADERS } from "../../../../../lib/cte/ingestion-api";
+import { validateCteIngestion } from "../../../../../lib/cte/regulatory-workflow";
 
 export const runtime = "nodejs";
 type Context = { readonly params: Promise<{ readonly id: string }> };
@@ -35,6 +36,8 @@ export async function POST(request: Request, context: Context): Promise<Response
       },
       approvalAudit: async (event) => { await recordRuntimeAudit({ tenantId: event.tenantId, principal, action: "CTE_STATUS_CHANGE", resourceType: "CTE_ARCHIVE", resourceId: event.archiveId, outcome: "ALLOWED", correlationId: "cte-ocr-ingestion-v1", metadata: { cteId: event.cteId, versionId: event.versionId, previousState: event.previousState, newState: event.newState, actor: event.actor, timestamp: event.timestamp } }); },
     });
+    // Tony 22/12/2026: the validation that enabled the CTE stays in its history, with the approved archive version.
+    if (!result.alreadyApproved) await validateCteIngestion({ tenantId: principal.tenantId, ingestionId: id, trigger: "APPROVAL", actor: principal.userId, repository: repositories.cteArchives as CteIngestionRepository, validations: repositories.cteValidations, archiveRepository: repositories.cteArchiveRepository });
     await recordRuntimeAudit({ tenantId: principal.tenantId, principal, action: result.alreadyApproved ? "CTE_INGESTION_APPROVAL_IDEMPOTENT" : "CTE_INGESTION_APPROVAL", resourceType: "CTE_INGESTION", resourceId: id, outcome: "ALLOWED", correlationId: "cte-ocr-ingestion-v1" });
     return Response.json({ ingestion: toPublicCteIngestion(result.record), approval: result.alreadyApproved ? "already-approved" : "approved" }, { headers: CTE_INGESTION_HEADERS });
   } catch (error) { return cteError(error); }

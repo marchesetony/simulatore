@@ -17,6 +17,11 @@ import type { CteApprovalAuditWriter } from "./archive/service.ts";
 import type { CteProviderPayloadCapture } from "./provider-diagnostics.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { persistCteProviderPayload } from "./provider-diagnostics.ts";
+import type { CteClarification, CteRegulatoryFinding, CteSourceDocument } from "./regulatory-check";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { cteSourceDocument } from "./regulatory-check.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { pdfTextLayer } from "../regulatory-refresh/pdf-text.ts";
 
 export const CTE_INGESTION_SCHEMA_VERSION = 1 as const;
 /** Tony (31/10): "IL LIMITE DI 10 MB BISOGNA ALZARLO". */
@@ -101,6 +106,17 @@ export interface CteIngestionRecord {
   readonly attempts: readonly CteIngestionAttempt[];
   readonly approvedArchiveId: string | null;
   readonly approvedSnapshot: CteApprovedSnapshot | null;
+  /** Tony 22/12/2026: the CTE and its Scheda sintetica, attachments and clarification letters, each with SHA-256 and text (originals unchanged in storage). */
+  readonly sourceDocuments?: readonly CteSourceDocument[];
+  /** Tony 22/12/2026: answers to the «Da chiarire» questions, as recorded; they never edit the contract. */
+  readonly clarifications?: readonly CteClarification[];
+  /** Tony 22/12/2026: every «Da chiarire» raised by a validation, kept so that a later correction cannot hide it. */
+  readonly regulatoryFindings?: readonly CteRegulatoryFinding[];
+}
+
+/** The original CTE as a source document: fingerprint and text for the regulatory check (cte/regulatory-check.ts). */
+export function primaryCteSourceDocument(input: { readonly documentId: string; readonly fileName: string; readonly contentType: string; readonly bytes: Uint8Array; readonly at: string; readonly actor?: string | null }): CteSourceDocument {
+  return cteSourceDocument({ documentId: input.documentId, role: "CTE", fileName: input.fileName, contentType: input.contentType, bytes: input.bytes, addedAt: input.at, addedBy: input.actor ?? null, textLayer: pdfTextLayer });
 }
 
 export type CteIngestionRepository = DeletableTenantRecordRepository<CteIngestionRecord>;
@@ -336,7 +352,9 @@ export async function createCteIngestion(input: {
     attempts.push(attempt({ fromStatus: "OCR_PROCESSING", toStatus: status, outcome: status === "REVIEW_REQUIRED" ? "SUCCEEDED" : "FAILED", errorCode, startedAt, completedAt: nowIso(), providerDiagnostics }));
   }
   await persistCteDiagnostics(ingestionId, input.provider);
-  return input.repository.append({ tenantId: input.tenantId, recordId: ingestionId, idempotencyKey: input.idempotencyKey, payload: { schemaVersion: CTE_INGESTION_SCHEMA_VERSION, ingestionId, documentId: ingestionId, objectKey, fileName: safeFileName(input.fileName), contentType, size: input.bytes.byteLength, status, documentType, vector, fields, extractionNotes: extractionNotesValue, candidate, reviewedCandidate: candidate, corrections: [], errorCode, providerDiagnostics, attempts, approvedArchiveId: null, approvedSnapshot: null }, now: nowIso() });
+  const createdAt = nowIso();
+  const sourceDocuments = [primaryCteSourceDocument({ documentId: ingestionId, fileName: safeFileName(input.fileName), contentType, bytes: input.bytes, at: createdAt })];
+  return input.repository.append({ tenantId: input.tenantId, recordId: ingestionId, idempotencyKey: input.idempotencyKey, payload: { schemaVersion: CTE_INGESTION_SCHEMA_VERSION, ingestionId, documentId: ingestionId, objectKey, fileName: safeFileName(input.fileName), contentType, size: input.bytes.byteLength, status, documentType, vector, fields, extractionNotes: extractionNotesValue, candidate, reviewedCandidate: candidate, corrections: [], errorCode, providerDiagnostics, attempts, approvedArchiveId: null, approvedSnapshot: null, sourceDocuments, clarifications: [] }, now: createdAt });
 }
 
 const activeRetries = new Set<string>();
@@ -382,6 +400,7 @@ export async function retryCteIngestion(input: {
     let errorCode: string | null = "CTE_OCR_PROVIDER_FAILED";
     let providerDiagnostics: CteProviderDiagnostics | null = null;
     let outcome: CteIngestionAttempt["outcome"] = "FAILED";
+    let bytesRead: Uint8Array | null = null;
     if (!input.provider) {
       status = "PROVIDER_NOT_CONFIGURED";
       errorCode = input.providerErrorCode ?? "CTE_OCR_PROVIDER_NOT_CONFIGURED";
@@ -390,6 +409,7 @@ export async function retryCteIngestion(input: {
       let bytes: Uint8Array;
       try {
         bytes = await input.storage.read(input.tenantId, previous.documentId);
+        bytesRead = bytes;
       } catch {
         errorCode = "CTE_ORIGINAL_DOCUMENT_UNAVAILABLE";
         bytes = new Uint8Array();
@@ -408,11 +428,14 @@ export async function retryCteIngestion(input: {
         errorCode = errorCodeOf(error); providerDiagnostics = diagnosticsOf(error, providerDiagnostics);
       }
     }
+    // Tony 22/12/2026: a reading without the CTE's fingerprint and text (older uploads) gets them from the stored original.
+    let sourceDocuments = previous.sourceDocuments ?? [];
+    if (!sourceDocuments.some((document) => document.role === "CTE") && bytesRead) sourceDocuments = [primaryCteSourceDocument({ documentId: previous.documentId, fileName: previous.fileName, contentType: previous.contentType, bytes: bytesRead, at: nowIso() }), ...sourceDocuments];
     if (previous.status === "REVIEW_REQUIRED" && status !== "REVIEW_REQUIRED") { status = "REVIEW_REQUIRED"; documentType = previous.documentType; vector = previous.vector; fields = previous.fields; extractionNotesValue = previous.extractionNotes; candidate = previous.candidate; }
     await persistCteDiagnostics(input.ingestionId, input.provider);
     const completedAt = nowIso();
     const nextAttempt = attempt({ fromStatus: previous.status, toStatus: status, outcome, errorCode, startedAt, completedAt, providerDiagnostics });
-    return input.repository.put({ tenantId: input.tenantId, recordId: current.recordId, expectedVersion: current.version, payload: { ...previous, status, documentType, vector, fields, extractionNotes: extractionNotesValue, candidate, reviewedCandidate: status === "REVIEW_REQUIRED" ? candidate : previous.reviewedCandidate, errorCode, providerDiagnostics, attempts: [...history, nextAttempt], approvedArchiveId: status === "REVIEW_REQUIRED" ? null : previous.approvedArchiveId }, now: completedAt });
+    return input.repository.put({ tenantId: input.tenantId, recordId: current.recordId, expectedVersion: current.version, payload: { ...previous, status, documentType, vector, fields, extractionNotes: extractionNotesValue, candidate, reviewedCandidate: status === "REVIEW_REQUIRED" ? candidate : previous.reviewedCandidate, errorCode, providerDiagnostics, attempts: [...history, nextAttempt], approvedArchiveId: status === "REVIEW_REQUIRED" ? null : previous.approvedArchiveId, sourceDocuments, clarifications: previous.clarifications ?? [], regulatoryFindings: previous.regulatoryFindings ?? [] }, now: completedAt });
   } finally {
     activeRetries.delete(lockKey);
   }

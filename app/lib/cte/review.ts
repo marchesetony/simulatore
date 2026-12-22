@@ -4,6 +4,9 @@ import type { CteCapacityMarketScheduleEntry, CteContract, CteDispatchingReferen
 import { validateCteContract } from "./validation.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { statedPerYear } from "./gas-repair.ts";
+import type { CteRegulatoryCheckResult, CteRegulatoryFinding } from "./regulatory-check";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { cteFindingBlockerLabel, cteRegulatoryCheck } from "./regulatory-check.ts";
 
 export type CteReviewValue = string | number | readonly string[] | readonly CtePassThroughComponent[] | CteEconomicDuration | CteLossSemantics | CteExitFee | null;
 
@@ -33,16 +36,20 @@ export interface CteReviewSource {
 }
 
 export interface CteApprovalBlocker {
-  readonly code: "REQUIRED_FIELD_MISSING" | "REQUIRED_FIELD_UNCERTAIN" | "CLASSIFICATION_UNCONFIRMED" | "AUTHORITATIVE_CONTRACT_MISSING" | "AUTHORITATIVE_CONTRACT_INVALID" | "CTE_EXPIRED";
+  readonly code: "REQUIRED_FIELD_MISSING" | "REQUIRED_FIELD_UNCERTAIN" | "CLASSIFICATION_UNCONFIRMED" | "AUTHORITATIVE_CONTRACT_MISSING" | "AUTHORITATIVE_CONTRACT_INVALID" | "CTE_EXPIRED" | "CLARIFICATION_REQUIRED";
   readonly fieldKey?: string;
   readonly label: string;
   readonly required: true;
+  /** Tony 22/12/2026: a «Da chiarire» finding of the regulatory check, with clause, rule and question. */
+  readonly finding?: CteRegulatoryFinding;
 }
 
 export interface CteApprovalGate {
   readonly approvalReady: boolean;
   readonly blockers: readonly CteApprovalBlocker[];
   readonly optionalNotFound: readonly string[];
+  /** Tony 22/12/2026: the regulatory and economic check of the CTE (applicable rules, findings, documents). */
+  readonly regulatoryCheck?: CteRegulatoryCheckResult;
 }
 
 export interface CteReviewModel {
@@ -828,7 +835,7 @@ export function normalizeCteReview(record: Pick<CteIngestionRecord, "fields" | "
   return { currency: currency(text(currencyField)), commercialFields, notFoundFields, sources: sourced.sources, approvalGate };
 }
 
-export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vector" | "documentType" | "candidate"> & Partial<Pick<CteIngestionRecord, "reviewedCandidate" | "ingestionId" | "documentId" | "status">> & { readonly tenantId?: string }, now?: string): CteApprovalGate {
+export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vector" | "documentType" | "candidate"> & Partial<Pick<CteIngestionRecord, "reviewedCandidate" | "ingestionId" | "documentId" | "status" | "extractionNotes" | "sourceDocuments" | "clarifications" | "regulatoryFindings">> & { readonly tenantId?: string }, now?: string): CteApprovalGate {
   const review = normalizeCteReview(record);
   const blockers = [...review.approvalGate.blockers];
   if (record.documentType !== "CTE" || (record.vector !== "EE" && record.vector !== "GAS")) blockers.push({ code: "CLASSIFICATION_UNCONFIRMED", label: "Classificazione del documento non confermata", required: true });
@@ -849,11 +856,15 @@ export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vec
     const gaps = passThroughReadingGaps(record.fields, contract);
     if (gaps.length) blockers.push({ code: "AUTHORITATIVE_CONTRACT_MISSING", label: `La CTE cita ${gaps.join(", ")} ma la lettura non li ha riconosciuti: rileggi la CTE o correggi con Modifica`, required: true });
   }
+  // Tony (22/12/2026, «VALIDAZIONE NORMATIVA ED ECONOMICA»): every open «Da chiarire» finding blocks approval with the
+  // clause, the rule and the question; the contract is never changed to make it pass.
+  const regulatoryCheck = contract ? cteRegulatoryCheck({ vector: record.vector, fields: record.fields, extractionNotes: record.extractionNotes, contract, documents: record.sourceDocuments, clarifications: record.clarifications, recordedFindings: record.regulatoryFindings }) : undefined;
+  if (regulatoryCheck && record.status !== "APPROVED") for (const finding of regulatoryCheck.openFindings) blockers.push({ code: "CLARIFICATION_REQUIRED", label: cteFindingBlockerLabel(finding), required: true, finding });
   // An expired CTE cannot be archived, so say it here instead of failing when Approva is pressed.
   const until = contract ? (contract.expiry.status === "EXPIRES_ON" ? contract.expiry.date : contract.validity.periodEnd) : null;
   const today = (now ?? new Date().toISOString()).slice(0, 10);
   if (contract && until && today > until) blockers.push({ code: "CTE_EXPIRED", label: `CTE scaduta il ${until.split("-").reverse().join("/")}: se la data letta è sbagliata correggi validità o scadenza con Modifica`, required: true });
-  return { approvalReady: record.status === "APPROVED" ? false : blockers.length === 0, blockers, optionalNotFound: review.approvalGate.optionalNotFound };
+  return { approvalReady: record.status === "APPROVED" ? false : blockers.length === 0, blockers, optionalNotFound: review.approvalGate.optionalNotFound, ...(regulatoryCheck ? { regulatoryCheck } : {}) };
 }
 
 /** Charges the CTE text names (in any field's evidence) that the built contract does not carry. */

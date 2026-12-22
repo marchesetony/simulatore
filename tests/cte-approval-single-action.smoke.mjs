@@ -19,7 +19,8 @@ const fields = [
   field("eligibility.voltageLevels", "LV, MV"),
   field("pricing.mode", "INDEXED"),
   field("pricing.reference", "PUN"),
-  field("pricing.spread.amount", candidate.pricing.spread.amount),
+  // Tony 22/12/2026: the CTE must state how network losses are treated, otherwise the regulatory check asks it.
+  { ...field("pricing.spread.amount", candidate.pricing.spread.amount), sourceText: "Spread al lordo delle perdite di rete" },
   field("taxTreatment", candidate.taxTreatment),
 ];
 const payload = {

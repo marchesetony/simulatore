@@ -461,7 +461,7 @@ function runContent(ctx: Context, content: string, resources: PdfDict | undefine
   }
 }
 
-export interface PdfTextLayer { readonly status: DocumentEvidenceStatus; readonly text: string; readonly pages: number; readonly sourceSha256: string; readonly reason?: string }
+export interface PdfTextLayer { readonly status: DocumentEvidenceStatus; readonly text: string; readonly pages: number; readonly sourceSha256: string; readonly reason?: string; /** Tony 22/12/2026 (validazione CTE): offset in text where each page starts, to cite a clause with its page. */ readonly pageStarts?: readonly number[] }
 
 /** The text of a regulatory PDF's text layer in reading (stream) order, lines separated by "\n" and runs by " ". */
 export function pdfTextLayer(bytes: Uint8Array): PdfTextLayer {
@@ -514,7 +514,9 @@ export function pdfTextLayer(bytes: Uint8Array): PdfTextLayer {
     }
     if (pages.length === 0) return result("NOT_AVAILABLE", "PAGES_NOT_FOUND");
     const sink: TextSink = { parts: [], chars: 0, pending: "" }; let streams = 0;
+    const pagePartStarts: number[] = [];
     for (const { page, resources } of pages) {
+      pagePartStarts.push(sink.parts.length);
       const single = resolveStream(ctx, page.get("Contents"));
       const contents = (single ? [single] : arrayOf(ctx, page.get("Contents")).map((item) => resolveStream(ctx, item))).filter((def): def is PdfDef => def !== undefined);
       // A page's content streams are one stream cut anywhere, even inside a token.
@@ -523,8 +525,9 @@ export function pdfTextLayer(bytes: Uint8Array): PdfTextLayer {
       gap(sink, "\n");
     }
     const text = sink.parts.join("");
+    const pageStarts = pagePartStarts.map((partIndex) => sink.parts.slice(0, partIndex).join("").length);
     const issues = [...ctx.issues].map(([reason, count]) => `${reason}x${count}`).join(",");
-    return text.trim() ? result("AVAILABLE", "", text, pages.length) : result("NOT_AVAILABLE", `TEXT_LAYER_EMPTY:pages=${pages.length},streams=${streams}${issues ? `,${issues}` : ""}`, "", pages.length);
+    return text.trim() ? { ...result("AVAILABLE", "", text, pages.length), pageStarts } : result("NOT_AVAILABLE", `TEXT_LAYER_EMPTY:pages=${pages.length},streams=${streams}${issues ? `,${issues}` : ""}`, "", pages.length);
   } catch (error) { return result("FAIL_CLOSED", `PDF_PARSE_ERROR:${error instanceof Error ? error.message : "ERROR"}`); }
 }
 

@@ -149,6 +149,31 @@ export interface CteApprovalGateModel {
   readonly blockers: readonly CteApprovalBlockerModel[];
   readonly optionalNotFound: readonly string[];
 }
+/** Tony 22/12/2026: «Stato validazione» of a CTE (GET /api/cte/ingestion/[id]/validation). */
+export interface CteValidationFindingModel {
+  readonly key: string;
+  readonly code: string;
+  readonly severity: "DA_CHIARIRE" | "NON_CALCOLABILE" | "INFO";
+  readonly kind: "AMBIGUITA" | "DIFFORMITA";
+  readonly state: "APERTO" | "RISOLTO";
+  readonly label: string;
+  readonly clause: { readonly document: string; readonly role: string; readonly page: number | null; readonly text: string } | null;
+  readonly norm: { readonly ruleId: string; readonly source: string; readonly reference: string; readonly text: string } | null;
+  readonly question: string | null;
+  readonly resolutionNote?: string;
+  readonly clarifications?: readonly CteValidationClarificationModel[];
+}
+export interface CteValidationClarificationModel { readonly clarificationId: string; readonly findingKey: string; readonly question: string; readonly answer: string; readonly sourceDocumentId: string | null; readonly answeredBy: string; readonly answeredAt: string }
+export interface CteValidationViewModel {
+  readonly ingestionId: string;
+  readonly archiveId: string | null;
+  readonly status: "VERIFICATA" | "DA_CHIARIRE" | "POTENZIALE_DIFFORMITA" | "SCADUTA";
+  readonly statusLabel: string;
+  readonly result: { readonly profile: { readonly norms: readonly { readonly ruleId: string; readonly source: string; readonly reference: string }[] }; readonly findings: readonly CteValidationFindingModel[]; readonly openFindings: readonly CteValidationFindingModel[] } | null;
+  readonly documents: readonly { readonly documentId: string; readonly role: string; readonly fileName: string; readonly sha256: string; readonly size: number; readonly addedAt: string; readonly addedBy: string | null; readonly textStatus: string }[];
+  readonly clarifications: readonly CteValidationClarificationModel[];
+  readonly history: readonly { readonly validationId: string; readonly trigger: string; readonly actor: string; readonly at: string; readonly decision: string; readonly resultSha256: string }[];
+}
 export interface CteIngestionModel {
   readonly ingestionId: string;
   readonly documentId: string;

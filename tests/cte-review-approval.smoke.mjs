@@ -10,7 +10,7 @@ const field = (path, value, status = "CONFIRMED", sourceText = `Evidenza ${path}
 const complete = [
   field("supplier.name", "BPower Energia S.p.A."), field("supplier.supplierId", "SUP-1"), field("offer.name", "Be Relax 06.25"), field("offer.code", "BR0625"),
   field("validity.periodStart", "01/11/2025"), field("validity.periodEnd", "31/12/2026"), field("eligibility.customerTypes", "Clienti non domestici, altri usi Business"),
-  field("eligibility.voltageLevels", "bassa o media tensione"), field("pricing.mode", "Prezzo indicizzato"), field("pricing.reference", "PUN"), field("pricing.spread.amount", "0,025 \u20AC/kWh"), field("taxTreatment", "IVA e imposte escluse"),
+  field("eligibility.voltageLevels", "bassa o media tensione"), field("pricing.mode", "Prezzo indicizzato"), field("pricing.reference", "PUN"), field("pricing.spread.amount", "0,025 \u20AC/kWh", "CONFIRMED", "Spread 0,025 \u20AC/kWh al lordo delle perdite di rete"), field("taxTreatment", "IVA e imposte escluse"),
 ];
 const validCandidate = structuredClone(syntheticElectricityCte);
 const ready = cteApprovalGate({ documentType: "CTE", vector: "EE", fields: [...complete, field("commercialTerms.commercialDiscounts", null, "NOT_FOUND")], candidate: validCandidate });

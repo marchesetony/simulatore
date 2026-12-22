@@ -4,6 +4,7 @@ import { runtimeRepositories } from "../../../lib/persistence/adapter";
 import { CTE_MAX_DOCUMENT_BYTES, createCteIngestion, getConfiguredCteOcrProvider, toPublicCteIngestion, type CteIngestionRepository } from "../../../lib/cte/ingestion";
 import { cteError, CTE_INGESTION_HEADERS } from "../../../lib/cte/ingestion-api";
 import { uploadedFile } from "../../../lib/foundation/large-upload";
+import { validateCteIngestion } from "../../../lib/cte/regulatory-workflow";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -40,7 +41,15 @@ export async function POST(request: Request): Promise<Response> {
       providerErrorCode,
       idempotencyKey: request.headers.get("x-idempotency-key") ?? undefined,
     });
+    // Tony 22/12/2026: every CTE read is validated at once; the verifiable record is kept per company.
+    let validated = ingestion;
+    if (ingestion.payload.status === "REVIEW_REQUIRED") {
+      try {
+        await validateCteIngestion({ tenantId: principal.tenantId, ingestionId: ingestion.recordId, trigger: "UPLOAD", actor: principal.userId, repository: ingestionRepository, validations: repositories.cteValidations });
+        validated = await ingestionRepository.get(principal.tenantId, ingestion.recordId) ?? ingestion;
+      } catch (error) { if (!(error instanceof Error && error.message === "CTE_REVIEW_CANDIDATE_UNAVAILABLE")) throw error; }
+    }
     await recordRuntimeAudit({ tenantId: principal.tenantId, principal, action: "CTE_DOCUMENT_UPLOAD", resourceType: "CTE_INGESTION", resourceId: ingestion.recordId, outcome: "ALLOWED", correlationId: "cte-ocr-ingestion-v1" });
-    return Response.json({ ingestion: toPublicCteIngestion(ingestion) }, { status: 201, headers: CTE_INGESTION_HEADERS });
+    return Response.json({ ingestion: toPublicCteIngestion(validated) }, { status: 201, headers: CTE_INGESTION_HEADERS });
   } catch (error) { return cteError(error); }
 }
