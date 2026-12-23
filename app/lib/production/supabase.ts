@@ -1,21 +1,43 @@
+import type { CteValidationRecord } from "../cte/regulatory-check";
+import type { CteForcingRecord } from "../eligibility/forcing";
+import type { BillLinkRecord, CustomerRecord, SupplyRecord } from "../customers/model";
+import type { BillAnalysisRecord } from "../reading/bill-analysis";
 import type { CteAssignmentRepository, OrgChainRepository } from "../hierarchy/service";
 import type { CteAssignment, OrgNode } from "../hierarchy/types";
+import type { AccessAccount, AccessDirectory, Company } from "../access/types";
+import type { CompanySubscriptionRecord, SeatLedger, SubscriptionHistoryEntry } from "../access/company-contract";
+import type { PaymentChainHead, PaymentLedgerEntry } from "../access/company-payments";
+import type { CompanyProfile } from "../company/profile";
+import type { CommercialDiscountPolicy } from "../company/discount";
+import type { ProposalPresentation } from "../proposal/presentation";
+import type { ProposalSnapshotRecord } from "../proposal/reconstruction";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { SupabaseAccessDirectory } from "./supabase-directory.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { PLATFORM_TENANT_ID } from "../access/types.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { COMPANY_STATUS_COLLECTION, COMPANY_STATUS_HISTORY_COLLECTION, readCompanyAccess, type CompanyAccessDecision } from "../access/company-status.ts";
+import type { CompanyStatusHistoryEntry, CompanyStatusRecord } from "../access/company-status";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { authFail } from "../auth/errors.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { ServerSessionAdapter } from "../auth/adapter.ts";
 import type { AuthenticatedPrincipal, AuthRole } from "../auth/types.ts";
 import type { ProductionStorageAdapter } from "../persistence/adapter.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { ARCHIVE_CLEANUP_COLLECTIONS, type ArchiveCleanupCollectionName } from "../archive-cleanup/collections.ts";
 import type { DeleteRecordInput, PutRecordInput, TenantRecord, TenantRecordRepository, UnscopedAppendRepository, UnscopedRecord } from "../persistence/types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { PERSISTENCE_SCHEMA_VERSION } from "../persistence/types.ts";
 import type { BillDocument, BillRepository, BillVersion, DocumentStoragePort } from "../foundation/real-bill.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { validateStoredDocument } from "../foundation/real-bill.ts";
-import type { CteArchiveRecord, CteArchiveRepository } from "../cte/archive/types.ts";
+import type { CteArchiveListResult, CteArchiveRecord, CteArchiveRepository } from "../cte/archive/types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { CTE_ARCHIVE_APPROVAL_CAPABILITY } from "../cte/archive/types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { validateStoredCteArchive } from "../cte/archive/validation.ts";
+import { CteArchiveRecordUnreadableError, logExcludedCteArchives, readStoredCteArchives, storedCteErrorCode, validateStoredCteArchive } from "../cte/archive/validation.ts";
 import type { MarketArchiveRecord, MarketArchiveRepository } from "../market/types.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { validateStoredMarketArchive } from "../market/validation.ts";
@@ -168,6 +190,26 @@ export class SupabaseRecordRepository<TPayload> implements TenantRecordRepositor
     return rows.map((row) => normalizeRuntimeRow<TPayload>(row, tenantId, row.record_id));
   }
 
+  /**
+   * Tony 23/12/2026 (storico approvazioni CTE): filtered on `payload->>field`, read page by page (1,000 rows, the default
+   * server limit) in creation order, so the records written while reading land on the last pages instead of shifting the
+   * earlier ones. `complete` is false only when the page cap is reached; a provider error throws, as for list().
+   */
+  async listWhere(tenantId: string, field: string, values: readonly string[], options: { readonly maxPages?: number } = {}): Promise<{ readonly records: readonly TenantRecord<TPayload>[]; readonly complete: boolean }> {
+    assertTenant(tenantId);
+    if (!/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(field) || values.length === 0 || values.length > 50 || values.some((value) => !/^[A-Za-z0-9_.:-]{1,120}$/.test(value))) throw new Error("PERSISTENCE_FILTER_INVALID");
+    const pageSize = 1000;
+    const maxPages = Math.max(1, Math.min(options.maxPages ?? 200, 1000));
+    const seen = new Map<string, TenantRecord<TPayload>>();
+    for (let page = 0; page < maxPages; page += 1) {
+      const query = this.client.from(RUNTIME_RECORDS_TABLE).select("collection,tenant_id,record_id,schema_version,version,created_at,updated_at,payload,idempotency_key").eq("collection", this.collection).eq("tenant_id", tenantId).in(`payload->>${field}`, [...values]).order("created_at", { ascending: true }).order("record_id", { ascending: true }).range(page * pageSize, page * pageSize + pageSize - 1);
+      const rows = await unwrap(query as unknown as QueryResult<RuntimeRow[]>);
+      for (const row of rows) seen.set(row.record_id, normalizeRuntimeRow<TPayload>(row, tenantId, row.record_id));
+      if (rows.length < pageSize) return { records: [...seen.values()], complete: true };
+    }
+    return { records: [...seen.values()], complete: false };
+  }
+
   async put(input: PutRecordInput<TPayload>): Promise<TenantRecord<TPayload>> { return this.write(input, false); }
   async append(input: PutRecordInput<TPayload>): Promise<TenantRecord<TPayload>> { return this.write(input, true); }
 
@@ -244,9 +286,15 @@ class SupabaseBillRepository implements BillRepository {
 class SupabaseCteArchiveRepository implements CteArchiveRepository {
   private readonly records: SupabaseRecordRepository<CteArchiveRecord>;
   constructor(client: ProviderClient) { this.records = new SupabaseRecordRepository(client, "cte-archives"); }
-  async get(tenantId: string, archiveId: string): Promise<CteArchiveRecord | null> { const record = await this.records.get(tenantId, archiveId); return record ? validateStoredCteArchive(record.payload) : null; }
-  async list(tenantId: string): Promise<ReadonlyArray<CteArchiveRecord>> { const records = await this.records.list(tenantId); return records.map((record) => validateStoredCteArchive(record.payload)); }
-  async save(record: CteArchiveRecord, capability?: symbol): Promise<void> { const valid = validateStoredCteArchive(record); const previous = await this.records.get(valid.tenantId, valid.archiveId); const previousArchive = previous ? validateStoredCteArchive(previous.payload) : null; if (valid.currentApprovedVersionId !== (previousArchive?.currentApprovedVersionId ?? null) && capability !== CTE_ARCHIVE_APPROVAL_CAPABILITY) throw new Error("CTE_APPROVAL_WORKFLOW_REQUIRED"); await this.records.put({ tenantId: valid.tenantId, recordId: valid.archiveId, payload: valid, expectedVersion: previous?.version }); }
+  async remove(tenantId: string, archiveId: string): Promise<void> { const record = await this.records.get(tenantId, archiveId); if (record) await this.records.delete({ tenantId, recordId: archiveId, expectedVersion: record.version }); }
+  // Tony (9/11/2026, "lettura tollerante, scrittura rigorosa"): a single read of an unreadable CTE is an explicit error;
+  // the list leaves it out and reports it, so the company's other CTEs and simulations keep working. Database,
+  // connection and authorization errors are raised by `this.records` before validation and still fail the call.
+  async get(tenantId: string, archiveId: string): Promise<CteArchiveRecord | null> { const record = await this.records.get(tenantId, archiveId); return record ? this.strict(tenantId, archiveId, record.payload) : null; }
+  async listWithExclusions(tenantId: string): Promise<CteArchiveListResult> { const records = await this.records.list(tenantId); const result = readStoredCteArchives(records.map((record) => ({ tenantId, archiveId: record.recordId, payload: record.payload }))); logExcludedCteArchives(result.excluded); return result; }
+  async list(tenantId: string): Promise<ReadonlyArray<CteArchiveRecord>> { return (await this.listWithExclusions(tenantId)).records; }
+  private strict(tenantId: string, archiveId: string, payload: unknown): CteArchiveRecord { try { return validateStoredCteArchive(payload); } catch (error) { throw new CteArchiveRecordUnreadableError(tenantId, archiveId, storedCteErrorCode(error)); } }
+  async save(record: CteArchiveRecord, capability?: symbol): Promise<void> { const valid = validateStoredCteArchive(record); const previous = await this.records.get(valid.tenantId, valid.archiveId); const previousArchive = previous ? this.strict(valid.tenantId, valid.archiveId, previous.payload) : null; if (valid.currentApprovedVersionId !== (previousArchive?.currentApprovedVersionId ?? null) && capability !== CTE_ARCHIVE_APPROVAL_CAPABILITY) throw new Error("CTE_APPROVAL_WORKFLOW_REQUIRED"); await this.records.put({ tenantId: valid.tenantId, recordId: valid.archiveId, payload: valid, expectedVersion: previous?.version }); }
 }
 
 class SupabaseMarketArchiveRepository implements MarketArchiveRepository {
@@ -277,6 +325,20 @@ class SupabaseDocumentStorage implements DocumentStoragePort {
       throw error;
     }
     return objectKey;
+  }
+  private uploadKey(tenantId: string, uploadId: string): string { assertTenant(tenantId); assertRecordId(uploadId); return `${tenantId}/uploads/${uploadId}`; }
+  async createUploadTarget(tenantId: string, uploadId: string): Promise<{ readonly signedUrl: string }> {
+    const result = await this.client.storage.from(this.bucket).createSignedUploadUrl(this.uploadKey(tenantId, uploadId));
+    if (result.error || !result.data) providerError(result.error, "DOCUMENT_STORAGE_ERROR");
+    return { signedUrl: result.data!.signedUrl };
+  }
+  async takeUpload(tenantId: string, uploadId: string): Promise<Uint8Array> {
+    const key = this.uploadKey(tenantId, uploadId);
+    const result = await this.client.storage.from(this.bucket).download(key);
+    if (result.error || !result.data) providerError(result.error, "UPLOAD_NOT_FOUND");
+    const bytes = new Uint8Array(await result.data!.arrayBuffer());
+    await this.client.storage.from(this.bucket).remove([key]);
+    return bytes;
   }
   async read(tenantId: string, id: string): Promise<Uint8Array> {
     assertTenant(tenantId);
@@ -331,7 +393,35 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
   readonly jobRuns: TenantRecordRepository<JobRunRecord>;
   readonly jobIncidents: TenantRecordRepository<JobIncidentRecord>;
 
-  constructor(client: ProviderClient, storageBucket: string) {
+  readonly companies: TenantRecordRepository<Company>;
+  readonly companyProfiles: TenantRecordRepository<CompanyProfile>;
+  readonly commercialDiscounts: TenantRecordRepository<CommercialDiscountPolicy>;
+  readonly proposalPresentations: TenantRecordRepository<ProposalPresentation>;
+  readonly proposalSnapshots: TenantRecordRepository<ProposalSnapshotRecord>;
+  readonly archiveCollection: (name: ArchiveCleanupCollectionName) => DeletableTenantRecordRepository<unknown>;
+  readonly accessAccounts: TenantRecordRepository<AccessAccount>;
+  readonly companySubscriptions: TenantRecordRepository<CompanySubscriptionRecord>;
+  readonly companySubscriptionHistory: TenantRecordRepository<SubscriptionHistoryEntry>;
+  readonly companySeatLedger: TenantRecordRepository<SeatLedger>;
+  readonly companyPayments: TenantRecordRepository<PaymentLedgerEntry>;
+  readonly companyPaymentHeads: TenantRecordRepository<PaymentChainHead>;
+  readonly companyStatuses: TenantRecordRepository<CompanyStatusRecord>;
+  readonly companyStatusHistory: TenantRecordRepository<CompanyStatusHistoryEntry>;
+  readonly accessDirectory?: AccessDirectory;
+  readonly officialAlerts: TenantRecordRepository<unknown>;
+  readonly officialChecks: TenantRecordRepository<unknown>;
+  readonly officialDocuments: TenantRecordRepository<unknown>;
+  readonly officialPublications: TenantRecordRepository<unknown>;
+  readonly officialServiceRuns: TenantRecordRepository<unknown>;
+  readonly officialServiceLocks: TenantRecordRepository<unknown>;
+  readonly cteForcingRecords: TenantRecordRepository<CteForcingRecord>;
+  readonly customers: TenantRecordRepository<CustomerRecord>;
+  readonly customerSupplies: TenantRecordRepository<SupplyRecord>;
+  readonly customerBillLinks: TenantRecordRepository<BillLinkRecord>;
+  readonly billAnalyses: TenantRecordRepository<BillAnalysisRecord>;
+  readonly cteValidations: TenantRecordRepository<CteValidationRecord>;
+
+  constructor(client: ProviderClient, storageBucket: string, authClient?: () => ProviderClient) {
     this.cteArchiveRepository = new SupabaseCteArchiveRepository(client);
     this.marketArchiveRepository = new SupabaseMarketArchiveRepository(client);
     this.billRepository = new SupabaseBillRepository(client);
@@ -358,8 +448,41 @@ export class SupabaseProductionStorageAdapter implements ProductionStorageAdapte
     this.marketRefreshLocks = new SupabaseRecordRepository(client, "market-refresh-locks");
     this.jobRuns = new SupabaseRecordRepository<JobRunRecord>(client, "job-runs");
     this.jobIncidents = new SupabaseRecordRepository<JobIncidentRecord>(client, "job-incidents");
+    this.officialAlerts = new SupabaseRecordRepository(client, "official-alerts");
+    this.officialChecks = new SupabaseRecordRepository(client, "official-checks");
+    this.officialDocuments = new SupabaseRecordRepository(client, "official-documents");
+    this.officialPublications = new SupabaseRecordRepository(client, "official-publications");
+    this.officialServiceRuns = new SupabaseRecordRepository(client, "official-service-runs");
+    this.officialServiceLocks = new SupabaseRecordRepository(client, "official-service-locks");
+    this.cteForcingRecords = new SupabaseRecordRepository<CteForcingRecord>(client, "cte-forcing-records");
+    this.customers = new SupabaseRecordRepository<CustomerRecord>(client, "customers");
+    this.customerSupplies = new SupabaseRecordRepository<SupplyRecord>(client, "customer-supplies");
+    this.customerBillLinks = new SupabaseRecordRepository<BillLinkRecord>(client, "customer-bill-links");
+    this.billAnalyses = new SupabaseRecordRepository<BillAnalysisRecord>(client, "bill-analyses");
+    this.cteValidations = new SupabaseRecordRepository<CteValidationRecord>(client, "cte-validations");
     this.orgChain = new SupabaseRecordRepository<OrgNode>(client, "org-chain") as SupabaseRecordRepository<OrgNode> & OrgChainRepository;
     this.cteAssignments = new SupabaseRecordRepository<CteAssignment>(client, "cte-assignments");
+    this.companies = new SupabaseRecordRepository<Company>(client, "companies");
+    this.companyProfiles = new SupabaseRecordRepository<CompanyProfile>(client, "company-profiles");
+    this.commercialDiscounts = new SupabaseRecordRepository<CommercialDiscountPolicy>(client, "commercial-discounts");
+    this.proposalPresentations = new SupabaseRecordRepository<ProposalPresentation>(client, "proposal-presentations");
+    this.proposalSnapshots = new SupabaseRecordRepository<ProposalSnapshotRecord>(client, "proposal-snapshots");
+    // Tony (13/12/2026, «Bonifica archivi»): only the whitelisted collections, checked again here.
+    this.archiveCollection = (name) => {
+      if (!(ARCHIVE_CLEANUP_COLLECTIONS as readonly string[]).includes(name)) fail("ARCHIVE_CLEANUP_COLLECTION_FORBIDDEN");
+      return new SupabaseRecordRepository<unknown>(client, name) as SupabaseRecordRepository<unknown> & DeletableTenantRecordRepository<unknown>;
+    };
+    this.accessAccounts = new SupabaseRecordRepository<AccessAccount>(client, "access-accounts");
+    // Tony (8/12/2026, "GESTIONE ABBONAMENTI"): new collections of the existing runtime_records table, unknown to main.
+    this.companySubscriptions = new SupabaseRecordRepository<CompanySubscriptionRecord>(client, "company-subscriptions");
+    this.companySubscriptionHistory = new SupabaseRecordRepository<SubscriptionHistoryEntry>(client, "company-subscription-history");
+    this.companySeatLedger = new SupabaseRecordRepository<SeatLedger>(client, "company-seat-ledger");
+    this.companyPayments = new SupabaseRecordRepository<PaymentLedgerEntry>(client, "company-payments");
+    this.companyPaymentHeads = new SupabaseRecordRepository<PaymentChainHead>(client, "company-payments-head");
+    // Tony (12/12/2026, "PASSO 1 — CONTROLLO DI SOSPENSIONE"): operational state of each company and its history.
+    this.companyStatuses = new SupabaseRecordRepository<CompanyStatusRecord>(client, COMPANY_STATUS_COLLECTION);
+    this.companyStatusHistory = new SupabaseRecordRepository<CompanyStatusHistoryEntry>(client, COMPANY_STATUS_HISTORY_COLLECTION);
+    if (authClient) this.accessDirectory = new SupabaseAccessDirectory(client, authClient);
   }
 }
 
@@ -412,6 +535,11 @@ export class SupabaseServerSessionAdapter implements ServerSessionAdapter {
     const membershipQuery = this.client.from("runtime_memberships").select("role,status").eq("user_id", session.user_id).eq("tenant_id", session.tenant_id).maybeSingle();
     const membership = await unwrap(membershipQuery as unknown as QueryResult<MembershipRow | null>);
     if (!membership || membership.status !== "ACTIVE" || membership.role !== session.role) return null;
+    // Tony (12/12/2026, "PASSO 1"): a suspended company stops on its next request, open sessions included; a state that cannot
+    // be read closes access too. The platform tenant is never checked, so the owner cannot be locked out.
+    const decision = await readProductionCompanyAccess(this.client, session.tenant_id);
+    if (decision === "SUSPENDED") authFail("COMPANY_SUSPENDED");
+    if (decision !== "ALLOWED") authFail("COMPANY_STATUS_UNAVAILABLE");
     return Object.freeze({ userId: session.user_id, tenantId: session.tenant_id, role: session.role, sessionId: session.session_id, issuedAt: new Date(issuedAt).toISOString(), expiresAt: new Date(expiresAt).toISOString(), source: "VERIFIED_SESSION" });
   }
 }
@@ -439,8 +567,28 @@ export async function resolveProductionIdentity(client: ProviderClient, authUser
   const memberships = await unwrap(membershipQuery as unknown as QueryResult<MembershipRow[]>);
   const activeMemberships = memberships.filter((row): row is MembershipRow & { readonly tenant_id: string } => Boolean(row.tenant_id && TENANT_PATTERN.test(row.tenant_id) && ["ADMIN", "ANALYST", "VIEWER"].includes(row.role) && row.status === "ACTIVE")).map((row) => ({ tenantId: row.tenant_id, role: row.role }));
   if (activeMemberships.length === 0) return { kind: "MEMBERSHIP_REQUIRED" };
-  if (activeMemberships.length > 1) return { kind: "TENANT_SELECTION_REQUIRED", memberships: activeMemberships };
+  if (activeMemberships.length > 1) {
+    // Tony (12/12/2026, "PASSO 1 — LOGIN CON PIÙ CONTESTI"): whoever belongs to the platform tenant (the platform owner) always
+    // signs in to the Control Room, whatever other contexts they are allowed to; any other context is reached afterwards only
+    // through an explicit, checked switch. Everybody else with several companies still has to choose (unchanged): no tenant is
+    // ever picked for them, so no access between companies opens by itself.
+    const platform = activeMemberships.find((membership) => membership.tenantId === PLATFORM_TENANT_ID);
+    if (!platform) return { kind: "TENANT_SELECTION_REQUIRED", memberships: activeMemberships };
+    return { kind: "READY", userId: identity.user_id, displayName: user.display_name, membership: platform };
+  }
   return { kind: "READY", userId: identity.user_id, displayName: user.display_name, membership: activeMemberships[0] };
+}
+
+/** Operational state of the company of a session or login (company-status.ts), read with the server client. */
+export async function readProductionCompanyAccess(client: ProviderClient, tenantId: string): Promise<CompanyAccessDecision> {
+  return readCompanyAccess(new SupabaseRecordRepository<unknown>(client, COMPANY_STATUS_COLLECTION), tenantId);
+}
+
+/** Tony (12/12/2026, "PASSO 1"): ends every open session of a company when it is suspended (sessions already ended keep their time). */
+export async function revokeProductionTenantSessions(client: ProviderClient, tenantId: string, at = new Date()): Promise<void> {
+  if (!TENANT_PATTERN.test(tenantId) || tenantId === PLATFORM_TENANT_ID) fail("SESSION_TENANT_INVALID");
+  const update = client.from("runtime_sessions").update({ revoked_at: at.toISOString() }).eq("tenant_id", tenantId).is("revoked_at", null);
+  await unwrap(update as unknown as QueryResult<unknown>);
 }
 
 export type ProductionSessionInput = { readonly userId: string; readonly tenantId: string; readonly role: AuthRole; readonly now?: Date; readonly expiresAt?: Date };
@@ -450,6 +598,10 @@ export async function createProductionSession(client: ProviderClient, input: Pro
   const membershipQuery = client.from("runtime_memberships").select("role,status").eq("user_id", input.userId).eq("tenant_id", input.tenantId).maybeSingle();
   const membership = await unwrap(membershipQuery as unknown as QueryResult<MembershipRow | null>);
   if (!membership || membership.status !== "ACTIVE" || membership.role !== input.role) fail("SESSION_MEMBERSHIP_DENIED");
+  // Tony (12/12/2026, "PASSO 1"): no new session for a suspended company (or one whose state cannot be read).
+  const decision = await readProductionCompanyAccess(client, input.tenantId);
+  if (decision === "SUSPENDED") fail("COMPANY_SUSPENDED");
+  if (decision !== "ALLOWED") fail("COMPANY_STATUS_UNAVAILABLE");
   const now = input.now ?? new Date();
   const expiresAt = input.expiresAt ?? new Date(now.getTime() + maxAgeSeconds * 1000);
   if (expiresAt.getTime() <= now.getTime()) fail("SESSION_EXPIRY_INVALID");
@@ -469,5 +621,5 @@ export async function revokeProductionSession(client: ProviderClient, sessionId:
 
 export function createProductionAdapters(config: ProductionProviderConfig): { readonly client: ProviderClient; readonly auth: ServerSessionAdapter; readonly storage: ProductionStorageAdapter } {
   const client = createSupabaseProviderClient(config);
-  return { client, auth: new SupabaseServerSessionAdapter(client, config.sessionCookieName), storage: new SupabaseProductionStorageAdapter(client, config.storageBucket) };
+  return { client, auth: new SupabaseServerSessionAdapter(client, config.sessionCookieName), storage: new SupabaseProductionStorageAdapter(client, config.storageBucket, () => createSupabaseAuthClient(config)) };
 }

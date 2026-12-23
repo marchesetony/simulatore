@@ -27,10 +27,12 @@ const baseContract = (id, passThroughComponents, customerTypes = ["NON_RESIDENTI
   commercialTerms: { fixedFees: [], variableFees: [], imbalance: { status: "NOT_DECLARED", reason: "NOT_APPLICABLE" }, oneOffFees: [], commercialDiscounts: [], ...(passThroughComponents === undefined ? {} : { passThroughComponents }) },
 });
 const request = (overrides = {}) => parseSimulationRequest({ schemaVersion: 1, tenantId: tenant, vector: "EE", calculationDate: "2026-07-15", supplyPeriod: period, customerCategory: "NON_RESIDENTIAL", voltageLevel: "LV", currency: "EUR", taxTreatment: "EXCLUDED", sourceBill, consumption: { basis: "PERIOD", unit: "KWH", f1: 600, f2: 300, f3: 100 }, ...overrides }, tenant);
-const context = (overrides = {}) => ({ vector: "EE", contractedPowerKw: 20, availablePowerKw: 30, supplyUseCategory: "NON_DOMESTIC", domesticResidenceStatus: "NOT_APPLICABLE", voltageLevel: "LV", regulatoryCustomerScope: "NON_DOMESTIC_BT_BTA6", regulatoryPowerBasisKind: "CONTRACTUAL_COMMITTED", regulatoryPowerBasisKw: 20, asosClass: "ASOS_CLASS_1", asosClassTemporalStatus: "VALID", energyIntensiveStatus: "ENERGY_INTENSIVE", ...overrides });
+const context = (overrides = {}) => ({ vector: "EE", contractedPowerKw: 20, availablePowerKw: 30, supplyUseCategory: "NON_DOMESTIC", domesticResidenceStatus: "NOT_APPLICABLE", voltageLevel: "LV", regulatoryCustomerScope: "NON_DOMESTIC_BT_BTA6", bta6PowerEvidence: { lines: [], printedMaximum: null, statedBasis: "CONTRACTUAL_COMMITTED", committedKw: 20 }, asosClass: "ASOS_CLASS_1", asosClassTemporalStatus: "VALID", energyIntensiveStatus: "ENERGY_INTENSIVE", ...overrides });
 const sourceReference = "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com-TABELLE.xlsx";
 const sourceSha256 = "d".repeat(64);
-const regulatory = (componentCode, normalizedUnit, normalizedValue, regulatoryVariant) => createRegulatoryValue({ tenantId: tenant, sourceType: "OFFICIAL_ATTACHMENT", sourceReference, officialIdentifier: "227/2026/R/com", publicationDate: "2026-06-25", retrievedAt: "2026-09-09T00:00:00Z", effectiveFrom: "2026-01-01", effectiveTo: null, componentCode, customerScope: "NON_DOMESTIC_BT_BTA6", ...(regulatoryVariant === undefined ? {} : { regulatoryVariant }), originalValue: normalizedValue, originalUnit: normalizedUnit, applicationBasis: "BTA6 complete 4D2 fixture", sourceSha256 });
+// Tony 22/12/2026 18:02Z, punto 9: a value archived without an end date applies only to the quarters its resolutions prove;
+// the fixture states the period its values apply to (until 31/12/2026).
+const regulatory = (componentCode, normalizedUnit, normalizedValue, regulatoryVariant) => createRegulatoryValue({ tenantId: tenant, sourceType: "OFFICIAL_ATTACHMENT", sourceReference, officialIdentifier: "227/2026/R/com", publicationDate: "2026-06-25", retrievedAt: "2026-09-09T00:00:00Z", effectiveFrom: "2026-01-01", effectiveTo: "2027-01-01", componentCode, customerScope: "NON_DOMESTIC_BT_BTA6", ...(regulatoryVariant === undefined ? {} : { regulatoryVariant }), originalValue: normalizedValue, originalUnit: normalizedUnit, applicationBasis: "BTA6 complete 4D2 fixture", sourceSha256 });
 const regulatoryRecords = [
   regulatory("NETWORK_FIXED", "EUR/POD/YEAR", 5), regulatory("NETWORK_POWER", "EUR/KW/YEAR", 10), regulatory("NETWORK_ENERGY", "EUR/KWH", 0.00066), regulatory("METERING_FIXED", "EUR/POD/YEAR", 19.6826), regulatory("TRANSMISSION_ENERGY", "EUR/KWH", 0.0119),
   regulatory("UC3", "EUR/KWH", 0.00276), regulatory("UC6", "EUR/KWH", 0.00007), regulatory("UC6", "EUR/POD/YEAR", 1.68), regulatory("ARIM", "EUR/POD/YEAR", 3.0276), regulatory("ARIM", "EUR/KW/YEAR", 3.4524), regulatory("ARIM", "EUR/KWH", 0.001614),
@@ -53,7 +55,12 @@ try {
   assert.equal(completeA.bta6NetOfTaxCompleteCandidate, true);
   assert.equal(completeA.costScope, "COMMERCIAL_PLUS_REGULATED_NET_OF_TAX_COMPLETE");
   assert.equal(completeA.contractualPassThroughCompleteness, "COMPLETE");
-  assert.equal(completeA.totalCommercialCost.minorUnits, 21000);
+  // Tony (26/10): "le perdite di rete sono sempre presenti". On a bill quote the energy (1.000 kWh x 0,2 = 200 EUR) also pays
+  // the TIS Tabella 4 BT losses (10% = 20 EUR), on top of dispatching 10 EUR: 230 EUR (was 210 before losses were priced).
+  // Tony (15/11/2026, "Correzione definitiva perdite sull'energia", replacing the Atlante 3/11 "non determinabile"): this
+  // synthetic CTE says nothing on losses, so its price is net and bears the BT 10%: 200 + 20 + 10 of dispatching = 230 EUR.
+  assert.equal(completeA.totalCommercialCost.minorUnits, 23000);
+  assert.equal(completeA.warnings.some((warning) => warning.startsWith("OFFICIAL_VALUE_MISSING:LOSSES")), false, completeA.warnings.join(","));
   assert.equal(completeA.totalRegulatedSubsetCost?.minorUnits, completeA.totalCommercialPlusRegulatedSubsetCost?.minorUnits - completeA.totalCommercialCost.minorUnits);
   assert.equal(completeA.components.filter((component) => component.formulaId === "CONTRACTUAL_PASS_THROUGH_ENERGY_RATE_TIMES_KWH").length, 1);
   assert.equal(completeA.contractualPassThroughStates.find((state) => state.kind === "CAPACITY_MARKET")?.state, "RESOLVED_INCLUDED");
@@ -84,8 +91,10 @@ try {
   console.log("BTA6_EXTERNAL_UNRESOLVED_FAILS_COMPLETE=PASS");
 
   const unknownAsos = await calculate("unknown-asos", [pass("DISPATCHING", "INCLUDED_IN_ENERGY_PRICE"), pass("CAPACITY_MARKET", "NOT_APPLICABLE")], context({ asosClass: "UNKNOWN", energyIntensiveStatus: "UNKNOWN" }));
+  // Tony (30/10, Duferco FLEX BUSINESS BTA6): a bill silent on the ASOS class is priced on classe 0. This archive holds only
+  // classe 1, so the regulated part cannot be priced and the quote never shows it as complete.
   assert.equal(unknownAsos.bta6NetOfTaxCompleteCandidate, false);
-  assert.equal(unknownAsos.costScope, "COMMERCIAL_PLUS_REGULATED_PARTIAL");
+  assert.equal(unknownAsos.costScope, "COMMERCIAL_ONLY");
   console.log("BTA6_ASOS_UNKNOWN_STILL_PARTIAL=PASS");
 
   const legacy = await calculate("legacy", undefined);

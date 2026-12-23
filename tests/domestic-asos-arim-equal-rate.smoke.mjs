@@ -34,7 +34,9 @@ const officialSource = "https://www.arera.it/fileadmin/allegati/docs/26/227-2026
 const sourceSha256 = "a".repeat(64);
 const equalBasis = `${DOMESTIC_EQUAL_RATE_APPLICATION_BASIS}; ${DOMESTIC_FORMAL_TIER_PROVENANCE}; official equal-rate fixture`;
 
-function value({ componentCode, normalizedUnit, normalizedValue, effectiveFrom = "2026-01-01", effectiveTo = null, applicationBasis = "official QA fixture" }) {
+// Tony 22/12/2026 18:02Z, punto 9: a value archived without an end date applies only to the quarters its resolutions prove;
+// the fixture states the period its values apply to (until 31/12/2026).
+function value({ componentCode, normalizedUnit, normalizedValue, effectiveFrom = "2026-01-01", effectiveTo = "2027-01-01", applicationBasis = "official QA fixture" }) {
   return createRegulatoryValue({
     tenantId: tenant,
     sourceType: "OFFICIAL_ATTACHMENT",
@@ -90,8 +92,12 @@ function request(consumption, periodStart = "2026-07-01", periodEnd = "2026-08-0
 const context = { vector: "EE", contractedPowerKw: 3, availablePowerKw: 3.3, supplyUseCategory: "DOMESTIC", domesticResidenceStatus: "RESIDENT", voltageLevel: "LV", regulatoryCustomerScope: scope };
 const bridge = await bridgeWith(baseRecords);
 
-assert.equal(CALCULATED_REGULATORY_DOMAINS.length, 32);
-assert.equal(AUTO_REFRESH_REGISTERED_DOMAINS.length, 32);
+// Tony (29/10): "ancora esiste dato non letto arera". The 10 domestic non-resident domains are registered too.
+// Tony (30/10, AZIENDA PROTETTA 3 kW): 36 domains added for BT other uses up to 16,5 kW (BTA1-BTA5), 42 + 36 = 78.
+// Tony (30/10, "ancora errori"): the oneri rows up to 16,5 kW are split by BTA class, so that scope now has 112 domains
+// (15 distribution, 2 metering/transmission, 35 UC/ARIM, 60 ASOS): 42 + 112 = 154.
+assert.equal(CALCULATED_REGULATORY_DOMAINS.length, 154);
+assert.equal(AUTO_REFRESH_REGISTERED_DOMAINS.length, 154);
 assertAutoRefreshCoverage();
 assert.ok(CALCULATED_REGULATORY_DOMAINS.some((domain) => domain.componentCode === "ASOS" && domain.customerScope === scope && domain.normalizedUnit === "EUR/KWH" && domain.regulatoryVariant === undefined));
 assert.ok(CALCULATED_REGULATORY_DOMAINS.some((domain) => domain.componentCode === "ARIM" && domain.customerScope === scope && domain.normalizedUnit === "EUR/KWH" && domain.regulatoryVariant === undefined));

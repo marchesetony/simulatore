@@ -30,7 +30,9 @@ const mono = await resolveOfficialPunForBill(repository(archiveRecord("2026-06",
 assert.equal(mono.length, 1);
 assert.equal(mono[0].referenceMonth, "2026-06");
 assert.equal(mono[0].pricingMode, "MONO");
-assert.equal(mono[0].monthly, 100.5);
+// Tony 17/12/2026: the archived monthly value is not an authorised PUN Index; the bands are never used in its place.
+assert.equal(mono[0].status, "UNAVAILABLE"); assert.equal(mono[0].unavailableReason, "PUN_INDEX_SOURCE_NOT_CONFIGURED");
+assert.equal(mono[0].monthly, null);
 assert.equal(mono[0].f1, null);
 console.log("MONO_PUN_REFERENCE=OK");
 

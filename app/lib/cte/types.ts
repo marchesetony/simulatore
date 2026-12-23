@@ -1,3 +1,4 @@
+import type { GasIndexDefinition } from "./gas-index";
 import type {
   ApprovalMetadata,
   CustomerType,
@@ -226,6 +227,8 @@ export type GasPricing = {
   readonly mode: "INDEXED";
   readonly reference: "PSV";
   readonly spread: CtePrice;
+  /** Tony 18/12/2026: the CTE's own definition of the PSV and its PCS, from its stored reading (cte/gas-index.ts). */
+  readonly indexDefinition?: GasIndexDefinition;
 } | {
   readonly mode: "FIXED";
   readonly reference: "NONE";

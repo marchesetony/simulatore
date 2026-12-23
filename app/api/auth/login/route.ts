@@ -3,6 +3,12 @@ import { getRuntimeConfig } from "../../../lib/auth/config";
 import { isSameOriginRequest } from "../../../lib/auth/origin";
 import { authenticateProductionLogin } from "../../../lib/production/login";
 import { createSupabaseAuthClient, createSupabaseProviderClient, readProductionProviderConfig } from "../../../lib/production/supabase";
+import { recordRuntimeAudit } from "../../../lib/persistence/audit";
+
+async function recordLoginDenial(): Promise<void> {
+  try { await recordRuntimeAudit({ action: "AUTHENTICATION_FAILURE", resourceType: "AUTHENTICATION", outcome: "DENIED", correlationId: "phase6-authentication", metadata: { failureCategory: "COMPANY_SUSPENDED" } }); }
+  catch { console.error("login-company-suspended-audit-failure"); }
+}
 
 export const runtime = "nodejs";
 
@@ -41,6 +47,8 @@ export async function POST(request: Request): Promise<Response> {
     const result = await authenticateProductionLogin(authClient, providerClient, credentials, provider.config.sessionCookieName, provider.config.sessionMaxAgeSeconds);
     if (result.kind === "TENANT_SELECTION_REQUIRED") return response({ authenticated: false, state: "TENANT_SELECTION_REQUIRED", error: { code: "TENANT_SELECTION_REQUIRED", message: "Selezionare un tenant" } }, 409);
     if (result.kind === "AUTHENTICATION_FAILED") return genericFailure();
+    // Tony (12/12/2026, "PASSO 1"): said only after the right credentials; nothing about the company is given to anybody else.
+    if (result.kind === "COMPANY_SUSPENDED") { await recordLoginDenial(); return response({ authenticated: false, error: { code: "COMPANY_SUSPENDED", message: "L'accesso della tua azienda è sospeso. Contatta il fornitore del servizio." } }, 403); }
     if (result.kind !== "AUTHENTICATED") return unavailable();
     const cookieStore = await cookies();
     cookieStore.set({ name: provider.config.sessionCookieName, value: result.token, httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: provider.config.sessionMaxAgeSeconds });

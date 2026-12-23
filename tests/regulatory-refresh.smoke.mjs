@@ -67,7 +67,12 @@ assert.equal(failed.status, "FAILED");
 console.log("LAST_GOOD_RATE_PRESERVED=PASS"); console.log("AMBIGUOUS_CHANGE_FAIL_CLOSED=PASS");
 
 const staleState = { lastSuccessfulAt: "2026-07-01T00:00:00.000Z" };
-assert.equal(refreshStateIsStale(staleState, now), true); console.log("SOURCE_FRESHNESS_TRACKED=PASS"); console.log("STALE_THRESHOLD_DAYS=35"); console.log("REGULATORY_REFRESH_STALE=PASS");
+assert.equal(refreshStateIsStale(staleState, now), true);
+// Monthly checks on the 8th allow up to 35 days before the last successful source check is stale.
+const day = 86_400_000;
+assert.equal(refreshStateIsStale({ lastSuccessfulAt: new Date(Date.parse(now) - 36 * day).toISOString() }, now), true);
+assert.equal(refreshStateIsStale({ lastSuccessfulAt: new Date(Date.parse(now) - 34 * day).toISOString() }, now), false);
+console.log("SOURCE_FRESHNESS_TRACKED=PASS"); console.log("STALE_THRESHOLD_DAYS=35"); console.log("REGULATORY_REFRESH_STALE=PASS");
 
 const lockRepos = { ...repositories, regulatoryRefreshState: new MemoryRepository() };
 await lockRepos.regulatoryRefreshState.put({ tenantId: tenant, recordId: deterministicRecordId("regulatory-refresh-state", tenant, "regulatory-refresh"), payload: { tenantId: tenant, status: "RUNNING", lastAttemptAt: now, lastSuccessfulAt: null, nextExpectedCheckAt: null, consecutiveFailures: 0, sourceStatus: {}, lease: { ownerRunId: "refresh_other", acquiredAt: now, expiresAt: "2026-09-04T00:10:00.000Z" } } });
@@ -79,7 +84,7 @@ assert.throws(() => configuredRefreshTenants({ APP_RUNTIME_MODE: "production" })
 assert.throws(() => cronSecretConfigured({}), /CRON_SECRET_REQUIRED/);
 assert.equal(cronAuthorizationMatches(new Request("https://example.test", { headers: { authorization: "Bearer qa-secret" } }), "qa-secret"), true);
 assert.equal(cronAuthorizationMatches(new Request("https://example.test", { headers: { authorization: "Bearer wrong" } }), "qa-secret"), false);
-const vercel = JSON.parse(await readFile("vercel.json", "utf8")); assert.deepEqual(vercel.crons[0], { path: "/api/cron/regulatory-refresh", schedule: "15 3 * * *" });
-console.log("CRON_SECRET_PROTECTED=PASS"); console.log("CRON_AUTH_TEST=PASS"); console.log("DAILY_CRON_CONFIG=PASS");
+const vercel = JSON.parse(await readFile("vercel.json", "utf8")); assert.deepEqual(vercel.crons[0], { path: "/api/cron/regulatory-refresh", schedule: "15 3 8 * *" });
+console.log("CRON_SECRET_PROTECTED=PASS"); console.log("CRON_AUTH_TEST=PASS"); console.log("MONTHLY_DAY_8_CRON_CONFIG=PASS");
 console.log("AUTO_REFRESH_YEAR_INDEPENDENT=PASS"); console.log("PRODUCTION_REFRESH_YEAR_HARDCODED=NO");
 console.log("NO_DB_MIGRATION_REQUIRED=PASS"); console.log("REGULATORY_REFRESH_TESTS=PASS");

@@ -1,7 +1,8 @@
 import { requestPrincipal } from "../../../../lib/auth/request";
 import { recordRuntimeAudit } from "../../../../lib/persistence/audit";
 import { runtimeRepositories } from "../../../../lib/persistence/adapter";
-import { deleteCteIngestion, toPublicCteIngestion, type CteIngestionRepository } from "../../../../lib/cte/ingestion";
+import { deleteCteIngestion, toPublicCteIngestion, withoutInternalCteAnomalies, type CteIngestionRepository } from "../../../../lib/cte/ingestion";
+import { canSeeInternalAnomalies } from "../../../../lib/access/internal-anomalies";
 import { cteError, CTE_INGESTION_HEADERS } from "../../../../lib/cte/ingestion-api";
 
 export const runtime = "nodejs";
@@ -11,9 +12,12 @@ export async function GET(request: Request, context: Context): Promise<Response>
   try {
     const principal = await requestPrincipal(request, "READ");
     const { id } = await context.params;
-    const ingestion = await (runtimeRepositories().cteArchives as CteIngestionRepository).get(principal.tenantId, id);
+    const repositories = runtimeRepositories();
+    const ingestion = await (repositories.cteArchives as CteIngestionRepository).get(principal.tenantId, id);
     if (!ingestion) throw new Error("CTE_INGESTION_NOT_FOUND");
-    return Response.json({ ingestion: toPublicCteIngestion(ingestion) }, { headers: CTE_INGESTION_HEADERS });
+    // Tony 23/12/2026, punto 7: the same server-side reservation as the list and «Stato validazione».
+    const item = toPublicCteIngestion(ingestion);
+    return Response.json({ ingestion: await canSeeInternalAnomalies(principal, repositories) ? item : withoutInternalCteAnomalies(item) }, { headers: CTE_INGESTION_HEADERS });
   } catch (error) { return cteError(error); }
 }
 

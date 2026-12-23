@@ -6,7 +6,7 @@ import { getRuntimeConfig } from "./config.ts";
 import { recordRuntimeAudit } from "../persistence/audit.ts";
 import type { AuthenticatedPrincipal } from "./types";
 
-const safeFailureCategories = ["AUTH_CONFIGURATION_INVALID", "AUTH_ADAPTER_UNAVAILABLE", "AUTHENTICATION_REQUIRED", "AUTHENTICATION_EXPIRED", "AUTHENTICATION_INVALID"] as const;
+const safeFailureCategories = ["AUTH_CONFIGURATION_INVALID", "AUTH_ADAPTER_UNAVAILABLE", "AUTHENTICATION_REQUIRED", "AUTHENTICATION_EXPIRED", "AUTHENTICATION_INVALID", "COMPANY_SUSPENDED", "COMPANY_STATUS_UNAVAILABLE"] as const;
 type SafeFailureCategory = typeof safeFailureCategories[number];
 
 export interface ServerSessionAdapter {
@@ -43,23 +43,44 @@ async function persistAuthenticationFailure(error: unknown): Promise<void> {
   catch { console.error("phase6-auth-audit-failure", { category }); }
 }
 
+function isCompanyClosed(error: unknown): boolean { return error instanceof AuthenticationError && (error.code === "COMPANY_SUSPENDED" || error.code === "COMPANY_STATUS_UNAVAILABLE"); }
+
+async function assertLocalCompanyOpen(tenantId: string): Promise<void> {
+  let decision: string;
+  try {
+    // @ts-expect-error Node's strip-only test runner requires the explicit extension.
+    const [{ readCompanyAccess }, { runtimeRepositories }] = await Promise.all([import("../access/company-status.ts"), import("../persistence/adapter.ts")]);
+    decision = await readCompanyAccess(runtimeRepositories().companyStatuses, tenantId);
+  } catch { decision = "UNREADABLE"; }
+  if (decision === "SUSPENDED") authFail("COMPANY_SUSPENDED");
+  if (decision !== "ALLOWED") authFail("COMPANY_STATUS_UNAVAILABLE");
+}
+
 export async function resolvePrincipal(request: Request, now = new Date()): Promise<AuthenticatedPrincipal> {
   let principal: AuthenticatedPrincipal;
   try {
     const config = getRuntimeConfig();
-    if (config.runtimeMode === "local") principal = Object.freeze({ userId: config.localUserId, tenantId: config.localTenantId, role: config.localRole, sessionId: "session_local-dev", issuedAt: "2020-01-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z", source: "LOCAL_SYNTHETIC" });
+    if (config.runtimeMode === "local") {
+      principal = Object.freeze({ userId: config.localUserId, tenantId: config.localTenantId, role: config.localRole, sessionId: "session_local-dev", issuedAt: "2020-01-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z", source: "LOCAL_SYNTHETIC" });
+      // Same company-state decision as production (company-status.ts), so suspension can be tested locally.
+      await assertLocalCompanyOpen(principal.tenantId);
+    }
     else {
       // @ts-expect-error Node's strip-only test runner requires the explicit extension.
       const { bootstrapProductionRuntime } = await import("../production/bootstrap.ts");
       bootstrapProductionRuntime();
       if (!productionAdapter) authFail("AUTH_ADAPTER_UNAVAILABLE");
       let resolved: AuthenticatedPrincipal | null;
-      try { resolved = await productionAdapter.resolve(request); } catch { authFail("AUTHENTICATION_INVALID"); }
+      try { resolved = await productionAdapter.resolve(request); } catch (error) { if (isCompanyClosed(error)) throw error; authFail("AUTHENTICATION_INVALID"); }
       if (!resolved) authFail("AUTHENTICATION_REQUIRED");
       principal = assertPrincipal(resolved, now);
     }
   } catch (error) {
     await persistAuthenticationFailure(error);
+    // Tony (12/12/2026, "PASSO 1"): the audit keeps the real reason; callers get the usual codes (the browser goes back to the
+    // sign-in, which explains a suspension), so every route keeps answering 401 as before.
+    if (error instanceof AuthenticationError && error.code === "COMPANY_SUSPENDED") authFail("AUTHENTICATION_REQUIRED");
+    if (error instanceof AuthenticationError && error.code === "COMPANY_STATUS_UNAVAILABLE") authFail("AUTHENTICATION_INVALID");
     throw error;
   }
   try { await recordRuntimeAudit({ tenantId: principal.tenantId, principal, action: "AUTHENTICATION_SUCCESS", resourceType: "AUTHENTICATION", outcome: "ALLOWED", correlationId: "phase6-authentication", metadata: { source: principal.source } }); }

@@ -19,7 +19,8 @@ const fields = [
   field("eligibility.voltageLevels", "LV, MV"),
   field("pricing.mode", "INDEXED"),
   field("pricing.reference", "PUN"),
-  field("pricing.spread.amount", candidate.pricing.spread.amount),
+  // Tony 22/12/2026: the CTE must state how network losses are treated, otherwise the regulatory check asks it.
+  { ...field("pricing.spread.amount", candidate.pricing.spread.amount), sourceText: "Spread al lordo delle perdite di rete" },
   field("taxTreatment", candidate.taxTreatment),
 ];
 const payload = {
@@ -89,7 +90,9 @@ const route = await readFile(new URL("../app/api/cte/ingestion/[id]/approve/rout
 assert.match(ui, /status === "APPROVED"/);
 assert.match(ui, /CTE approvata/);
 assert.match(ui, /Approvata/);
-assert.match(ui, /await load\(selectedId\)/);
+// After approval the review closes and the lists are reloaded from the server; the approved document cannot be approved again from this screen.
+assert.match(ui, /approvedRef\.current\.add\(selectedId\); setSelected\(null\);[^\n]*await load\(\)/);
+assert.match(ui, /approvedRef\.current\.has\(selected\.ingestionId\)/);
 assert.match(ui, /pendingRef\.current\.has\("cte:approve"\)/);
 assert.match(route, /alreadyApproved/);
 assert.match(route, /already-approved/);

@@ -12,6 +12,8 @@ export type ProductionLoginResult =
   | { readonly kind: "AUTHENTICATION_FAILED" }
   | { readonly kind: "AUTHENTICATION_UNAVAILABLE" }
   | { readonly kind: "TENANT_SELECTION_REQUIRED" }
+  /** Tony (12/12/2026, "PASSO 1"): right credentials, but the company is suspended by the platform owner. */
+  | { readonly kind: "COMPANY_SUSPENDED" }
   | { readonly kind: "AUTHENTICATED"; readonly token: string; readonly sessionId: string; readonly displayName: string; readonly role: AuthRole; readonly tenantId: string };
 
 function resultForIdentity(identity: ProductionIdentityResolution): ProductionLoginResult | null {
@@ -38,5 +40,8 @@ export async function authenticateProductionLogin(
     if (identity.kind !== "READY") return { kind: "AUTHENTICATION_FAILED" };
     const session = await createProductionSession(providerClient, { userId: identity.userId, tenantId: identity.membership.tenantId, role: identity.membership.role }, cookieName, maxAgeSeconds);
     return { kind: "AUTHENTICATED", token: session.token, sessionId: session.sessionId, displayName: identity.displayName, role: identity.membership.role, tenantId: identity.membership.tenantId };
-  } catch { return { kind: "AUTHENTICATION_UNAVAILABLE" }; }
+  } catch (error) {
+    if (error instanceof Error && error.message === "COMPANY_SUSPENDED") return { kind: "COMPANY_SUSPENDED" };
+    return { kind: "AUTHENTICATION_UNAVAILABLE" };
+  }
 }

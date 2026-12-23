@@ -9,6 +9,10 @@ export interface RegulatoryTimelineRequest {
   readonly regulatoryVariant?: RegulatoryVariant;
   readonly periodStart: string;
   readonly periodEnd: string;
+  /** Tony 22/12/2026 18:02Z (protocollo di affidabilità, punto 9): for a calculation, a value archived without an end date
+   *  applies only as far as its documents prove it (see verifiedOpenEndedUntil). The archive's own consistency checks leave
+   *  it out and read the interval as stored. */
+  readonly verifiedApplicability?: boolean;
 }
 
 export interface RegulatoryTimelineSegment {
@@ -58,6 +62,7 @@ export type RegulatoryTimelineErrorCode =
   | "REGULATORY_TIMELINE_DATE_INVALID"
   | "REGULATORY_TIMELINE_VARIANT_REQUIRED"
   | "REGULATORY_TIMELINE_GAP"
+  | "REGULATORY_TIMELINE_UNVERIFIED"
   | "REGULATORY_TIMELINE_OVERLAP";
 
 export class RegulatoryTimelineError extends Error {
@@ -178,14 +183,61 @@ function segmentFrom(record: RegulatoryValueRecord, segmentStart: number, segmen
   };
 }
 
+const quarterAfter = (instant: number): number => { const date = new Date(instant); return Date.UTC(date.getUTCFullYear(), Math.floor(date.getUTCMonth() / 3) * 3 + 3, 1); };
+const yearAfter = (instant: number): number => Date.UTC(new Date(instant).getUTCFullYear() + 1, 0, 1);
+const monthAfter = (instant: number): number => { const date = new Date(instant); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1); };
+/** Network, transmission and metering tariffs (TIT/TIME, deliberazione annuale 575/2025/R/eel per il 2026) are set by ARERA
+ *  for the calendar year: a value of that year is proven for the whole year. The same holds for the domestic TD aggregates
+ *  (σ1, σ2, σ3) and the network totals, which are the same annual tariffs. Every other component (general charges ARIM/ASOS,
+ *  UC3/UC6, Terna TIDE dispatching, Terna capacity) can change with each quarterly resolution: it is proven only for its
+ *  quarter and the quarters of the resolutions confirming it. */
+const ANNUAL_TARIFF_COMPONENTS: ReadonlySet<string> = new Set(["NETWORK_ENERGY", "NETWORK_FIXED", "NETWORK_POWER", "TRANSMISSION_ENERGY", "METERING_FIXED", "S1_TOTAL", "S1_MEASURE", "S2_POWER", "S3_ENERGY_TRANSMISSION", "NETWORK_ENERGY_TOTAL", "NETWORK_FIXED_TOTAL", "NETWORK_POWER_TOTAL"]);
+/** Values ARERA publishes month by month (TIV comma 48.9 CDISPD for households; art. 4.1 of the quarterly TIV update for the
+ *  monthly capacity charge of BT up to 55 kW): an open-ended reading is proven for its month only, never for the quarter. */
+const monthlyComponent = (record: RegulatoryValueRecord): boolean => record.componentCode === "CAPACITY_MARKET" || (record.componentCode === "DISPATCHING_TOTAL" && record.regulatoryVariant !== "TIDE");
+const resolutionKeys = (reference: string | undefined): readonly string[] => [...(reference ?? "").matchAll(/(\d{1,4})-(20\d{2})-R/g)].map((match) => `${match[1]}-${match[2]}`);
+
+/**
+ * Tony 22/12/2026 18:02Z (protocollo di affidabilità, punto 9: «I valori ARERA devono avere un periodo di applicabilità
+ * verificabile. In mancanza di dati validi per il periodo richiesto, il calcolo deve risultare non determinabile»). ARERA
+ * sets most components by quarterly resolutions (annual tariffs: see ANNUAL_TARIFF_COMPONENTS); a value archived without an
+ * end date is proven in force from its start
+ * and in every quarter of a later resolution recorded as confirming it (confirmationSource), dated by the start of the values
+ * that resolution set in the same archive. It applies to the end of the last proven quarter, never beyond: past it the
+ * component is not determinable until the update records the next resolution. Stored data are never changed.
+ */
+export function verifiedOpenEndedUntil(record: RegulatoryValueRecord, archive: readonly RegulatoryValueRecord[]): number {
+  let latest = parseRegulatoryInstant(record.effectiveFrom);
+  for (const key of resolutionKeys(record.confirmationSource ?? undefined)) {
+    for (const other of archive) {
+      if (!resolutionKeys(other.sourceReference).includes(key)) continue;
+      const from = parseRegulatoryInstant(other.effectiveFrom);
+      if (Number.isFinite(from) && from > latest) latest = from;
+    }
+  }
+  return ANNUAL_TARIFF_COMPONENTS.has(record.componentCode) ? yearAfter(latest) : monthlyComponent(record) ? monthAfter(latest) : quarterAfter(latest);
+}
+
 export async function resolveRegulatoryTimeline(
   bridge: Pick<ProductionRegulatoryPersistenceBridge, "list">,
   request: RegulatoryTimelineRequest,
 ): Promise<RegulatoryTimeline> {
   const period = validateRequest(request);
-  if (request.componentCode === "ASOS" && request.customerScope === "NON_DOMESTIC_BT_BTA6" && request.regulatoryVariant === undefined) throw new RegulatoryTimelineError("REGULATORY_TIMELINE_VARIANT_REQUIRED");
+  if (request.componentCode === "ASOS" && (request.customerScope === "NON_DOMESTIC_BT_BTA6" || request.customerScope === "NON_DOMESTIC_BT_BTA1_5") && request.regulatoryVariant === undefined) throw new RegulatoryTimelineError("REGULATORY_TIMELINE_VARIANT_REQUIRED");
   const query = { componentCode: request.componentCode, customerScope: request.customerScope, normalizedUnit: request.normalizedUnit, ...(request.regulatoryVariant === undefined ? {} : { regulatoryVariant: request.regulatoryVariant }) };
-  const records = await bridge.list(request.tenantId, query);
+  const listed = await bridge.list(request.tenantId, query);
+  let verifiedEnd: number | null = null;
+  let records = listed;
+  if (request.verifiedApplicability && listed.some((record) => record.effectiveTo === null)) {
+    const archive = await bridge.list(request.tenantId, {});
+    records = listed.map((record) => {
+      if (record.effectiveTo !== null) return record;
+      const until = verifiedOpenEndedUntil(record, archive);
+      if (until <= parseRegulatoryInstant(record.effectiveFrom)) return record;
+      verifiedEnd = verifiedEnd === null ? until : Math.max(verifiedEnd, until);
+      return { ...record, effectiveTo: isoUtc(until) };
+    });
+  }
   const applicable = sortedApplicableRecords(records, period.start, period.end);
   const segments: RegulatoryTimelineSegment[] = [];
   let cursor = period.start;
@@ -200,6 +252,6 @@ export async function resolveRegulatoryTimeline(
     if (cursor === period.end) break;
   }
 
-  if (cursor < period.end) return fail("REGULATORY_TIMELINE_GAP");
+  if (cursor < period.end) return fail(verifiedEnd !== null && cursor >= verifiedEnd ? "REGULATORY_TIMELINE_UNVERIFIED" : "REGULATORY_TIMELINE_GAP");
   return { tenantId: request.tenantId, componentCode: request.componentCode, customerScope: request.customerScope, normalizedUnit: request.normalizedUnit, ...(request.regulatoryVariant === undefined ? {} : { regulatoryVariant: request.regulatoryVariant }), periodStart: request.periodStart, periodEnd: request.periodEnd, segments };
 }

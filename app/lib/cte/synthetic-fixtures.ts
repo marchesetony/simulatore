@@ -48,7 +48,8 @@ export const syntheticGasCte: GasCteContract = {
   currency: "EUR",
   taxTreatment: "EXCLUDED",
   eligibility: { customerTypes: ["NON_RESIDENTIAL"] },
-  pricing: { mode: "INDEXED", reference: "PSV", spread: price(0.08, "EUR_PER_SMC") },
+  // Tony 18/12/2026: an indexed gas CTE is calculated only when it defines its PSV as the ARERA CMEM (cte/gas-index.ts).
+  pricing: { mode: "INDEXED", reference: "PSV", spread: price(0.08, "EUR_PER_SMC"), indexDefinition: { text: "PSV: CMEM,m pubblicato da ARERA (media mensile ICIS Heren Day-Ahead e Weekend)", pcsGjPerSmc: null, source: "CTE_READING" } },
   commercialTerms: {
     fixedFees: [fee("gas-fixed", "Quota fissa mensile", 7, "EUR_PER_MONTH")],
     variableFees: [fee("gas-variable", "Gestione", 0.004, "EUR_PER_SMC")],
