@@ -13,6 +13,8 @@ export const BILL_FEATURES = [
   "REGULATORY_DETAILS",
   "EXPANDED_RECEIPT",
   "TECHNICAL_PROVENANCE",
+  // Tony 23/12/2026, punto 7: anomalie interne (lettura, validazione CTE, dati ufficiali mancanti, errori di calcolo).
+  "INTERNAL_ANOMALIES",
 ] as const;
 
 export type BillFeature = typeof BILL_FEATURES[number];

@@ -10,7 +10,7 @@ type Target = { readonly targetType: "USER"; readonly targetId: string; readonly
 type Group = { readonly targetType: "GROUP"; readonly targetId: string; readonly label: string };
 type Governance = { readonly role: "SUPER_ADMIN" | "ADMIN" | "AGENT"; readonly effective: { readonly features: Readonly<Record<BillFeature, boolean>> }; readonly rules: readonly { readonly feature: BillFeature; readonly targetType: "USER" | "GROUP"; readonly targetId: string; readonly enabled: boolean }[]; readonly targets: readonly Target[]; readonly groups: readonly Group[] };
 
-const labels: Readonly<Record<BillFeature, string>> = { BILL_TECHNICAL_DETAILS: "Dettaglio tecnico", REGULATORY_DETAILS: "Verifica regolatoria", EXPANDED_RECEIPT: "Scontrino ampliato", TECHNICAL_PROVENANCE: "Provenienza tecnica" };
+const labels: Readonly<Record<BillFeature, string>> = { BILL_TECHNICAL_DETAILS: "Dettaglio tecnico", REGULATORY_DETAILS: "Verifica regolatoria", EXPANDED_RECEIPT: "Scontrino ampliato", TECHNICAL_PROVENANCE: "Provenienza tecnica", INTERNAL_ANOMALIES: "Anomalie interne" };
 
 function targetTypeFor(kind: TargetKind): "USER" | "GROUP" { return kind === "GROUP" ? "GROUP" : "USER"; }
 

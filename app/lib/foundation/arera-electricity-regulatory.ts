@@ -917,11 +917,19 @@ export function parseArera588DomesticNonResidentArimXlsx(input: { readonly body:
 /** Whether a decision's text says the values of `previous` are confirmed ("... della deliberazione 227/2026/R/com, sono confermati"). */
 // Why a newer decision was not taken as confirming the one in force, for the refresh errors (Tony 30/10, 343/2026).
 let lastConfirmationCheck = "";
-async function decisionConfirms(html: string, previous: string, fetcher: AreraFetcher, traced?: { readonly decision: string; readonly effectiveFrom: string | null }): Promise<boolean> {
+interface AreraConfirmation { readonly url: string; readonly sourceSha256: string; readonly adoptedOn: string | null }
+export const areraDecisionAdoptionDate = (text: string): string | null => {
+  // "DELIBERAZIONE 29 SETTEMBRE 2026 343/2026/R/com": the date heading the decision's PDF (read without spaces), else its page.
+  const match = /deliberazione\s*(\d{1,2})\s*(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\s*(20\d{2})/i.exec(text);
+  if (!match) return null;
+  const date = `${match[3]}-${String(italianMonths[match[2].toLowerCase()]).padStart(2, "0")}-${match[1].padStart(2, "0")}`;
+  return Number.isFinite(Date.parse(date)) ? date : null;
+};
+async function decisionConfirms(html: string, previous: string, fetcher: AreraFetcher, traced?: { readonly decision: string; readonly effectiveFrom: string | null }): Promise<AreraConfirmation | null> {
   const text = discoverAreraAttachments(html).find((item) => item.extension === "PDF" && /-R-com\.pdf$/i.test(item.url)) ?? discoverAreraAttachments(html).find((item) => item.extension === "PDF");
   const trace = traced ? traceStore() : undefined;
   const note = (entry: Omit<AreraConfirmationTraceEntry, "decision" | "effectiveFrom" | "confirms">) => { if (trace && traced) trace.confirmations.push({ decision: traced.decision, effectiveFrom: traced.effectiveFrom, confirms: previous, ...entry }); };
-  if (!text) { lastConfirmationCheck = "PDF_NOT_FOUND"; note({ pdfUrl: null, pdfSha256: null, outcome: "PDF_NOT_FOUND", mentions: {}, excerpt: "" }); return false; }
+  if (!text) { lastConfirmationCheck = "PDF_NOT_FOUND"; note({ pdfUrl: null, pdfSha256: null, outcome: "PDF_NOT_FOUND", mentions: {}, excerpt: "" }); return null; }
   try {
     const pdf = await fetchOfficialAreraSource(text.url, fetcher);
     const { text: compact, status, reason } = pdfCompactText(pdf.bytes);
@@ -932,8 +940,20 @@ async function decisionConfirms(html: string, previous: string, fetcher: AreraFe
       const at = Math.max(0, compact.search(/sonoconfermat/i));
       note({ pdfUrl: pdf.url, pdfSha256: sourceHash(pdf.bytes), outcome: confirms ? "CONFIRMED" : "NOT_CONFIRMED", mentions: Object.fromEntries([previous, ARERA_588_IDENTIFIER].map((identifier) => [identifier, compact.includes(identifier.replace(/\s+/g, ""))])), excerpt: compact.slice(Math.max(0, at - 160), at + 40) });
     }
-    return confirms;
-  } catch (error) { lastConfirmationCheck = `PDF_UNREADABLE:${error instanceof Error ? error.message : "ERROR"}`; note({ pdfUrl: text.url, pdfSha256: null, outcome: "PDF_UNREADABLE", mentions: {}, excerpt: "" }); return false; }
+    return confirms ? { url: pdf.url, sourceSha256: sourceHash(pdf.bytes), adoptedOn: areraDecisionAdoptionDate(compact) ?? areraDecisionAdoptionDate(stripTags(html)) } : null;
+  } catch (error) { lastConfirmationCheck = `PDF_UNREADABLE:${error instanceof Error ? error.message : "ERROR"}`; note({ pdfUrl: text.url, pdfSha256: null, outcome: "PDF_UNREADABLE", mentions: {}, excerpt: "" }); return null; }
+}
+
+/**
+ * Tony 23/12/2026 (aggiornamento automatico dei dati ufficiali, «corretta sostituzione temporale dei valori»): a decision
+ * that only confirms the values in force (343/2026 from 01/10/2026) is recorded as their source from its own start. Each
+ * open-ended value that began earlier gets a version dated from the confirming decision, with its document, fingerprint and
+ * date, and the tables it confirms as confirmationSource; the refresh then bounds the previous version at that start. The
+ * value is never changed. Without the decision's date nothing is dated (the quarter stays not determinable).
+ */
+export function confirmedFromDecision(record: RegulatoryValueRecord, confirmation: { readonly identifier: string; readonly effectiveFrom: string; readonly url: string; readonly sourceSha256: string; readonly adoptedOn: string }): RegulatoryValueRecord {
+  if (record.effectiveTo !== null || Date.parse(record.effectiveFrom) >= Date.parse(confirmation.effectiveFrom)) return record;
+  return createValue({ tenantId: record.tenantId, sourceType: "OFFICIAL_ATTACHMENT", sourceReference: confirmation.url, officialIdentifier: `${confirmation.identifier}:conferma:${record.officialIdentifier}`, publicationDate: confirmation.adoptedOn, retrievedAt: record.retrievedAt, effectiveFrom: confirmation.effectiveFrom, effectiveTo: null, componentCode: record.componentCode, customerScope: record.customerScope, regulatoryVariant: record.regulatoryVariant, originalValue: record.originalValue, originalUnit: record.originalUnit, applicationBasis: `${record.applicationBasis}; dal ${confirmation.effectiveFrom.split("-").reverse().join("/")} confermato dall'art. 1.1 della deliberazione ${confirmation.identifier} del ${confirmation.adoptedOn.split("-").reverse().join("/")} (valore e unità invariati)`, sourceSha256: confirmation.sourceSha256, conversionProvenance: record.conversionProvenance, carriedForwardFrom: record.id, confirmationSource: [record.sourceReference, record.confirmationSource].filter(Boolean).join(";"), authority: record.authority, publishedBy: record.publishedBy === undefined ? undefined : "ARERA", calculatedBy: record.calculatedBy === undefined ? undefined : "ARERA", officialName: record.officialName, contractPassThroughRequired: record.contractPassThroughRequired, referenceDomain: record.referenceDomain });
 }
 
 /** Record the Q2 and Q3 ARIM carry-forward only when the corresponding official PDF explicitly confirms table 6 of 588/2025. */
@@ -1615,6 +1635,7 @@ export class AreraElectricityRegulatorySourceAdapter {
     const skippedDecisions: string[] = [];
     const confirmingDecisions: string[] = [];
     const unread: { readonly identifier: string; readonly effectiveFrom: string | null; readonly html: string | null; readonly error: string }[] = [];
+    const confirmations: { readonly identifier: string; readonly effectiveFrom: string; readonly url: string; readonly sourceSha256: string; readonly adoptedOn: string }[] = [];
     let decision: Awaited<ReturnType<typeof readDecision>> | null = null;
     // The newest decision first; one whose tables cannot be read is reported and the previous one, still official, is used.
     for (const candidate of decisions) {
@@ -1628,8 +1649,12 @@ export class AreraElectricityRegulatorySourceAdapter {
         // A newer decision that only confirms this one's values is not an error: 343/2026 (dal 1° ottobre 2026) states that
         // the values of 227/2026 and 588/2025 "sono confermati" and has no electricity tables of its own (Tony, 28/10).
         for (const newer of unread) {
-          const confirms = newer.html !== null && await decisionConfirms(newer.html, candidate.identifier, fetcher, { decision: newer.identifier, effectiveFrom: newer.effectiveFrom });
-          if (confirms) confirmingDecisions.push(newer.identifier); else skippedDecisions.push(`${newer.identifier}:${newer.error}${newer.html === null ? "" : `:${lastConfirmationCheck}`}`);
+          const confirms = newer.html === null ? null : await decisionConfirms(newer.html, candidate.identifier, fetcher, { decision: newer.identifier, effectiveFrom: newer.effectiveFrom });
+          if (confirms) {
+            confirmingDecisions.push(newer.identifier);
+            if (confirms.adoptedOn && newer.effectiveFrom) confirmations.push({ identifier: newer.identifier, effectiveFrom: newer.effectiveFrom, url: confirms.url, sourceSha256: confirms.sourceSha256, adoptedOn: confirms.adoptedOn });
+            else skippedDecisions.push(`${newer.identifier}:ARERA_CONFIRMATION_DATE_NOT_FOUND`);
+          } else skippedDecisions.push(`${newer.identifier}:${newer.error}${newer.html === null ? "" : `:${lastConfirmationCheck}`}`);
         }
         break;
       } catch (error) {
@@ -1679,6 +1704,9 @@ export class AreraElectricityRegulatorySourceAdapter {
       if (!initialKnownCodes.has("UC3")) uc3SourceStrategy = "OFFICIAL_CARRY_FORWARD";
       if (!initialKnownCodes.has("UC6")) uc6SourceStrategy = "OFFICIAL_CARRY_FORWARD";
     }
+    // The newest confirming decision dates the values it confirms (unread is newest first).
+    const confirmation = confirmations[0];
+    if (confirmation) systemChargeRecords = systemChargeRecords.map((record) => confirmedFromDecision(record, confirmation));
     const knownCodes = new Set(systemChargeRecords.map((record) => record.componentCode));
     const missingComponentCodes = (["UC3", "UC6"] as const).filter((code) => !knownCodes.has(code));
     const allRecords = [...infrastructure.records, ...systemChargeRecords];

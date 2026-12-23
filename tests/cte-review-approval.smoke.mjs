@@ -23,9 +23,11 @@ const missing = cteApprovalGate({ documentType: "CTE", vector: "EE", fields: com
 assert.equal(missing.approvalReady, false);
 assert.ok(missing.blockers.some((item) => item.code === "REQUIRED_FIELD_MISSING" && item.label.toLowerCase().includes("fornitore")));
 const uncertain = cteApprovalGate({ documentType: "CTE", vector: "EE", fields: complete.map((item) => item.path === "pricing.spread.amount" ? { ...item, status: "UNCERTAIN", confidence: 0.55 } : item), candidate: validCandidate });
-// A value read from the document is taken as correct: low confidence alone no longer blocks approval (product decision).
-assert.equal(uncertain.blockers.some((item) => item.code === "REQUIRED_FIELD_UNCERTAIN"), false);
-assert.equal(uncertain.approvalReady, true);
+// Tony 22/12/2026 18:02Z (punto 6: «Vietato utilizzare nel calcolo corrispettivi estratti con incertezza non risolta»): an
+// economic value read with doubt blocks approval until it is confirmed on the PDF with Modifica (it replaces the earlier
+// product decision that low confidence alone did not block).
+assert.ok(uncertain.blockers.some((item) => item.code === "REQUIRED_FIELD_UNCERTAIN" && item.fieldKey === "pricing.spread.amount" && /Spread[^;]*lettura incerta/.test(item.label)));
+assert.equal(uncertain.approvalReady, false);
 const unclassified = cteApprovalGate({ documentType: "UNKNOWN", vector: "UNKNOWN", fields: [], candidate: null });
 assert.ok(unclassified.blockers.some((item) => item.code === "CLASSIFICATION_UNCONFIRMED"));
 assert.ok(unclassified.blockers.some((item) => item.code === "AUTHORITATIVE_CONTRACT_MISSING"));

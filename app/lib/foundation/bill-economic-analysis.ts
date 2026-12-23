@@ -64,7 +64,7 @@ export function billComponentLabel(line: { readonly classification: string; read
 
 const text = (value: string | number | null | undefined): string => value === null || value === undefined ? "" : String(value).trim();
 const CARRIED_OVER = /^(CREDITO_RIMANENTE|IMPORTI_CHE_SARANNO_ADDEBITATI)/;
-const QUOTA_TOTAL_KEY = /^QUOTA_(CONSUMI|PER_CONSUMI|PER_I_CONSUMI|ENERGIA|VARIABILE|FISSA|FISSA_E_QUOTA_POTENZA|FISSA_TOTALE|POTENZA)(_\d+)*$/;
+const QUOTA_TOTAL_KEY = /^QUOTA_(CONSUMI|PER_CONSUMI|PER_I_CONSUMI|ENERGIA|VARIABILE|FISSA|FISSA_E_QUOTA_POTENZA|FISSA_TOTALE|POTENZA)(_\d+)*(_MES[EI])?(_TOTALE.*)?$/;
 const keyOf = (value: string | null | undefined): string => text(value).toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 const numberFrom = (value: string | number | null | undefined): number | null => {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -87,6 +87,17 @@ export function classifyBillEconomicComponent(code: string | null | undefined, d
   // every view, never altre partite, bonus, canone or an unexplained difference. The bill names it: that name decides,
   // whatever code the reading stored (the reader keeps the stored code OTHER_CHARGE, which production also reads).
   if (c === "REACTIVE_ENERGY" || d.includes("REATTIV")) return "REACTIVE_ENERGY";
+  // Collaudo economico 23/12/2026: the extraordinary items are recognised by their own wording before any supply rule, so
+  // "Interessi di mora su fattura vendita energia" or "IVA su spese di sollecito" never become supply money.
+  const extraordinary = /INTERESSI_DI_MORA|(^|_)MORA(_|$)|SOLLECIT|RITARDATO_PAGAMENTO|MOROSIT|(^|_)CMOR(_|$)|PENAL|INDENNIZZ|INSOLUT|IMPAGAT|(SPESE|COSTO|COMMISSIONE)_(PER_)?(RID|SDD)|DEPOSITO_CAUZIONALE/.test(d) && !/^(TIDE|.*_TIDE_)/.test(d);
+  if (extraordinary && (["VAT", "IVA"].includes(c) || /(^|_)IVA(_|$)/.test(d))) return "ALTRE_PARTITE";
+  if (extraordinary && (d.includes("IMPORTO_INSOLUTO") || d.includes("SALDO_PRECEDENTE") || ["PRIOR_BALANCE", "PREVIOUS_BALANCE", "OUTSTANDING_AMOUNT"].includes(c))) return "PRIOR_BALANCE";
+  if (extraordinary && (/MOROSIT|(^|_)CMOR(_|$)/.test(d) || c === "CMOR")) return "CMOR";
+  if (extraordinary && /INTERESSI_DI_MORA|(^|_)MORA(_|$)|SOLLECIT|RITARDATO_PAGAMENTO/.test(d)) return "INTERESSI_MORA";
+  if (extraordinary) return "ALTRE_PARTITE";
+  // The quadro sintetico's "di cui spesa per la vendita" written without "di energia elettrica" (BPower 065319E) is the same
+  // seller summary as the longer wording, never an "altra partita".
+  if (/^QUOTA_.*_DI_CUI_SPESA_PER_LA_VENDITA$/.test(d)) return "SELLER_ENERGY_FEE";
   if (["PUN", "PUN_SINGLE", "PUN_F1", "PUN_F2", "PUN_F3", "ENERGY_INDEX", "PUN_APPLICATO"].includes(c) || d.includes("PUN")) return "ENERGY_INDEX";
   if (["SPREAD", "SELLER_SPREAD", "ENERGY_SPREAD"].includes(c) || d.includes("SPREAD")) return "ENERGY_SPREAD";
   // Tony (30/10, bolletta Plenitude Trend Business Luce Base: "credo che la lettura non è stata fatta"): the elementi di

@@ -1,3 +1,6 @@
+import type { OfferExcise } from "./offer-excise.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { invoiceReconciliation } from "./bill-reconciliation.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { amountToken } from "../foundation/amount-token.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -45,6 +48,8 @@ export interface QuoteReceipt {
   readonly summaryDetail?: SummaryDetailComparison;
   /** Bill items left out of the comparison (prior-period adjustments, late-payment interest, deposits, TV licence...). */
   readonly excluded?: readonly { readonly label: string; readonly amount: number }[];
+  /** Lines of the bill the analysis could not classify: neither compared nor excluded, named so the reconciliation shows them. */
+  readonly unclassified?: readonly { readonly label: string; readonly amount: number }[];
   /** Tony (3/11, Atlante delle voci): charges the CTE does not make determinable (losses, dispatching, capacity). While any
    *  is listed the offer total is not definitive and is shown as such. */
   readonly undetermined?: readonly string[];
@@ -54,6 +59,9 @@ export interface QuoteReceipt {
   /** Tony (18/12/2026, motore GAS): mandatory charges no official source in the archive makes determinable for this offer, each
    *  with its reason. While any is listed the saving is «Confronto non determinabile». Set for gas only. */
   readonly officialMissing?: readonly string[];
+  /** Collaudo economico 23/12/2026 (D8): the bill's excise against the one computed by law for the same supply. A difference is
+   *  a competitor anomaly: shown, never used to change the bill's amounts. */
+  readonly exciseCheck?: { readonly bill: number | null; readonly computed: number; readonly difference: number | null; readonly source: string };
 }
 /** NOT_VERIFIABLE (Tony 19/11/2026): the bill's amount is not printed on its own but derived by difference from an aggregate
  *  of the quadro sintetico, so it is never compared with ARERA as if it were billed; the gap per quota is only exposed. */
@@ -102,6 +110,11 @@ export interface QuoteReceiptInput {
   /** Transport printed apart in the bill (its printed components), when the bill column can only derive it from the sintetica:
    *  the ARERA check is then made on this printed amount (Tony 19/11/2026). */
   readonly printedNetwork?: number | null;
+  /** Tony 15/11/2026 («Accise calcolate autonomamente, mai dalla fattura»), collaudo economico 23/12/2026 (D8): the offer's
+   *  excise computed from the law on the simulated supply (offer-excise.ts). When given, the offer's taxes are that excise plus
+   *  IVA; when it is not determinable the offer's taxes are only a reference and the saving is not final. Left out only by
+   *  callers without the supply data (older tests), which keep the bill-based estimate. */
+  readonly offerExcise?: OfferExcise | null;
   /** The company's commercial discount for quotes costing slightly more than the bill (Tony, 1/11). */
   readonly commercialDiscount?: Pick<CommercialDiscountPolicy, "enabled" | "maxGapPercent" | "targetSavingPercent"> | null;
 }
@@ -207,7 +220,8 @@ function officialCheck(bill: number | null, components: readonly QuoteReceiptOff
   const official = cents(components.reduce((total, component) => total + signed(component), 0));
   if (bill === null) return { status: "NOT_AVAILABLE", official, difference: null, reason: "importo non letto in bolletta" };
   const difference = cents(bill - official);
-  return Math.abs(difference) <= 0.01 * components.length + 1e-9 ? { status: "VERIFIED", official, difference, reason: null } : { status: "DIFFERENCE", official, difference, reason: null };
+  // Tony 22/12/2026 18:02Z (regola 5): a non-zero gap within the cents of rounding stays visible with its documented cause.
+  return Math.abs(difference) <= 0.01 * components.length + 1e-9 ? { status: "VERIFIED", official, difference, reason: difference === 0 ? null : `scostamento di ${difference.toFixed(2).replace(".", ",")} € dovuto all'arrotondamento al centesimo di ${components.length} righe della bolletta` } : { status: "DIFFERENCE", official, difference, reason: null };
 }
 
 // Why the ARERA transport/system tables could not be applied (engine warning OFFICIAL_VALUE_MISSING:REGULATED:<code>).
@@ -216,6 +230,9 @@ function regulatedUnavailable(input: QuoteReceiptInput): string {
   const name = (component: string) => ({ UC3: "UC3", UC6: "UC6", ARIM: "ARIM", ASOS: "ASOS", DISPATCHING_TOTAL: "dispacciamento", NETWORK_FIXED: "trasporto quota fissa", NETWORK_POWER: "trasporto quota potenza", NETWORK_ENERGY: "trasporto quota energia", METERING_FIXED: "misura", TRANSMISSION_ENERGY: "trasmissione" } as Record<string, string>)[component] ?? component;
   const gap = code.match(/^TIMELINE_GAP_(.+?)_((?:DOMESTIC|NON_DOMESTIC)_.+)$/);
   if (gap) return `valori ARERA di ${name(gap[1])} non in archivio per tutto il periodo fatturato (${gap[2]}): va eseguito l'aggiornamento ARERA`;
+  // Tony 22/12/2026 18:02Z (punto 9): the archived value is proven only up to its last recorded resolution.
+  const unverified = code.match(/^TIMELINE_UNVERIFIED_(.+?)_((?:DOMESTIC|NON_DOMESTIC)_.+)$/);
+  if (unverified) return `valori ARERA di ${name(unverified[1])} senza applicabilità verificabile per il periodo fatturato (${unverified[2]}): l'archivio li documenta fino all'ultimo trimestre confermato, serve la delibera ARERA del periodo`;
   const overlap = code.match(/^TIMELINE_OVERLAP_(.+?)_((?:DOMESTIC|NON_DOMESTIC)_.+)$/);
   if (overlap) return `valori ARERA di ${name(overlap[1])} sovrapposti nel periodo (${overlap[2]}): l'archivio ARERA va corretto`;
   if (code.startsWith("ASOS_CLASS_UNKNOWN_")) return "classe di agevolazione ASOS non indicata in bolletta";
@@ -298,6 +315,12 @@ const bonusOf = (input: QuoteReceiptInput): number => sumKnown((input.analysis?.
 // spesa per la vendita, in the bill column only.
 const isCts = (line: BillLine): boolean => line.classification !== "RICALCOLI" && /\bCTS\b|corrispettivo tariffario specifico/i.test(`${line.description} ${line.rawDescription ?? ""}`);
 const sellerExtras = (input: QuoteReceiptInput): readonly BillLine[] => otherItems(input).filter(isCts);
+/** The extraordinary items the comparison leaves out (Tony: interessi, penali, CMOR, insoluti, solleciti, RID), with the
+ *  bill's other non-supply items (canone, deposito, servizi aggiuntivi, restituzioni). */
+/** Audit 23/12/2026: the quadro sintetico's own quota totals («Quota fissa e Quota potenza – 1 mese») restate money already
+ *  compared: they are neither excluded items nor unclassified lines. */
+const SUMMARY_CLASSES: ReadonlySet<string> = new Set(["QUOTA_TOTAL", "BILL_TOTAL", "AMOUNT_DUE", "TAX_SUBTOTAL"]);
+const EXCLUDED_CLASSES: ReadonlySet<string> = new Set(["INTERESSI_MORA", "CMOR", "ADMINISTRATIVE_FEES", "ALTRE_PARTITE", "SERVIZI_AGGIUNTIVI", "RESTITUZIONI", "ADDEBITI", "ACCREDITI", "CANONE_RAI", "DELIVERY_DISCOUNT", "PRIOR_BALANCE"]);
 
 // Charges the bill and the CTE both name, so each one is compared on its own line and never hidden in an aggregate (Tony, 26/10).
 const DETAIL_LABEL: Readonly<Record<string, string>> = {
@@ -713,8 +736,27 @@ export const GAS_OFFICIAL_MISSING: readonly string[] = [
   "spesa per la rete e gli oneri generali di sistema del gas (tariffe ARERA di distribuzione, misura, trasporto e oneri dell'ambito tariffario del PdR non in archivio: riportati gli importi della bolletta solo come riferimento)",
   "accise e addizionale regionale sul gas (aliquote per scaglione di consumo e regione non calcolate dal motore: riportate quelle della bolletta solo come riferimento)",
 ];
+/** Audit 23/12/2026 (Tony 18/11: «Mai 22% automatico»): when the bill prints no IVA rate and the operator chose none, the rate
+ *  used for the offer is only an estimate: the offer's taxes are not determinable and the saving is not final. */
+/** Collaudo economico 23/12/2026 (D8, Tony 15/11): the offer's excise could not be computed by law. */
+/** Collaudo economico 23/12/2026 (D4): bill lines outside the comparison that are neither compared nor excluded. */
+export const COMPARISON_BASE_INCOMPLETE = "base del confronto incompleta: voci della bolletta non classificate, fuori dal confronto";
+export const OFFER_EXCISE_MISSING = "accise dell'offerta";
+export const VAT_RATE_NOT_PRINTED = "IVA dell'offerta (aliquota non esposta in bolletta: va indicata dall'operatore, mai applicata in automatico)";
 function gasOfficialMissing(input: QuoteReceiptInput, receipt: QuoteReceipt): QuoteReceipt {
-  if (input.vector === "GAS") return { ...receipt, officialMissing: GAS_OFFICIAL_MISSING };
+  // Collaudo economico 23/12/2026 (D4, Axpo: «Quota per consumi – totale 198 €» not classified, saving shown as determined on
+  // 118,77 of 314,08 €). Lines the analysis could not classify that stay outside the compared amounts make the comparison base
+  // incomplete: the saving is not final and the lines are named. Lines already inside a total that reconciles do not block.
+  const printedTotal = input.analysis?.totals?.billTotal ?? null;
+  const reconciliation = receipt.status === "COMPLETE" && receipt.unclassified?.length ? invoiceReconciliation(receipt.currentTotal, receipt.excluded ?? [], printedTotal, receipt.unclassified) : null;
+  // Outside the compared amounts: counting them brings the compared base closer to the printed total (Axpo 118,77 + 198 against
+  // 314,08). Enel (perequativi already inside a compared total equal to the printed one, canone outside it) is not this case.
+  const unclassifiedSum = (receipt.unclassified ?? []).reduce((total, item) => total + item.amount, 0);
+  const outsideCompared = reconciliation !== null && Math.abs(reconciliation.gap - unclassifiedSum) < Math.abs(reconciliation.gap);
+  if (reconciliation?.status === "NON_RICONCILIATA" && outsideCompared) receipt = { ...receipt, officialMissing: [...(receipt.officialMissing ?? []), `${COMPARISON_BASE_INCOMPLETE} (${receipt.unclassified!.map((item) => `${item.label} ${item.amount.toFixed(2).replace(".", ",")} €`).join("; ")})`] };
+  if (receipt.vatRateEstimated) receipt = { ...receipt, officialMissing: [...(receipt.officialMissing ?? []), VAT_RATE_NOT_PRINTED] };
+  if (input.vector === "EE" && input.offerExcise?.status === "NOT_DETERMINABLE" && receipt.status === "COMPLETE") receipt = { ...receipt, officialMissing: [...(receipt.officialMissing ?? []), `${OFFER_EXCISE_MISSING} (${input.offerExcise.reason}: riportate quelle della bolletta solo come riferimento)`] };
+  if (input.vector === "GAS") return { ...receipt, officialMissing: [...GAS_OFFICIAL_MISSING, ...(receipt.vatRateEstimated ? [VAT_RATE_NOT_PRINTED] : [])] };
   // Tony (5/11 e 24/11/2026, decisione B; collaudo 22/12/2026): network and oneri come only from the ARERA tables of the
   // period. When the engine could not apply them, the offer column repeats the bill's amounts only as a reference: the
   // saving is provisional on the screen too, as the server already says (comparison-facts.ts, OFFICIAL_VALUE_MISSING).
@@ -737,8 +779,12 @@ function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {
   const recalculations = otherItems(input).filter((line) => line.classification === "RICALCOLI");
   const excluded = [
     ...(recalculations.length ? [{ label: "Ricalcoli e conguagli dei mesi precedenti", amount: cents(recalculations.reduce((total, line) => total + (amountOf(line.amount) ?? 0), 0)) }] : []),
-    ...otherItems(input).filter((line) => !isCts(line) && line.classification !== "RICALCOLI" && line.classification !== "BONUS").map((line) => ({ label: billComponentLabel(line), amount: amountOf(line.amount) ?? 0 })),
+    // Collaudo economico 23/12/2026: only the bill's extraordinary items are «partite escluse». A line the analysis cannot
+    // classify, a Terna reference or a quota total is not an excluded item: it stays visible as unclassified and the
+    // reconciliation says so, never presented to the customer as a legitimate exclusion.
+    ...otherItems(input).filter((line) => EXCLUDED_CLASSES.has(line.classification) && !isCts(line) && Math.abs(amountOf(line.amount) ?? 0) >= 0.005).map((line) => ({ label: billComponentLabel(line), amount: amountOf(line.amount) ?? 0 })),
   ];
+  const unclassified = otherItems(input).filter((line) => !EXCLUDED_CLASSES.has(line.classification) && !SUMMARY_CLASSES.has(line.classification) && line.classification !== "RICALCOLI" && line.classification !== "BONUS" && !isCts(line) && Math.abs(amountOf(line.amount) ?? 0) >= 0.005).map((line) => ({ label: billComponentLabel(line), amount: amountOf(line.amount) ?? 0 }));
   const officialNetwork = officialOf(input, "NETWORK");
   const officialSystem = officialOf(input, "SYSTEM");
   const hasOfficial = officialNetwork.length + officialSystem.length > 0;
@@ -764,9 +810,10 @@ function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {
   const offerSystem = hasOfficial ? check.SYSTEM.official ?? 0 : system;
   const printedRate = input.analysis ? billVatRate(input.analysis) : null;
   const vatRate = printedRate ?? (input.domestic && input.vector === "EE" ? 0.1 : 0.22);
-  // Tony (3/11): "busines sempre 22 con possibilita di variarla al 10 se rientra nelle categorie previste". A business offer
-  // is priced at 22% whatever the bill shows; the operator lowers it only for an eligible customer.
-  const chosenRate = input.offerVatRate ?? (input.domestic ? null : 0.22);
+  // Tony 18/11 (regola IVA definitiva, supera il 3/11 «busines sempre 22»): «Simulazione commerciale = inizialmente stessa
+  // configurazione IVA della bolletta … Mai 22% automatico per mancanza di dichiarazione». Collaudo economico 23/12/2026: the bill's
+  // printed rate, unless the operator chooses another one for the customer.
+  const chosenRate = input.offerVatRate ?? null;
   const exciseLines = sumKnown((input.analysis?.components ?? []).filter((line) => line.classification === "ACCISE" && !line.aggregate).map((line) => amountOf(line.amount)));
   // Tony (29/10, fattura dettagliata BPower): the detailed bill lists the charges with their IVA rate but no IVA amount. Its
   // taxes are then the excise only, and the bill's IVA is the rate on the same taxable amount, as for the new offer.
@@ -782,9 +829,14 @@ function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {
   const excise = !taxesIncluded ? null : exciseLines ?? Math.max(0, cents((currentTaxes - (currentEnergy + (network ?? 0) + (system ?? 0) + bonusTotal) * vatRate) / (1 + vatRate)));
   // The bill's own rate keeps the bill's VAT and moves it only with the supply cost, as before.
   const supplyDelta = taxesIncluded ? offerEnergy + (offerNetwork ?? 0) + (offerSystem ?? 0) - (currentEnergy + (network ?? 0) + (system ?? 0)) : 0;
-  const offerTaxes = !taxesIncluded ? null : chosenRate === null || excise === null || Math.abs(chosenRate - vatRate) < 0.0001
-    ? cents(currentTaxes + supplyDelta * vatRate)
-    : cents(excise + (offerEnergy + (offerNetwork ?? 0) + (offerSystem ?? 0) + bonusTotal + excise) * chosenRate);
+  const lawExcise = input.vector === "EE" && input.offerExcise?.status === "DETERMINED" ? input.offerExcise.amount : null;
+  const offerTaxes = !taxesIncluded ? null
+    // D8: the offer's own excise by law, plus IVA on supply and excise (art. 13 DPR 633/1972 base), at the offer's rate.
+    : lawExcise !== null ? cents(lawExcise + (offerEnergy + (offerNetwork ?? 0) + (offerSystem ?? 0) + bonusTotal + lawExcise) * (chosenRate ?? vatRate))
+    : chosenRate === null || excise === null || Math.abs(chosenRate - vatRate) < 0.0001
+      ? cents(currentTaxes + supplyDelta * vatRate)
+      : cents(excise + (offerEnergy + (offerNetwork ?? 0) + (offerSystem ?? 0) + bonusTotal + excise) * chosenRate);
+  const exciseCheck = lawExcise !== null && input.offerExcise?.status === "DETERMINED" ? { bill: exciseLines, computed: lawExcise, difference: exciseLines === null ? null : cents(exciseLines - lawExcise), source: input.offerExcise.source } : null;
   const rows: QuoteReceiptRow[] = [
     // Voci di spesa as the bill names them from 1/4/2026 (delibera 386/2025 art. 4.1.b, 315/2024; Tony, 29/10).
     { key: "ENERGY", label: input.vector === "EE" ? "Spesa per la vendita di energia elettrica" : "Spesa per la vendita di gas naturale", current: currentEnergy, offer: offerEnergy },
@@ -798,13 +850,13 @@ function buildReceipt(input: QuoteReceiptInput): QuoteReceipt {
   const oneOffTaxes = taxesIncluded ? cents(oneOffNet * (chosenRate ?? vatRate)) : 0;
   const oneOff = Math.abs(oneOffNet) >= 0.005 ? { net: oneOffNet, taxes: oneOffTaxes, total: cents(oneOffNet + oneOffTaxes) } : null;
   if (currentEnergy === null) {
-    return { status: "OFFER_ONLY", rows: withBta6PowerMissing(input, withDetails(input, rows, false)), currentTotal: null, offerTotal: null, savings: null, savingsPercent: null, taxesIncluded: false, vatRate: null, vatRateEstimated: false, validUntil: input.validUntil, quotas: quotasOf(input, null, offerEnergy, network, system, null, null, offerNetwork, offerSystem), officialCheck: check, excluded, undetermined: undeterminedOf(input), oneOff: oneOff && { ...oneOff, taxes: 0, total: oneOff.net } };
+    return { status: "OFFER_ONLY", rows: withBta6PowerMissing(input, withDetails(input, rows, false)), currentTotal: null, offerTotal: null, savings: null, savingsPercent: null, taxesIncluded: false, vatRate: null, vatRateEstimated: false, validUntil: input.validUntil, quotas: quotasOf(input, null, offerEnergy, network, system, null, null, offerNetwork, offerSystem), officialCheck: check, excluded, ...(unclassified.length ? { unclassified } : {}), undetermined: undeterminedOf(input), oneOff: oneOff && { ...oneOff, taxes: 0, total: oneOff.net } };
   }
   const currentTotal = cents(currentEnergy + (network ?? 0) + (system ?? 0) + bonusShown + (taxesIncluded ? currentTaxes : 0));
   const offerTotal = cents(offerEnergy + (offerNetwork ?? 0) + (offerSystem ?? 0) + bonusShown + (offerTaxes ?? 0));
   const savings = cents(currentTotal - offerTotal);
   const savingsPercent = currentTotal > 0 ? Math.round((savings / currentTotal) * 1000) / 10 : null;
-  return { status: "COMPLETE", rows: withBta6PowerMissing(input, withDetails(input, rows, true)), currentTotal, offerTotal, savings, savingsPercent, taxesIncluded, vatRate: taxesIncluded ? chosenRate ?? vatRate : null, vatRateEstimated: taxesIncluded && chosenRate === null && printedRate === null, billVatRate: taxesIncluded ? vatRate : null, validUntil: input.validUntil, quotas: quotasOf(input, currentEnergy, offerEnergy, network, system, taxesIncluded ? currentTaxes : null, offerTaxes, offerNetwork, offerSystem), officialCheck: check, excluded, undetermined: undeterminedOf(input), oneOff };
+  return { status: "COMPLETE", rows: withBta6PowerMissing(input, withDetails(input, rows, true)), currentTotal, offerTotal, savings, savingsPercent, taxesIncluded, vatRate: taxesIncluded ? chosenRate ?? vatRate : null, vatRateEstimated: taxesIncluded && chosenRate === null && printedRate === null, billVatRate: taxesIncluded ? vatRate : null, validUntil: input.validUntil, quotas: quotasOf(input, currentEnergy, offerEnergy, network, system, taxesIncluded ? currentTaxes : null, offerTaxes, offerNetwork, offerSystem), officialCheck: check, excluded, ...(unclassified.length ? { unclassified } : {}), ...(exciseCheck ? { exciseCheck } : {}), undetermined: undeterminedOf(input), oneOff };
 }
 
 /**
@@ -878,12 +930,30 @@ export function reconcileSellerFixed(details: readonly QuoteReceiptDetail[]): re
 
 /** Tony (16/11/2026): internal tolerance of a same-CTE recalculation, as a share of the bill total. */
 export const SAME_CTE_TOLERANCE_PERCENT = 1;
-/** Headline of a same-CTE comparison: within tolerance it is a recalculation gap; beyond it, a gap to check, never by itself a
- *  claim that the supplier billed more than due (only a contractual difference proven line by line says that). */
-export function sameCteHeadline(savingsPercent: number | null): string {
-  return savingsPercent !== null && Math.abs(savingsPercent) <= SAME_CTE_TOLERANCE_PERCENT
-    ? "Stessa CTE — scostamento di ricalcolo entro tolleranza"
-    : "Stessa CTE della bolletta — scostamento tra bolletta e ricalcolo da verificare voce per voce";
+/** Headline of a same-CTE comparison. Tony 22/12/2026 18:02Z (protocollo di affidabilità, regola 5: «Gli scostamenti devono
+ *  restare visibili e quantificati, distinguendo arrotondamenti documentati, dati mancanti e contraddizioni»): the gap is named
+ *  by its cause, from the line-by-line differences, never only «entro tolleranza». The 1% of 16/11 only says that a gap made
+ *  of documented roundings is accepted; it never hides a missing datum or a contractual difference. Never by itself a claim
+ *  that the supplier billed more than due. */
+export type SameCteGapCause = "NESSUNO" | "ARROTONDAMENTI_DOCUMENTATI" | "DATI_MANCANTI" | "DIFFERENZE_DA_VERIFICARE";
+export function sameCteGapCause(savingsPercent: number | null, differences?: readonly SameOfferDifference[]): SameCteGapCause {
+  const gap = savingsPercent !== null && Math.abs(savingsPercent) > 0;
+  // Without the line-by-line comparison nothing documents the gap: it is never called a rounding.
+  if (differences === undefined) return gap ? "DIFFERENZE_DA_VERIFICARE" : "NESSUNO";
+  const open = differences.filter((item) => !item.accepted && !item.consequence);
+  if (open.some((item) => item.difference === null)) return "DATI_MANCANTI";
+  if (open.length) return "DIFFERENZE_DA_VERIFICARE";
+  if (differences.length) return "ARROTONDAMENTI_DOCUMENTATI";
+  // Every line within the cent: the gap is the rounding of the lines, documented by the comparison itself.
+  return gap ? (Math.abs(savingsPercent!) <= SAME_CTE_TOLERANCE_PERCENT ? "ARROTONDAMENTI_DOCUMENTATI" : "DIFFERENZE_DA_VERIFICARE") : "NESSUNO";
+}
+export function sameCteHeadline(savingsPercent: number | null, differences?: readonly SameOfferDifference[]): string {
+  const percent = savingsPercent === null ? "" : ` (${Math.abs(savingsPercent).toFixed(2).replace(".", ",")}% del totale)`;
+  const cause = sameCteGapCause(savingsPercent, differences);
+  if (cause === "NESSUNO") return "Stessa CTE — nessuno scostamento tra bolletta e ricalcolo";
+  if (cause === "ARROTONDAMENTI_DOCUMENTATI") return `Stessa CTE — scostamento${percent} dovuto ad arrotondamenti documentati voce per voce`;
+  if (cause === "DATI_MANCANTI") return `Stessa CTE — scostamento${percent} non determinabile: mancano dati, indicati voce per voce`;
+  return `Stessa CTE della bolletta — scostamento${percent} da verificare voce per voce`;
 }
 
 /** One charge that differs when the bill was issued with the very CTE being simulated. */

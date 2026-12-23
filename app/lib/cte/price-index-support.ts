@@ -1,4 +1,4 @@
-import { PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../market/pun-index-source";
+import { AUTHORIZED_PUN_INDEX_SOURCES, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../market/pun-index-source";
 
 /**
  * Tony (17/12/2026): a CTE whose energy price is indexed to the parameter of art. 5.2 of ARERA deliberation 300/05 (GME «PUNop»)
@@ -22,6 +22,9 @@ const PUNOP_REFERENCE = [
  * when its text defines the index per time band (monthly average for each band, or the PUN of F1/F2/F3). Any other PUN reference
  * (PUN Index GME without a band definition, monthly, single-rate or hourly PUN) needs the monthly PUN Index, whose source is not
  * configured: the CTE is «non determinabile», never calculated on the bands or on the 300/05 parameter in its place.
+ * Tony (23/12/2026): the source is now the GME Newsletter, Tabella 1 (AUTHORIZED_PUN_INDEX_SOURCES). Such a CTE is calculated on
+ * the monthly PUN Index of each month on all its kWh (requiresMonthlyPunIndex), and on nothing else: without the documented
+ * monthly value of a month the calculation stops (MARKET_MONTHLY_PUN_MISSING), never on the bands.
  */
 const PUN_BAND_DEFINITION = [
   /per\s+ciascuna\s+fascia\s+orari/i,
@@ -34,12 +37,19 @@ const indexedOnPun = (contract: unknown): boolean => {
   return pricing?.mode === "INDEXED" && pricing.reference === "PUN";
 };
 
+/** Whether the CTE is indexed to the monthly PUN Index GME (PUN without a per-band definition). */
+export function requiresMonthlyPunIndex(contract: unknown): boolean {
+  let text: string;
+  try { text = JSON.stringify(contract) ?? ""; } catch { return false; }
+  return indexedOnPun(contract) && !PUNOP_REFERENCE.some((pattern) => pattern.test(text)) && !PUN_BAND_DEFINITION.some((pattern) => pattern.test(text));
+}
+
 /** The unsupported index the CTE refers to, or null when its index is one the engine supports. */
 export function unsupportedPriceIndex(contract: unknown): "PUNOP_300_05" | typeof PUN_INDEX_SOURCE_NOT_CONFIGURED | null {
   let text: string;
   try { text = JSON.stringify(contract) ?? ""; } catch { return "PUNOP_300_05"; }
   if (PUNOP_REFERENCE.some((pattern) => pattern.test(text))) return "PUNOP_300_05";
-  if (indexedOnPun(contract) && !PUN_BAND_DEFINITION.some((pattern) => pattern.test(text))) return PUN_INDEX_SOURCE_NOT_CONFIGURED;
+  if (AUTHORIZED_PUN_INDEX_SOURCES.length === 0 && indexedOnPun(contract) && !PUN_BAND_DEFINITION.some((pattern) => pattern.test(text))) return PUN_INDEX_SOURCE_NOT_CONFIGURED;
   return null;
 }
 /** The calculation code for an unsupported index. */

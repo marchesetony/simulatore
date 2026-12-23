@@ -122,7 +122,9 @@ console.log("BTA6_POWER_CHECKS=PASS");
 const tenantId = "tenant_bta6-monthly";
 const scope = "NON_DOMESTIC_BT_BTA6";
 const sourceReference = "https://www.arera.it/fileadmin/allegati/docs/26/227-2026-R-com-TABELLE.xlsx";
-const record = (componentCode, normalizedUnit, value, regulatoryVariant, effectiveFrom = "2026-07-01", effectiveTo = null) => createRegulatoryValue({ tenantId, sourceType: "OFFICIAL_ATTACHMENT", sourceReference, officialIdentifier: "227/2026/R/com", publicationDate: "2026-06-25", retrievedAt: "2026-09-07T00:00:00Z", effectiveFrom, effectiveTo, componentCode, customerScope: scope, ...(regulatoryVariant ? { regulatoryVariant } : {}), originalValue: value, originalUnit: normalizedUnit, applicationBasis: "BTA6 monthly power test fixture", sourceSha256: "e".repeat(64) });
+// Tony 22/12/2026 18:02Z, punto 9: a value archived without an end date applies only to the quarters its resolutions prove;
+// the fixture states the period its values apply to (until 31/12/2026).
+const record = (componentCode, normalizedUnit, value, regulatoryVariant, effectiveFrom = "2026-07-01", effectiveTo = "2027-01-01") => createRegulatoryValue({ tenantId, sourceType: "OFFICIAL_ATTACHMENT", sourceReference, officialIdentifier: "227/2026/R/com", publicationDate: "2026-06-25", retrievedAt: "2026-09-07T00:00:00Z", effectiveFrom, effectiveTo, componentCode, customerScope: scope, ...(regulatoryVariant ? { regulatoryVariant } : {}), originalValue: value, originalUnit: normalizedUnit, applicationBasis: "BTA6 monthly power test fixture", sourceSha256: "e".repeat(64) });
 // NETWORK_POWER 10 €/kW/anno until 30/9, 12 €/kW/anno from 1/10 (a tariff segment boundary inside the bill).
 const records = [
   record("NETWORK_FIXED", "EUR/POD/YEAR", 5), record("NETWORK_POWER", "EUR/KW/YEAR", 10, undefined, "2026-07-01", "2026-10-01"), record("NETWORK_POWER", "EUR/KW/YEAR", 12, undefined, "2026-10-01"),

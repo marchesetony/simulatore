@@ -182,7 +182,10 @@ assert.equal(billComponentLabel(unknownLine), "Voce mai vista (voce non classifi
 assert.equal(unknown.totals.reactiveEnergyTotal, 5.48);
 assert.equal(unknown.totals.otherItemsTotal, 2, "the unknown line alone is in the other items");
 const unknownReceipt = buildQuoteReceipt({ vector: "EE", offerSupplyCost: 0, analysis: unknown, domestic: false, validUntil: null, offerComponents: [] });
-assert.deepEqual(unknownReceipt.excluded, [{ label: "Voce mai vista (voce non classificata)", amount: 2 }], "the unknown line is left out of the comparison and said unknown");
+// Collaudo economico 23/12/2026 (Tony 23/12 punto 5: only interessi, penali, CMOR, insoluti and related charges are excluded):
+// an unknown line is not an «excluded item»; it stays out of the comparison as unclassified and the reconciliation names it.
+assert.deepEqual(unknownReceipt.excluded, [], "an unknown line is never presented as a legitimate exclusion");
+assert.deepEqual(unknownReceipt.unclassified, [{ label: "Voce mai vista (voce non classificata)", amount: 2 }], "the unknown line is left out of the comparison and said unknown");
 assert.equal(unknownReceipt.quotas.find((item) => item.key === "REACTIVE")?.offer, 5.48, "the identified line keeps its own quota");
 
 // 6. No double counting: the 5,48 € is once in the analysis, once in the scontrino, never inside rete e trasporto or altre partite.

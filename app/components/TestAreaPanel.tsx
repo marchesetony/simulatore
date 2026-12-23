@@ -100,7 +100,7 @@ function TestAreaOfficialRefresh() {
 
 /**
  * Tony (15/12/2026, «Prova a vuoto PUN»): asks the official data service, from the server, to read the F1/F2/F3 bands and the
- * PUNop 300/05 for the Area di Prova. The PUN Index GME has no authorised source (Tony 17/12/2026): «Fonte non configurata».
+ * PUNop 300/05 for the Area di Prova, and (Tony 23/12/2026) the PUN Index GME from the Newsletter GME, Tabella 1, as its own series.
  * The service fixes the destination and never publishes in the dry run: the panel shows months, documents and values.
  */
 type PunReading = { readonly month: string; readonly state: string; readonly monthly: { readonly value: number; readonly newsletter: string | null; readonly url: string } | null; readonly bands: { readonly f1: number; readonly f2: number; readonly f3: number; readonly url: string } | null; readonly punop?: { readonly value: number | null; readonly label: string | null; readonly url: string | null; readonly errors: readonly string[] } | null; readonly errors: readonly string[] };
@@ -115,15 +115,15 @@ function PunTable({ months }: { readonly months: readonly PunReading[] }) {
     <div className="gme-table-scroll" role="region" aria-label="Valori GME letti" tabIndex={0}>
       <table className="gme-table">
         <thead>
-          <tr><th scope="col" rowSpan={2}>Mese</th><th scope="colgroup" colSpan={4} className="gme-unit">Prezzi in €/MWh</th><th scope="col" rowSpan={2}>Stato</th></tr>
-          <tr><th scope="col" className="num">F1</th><th scope="col" className="num">F2</th><th scope="col" className="num">F3</th><th scope="col" className="num">PUNop 300/05</th></tr>
+          <tr><th scope="col" rowSpan={2}>Mese</th><th scope="colgroup" colSpan={5} className="gme-unit">Prezzi in €/MWh</th><th scope="col" rowSpan={2}>Stato</th></tr>
+          <tr><th scope="col" className="num">F1</th><th scope="col" className="num">F2</th><th scope="col" className="num">F3</th><th scope="col" className="num">PUN Index GME</th><th scope="col" className="num">PUNop 300/05</th></tr>
         </thead>
         <tbody>
-          {rows.map((row) => <tr key={row.month}><th scope="row">{row.monthLabel}</th><td className="num">{row.f1}</td><td className="num">{row.f2}</td><td className="num">{row.f3}</td><td className="num">{row.punop}</td><td><span className="gme-status" data-status={row.status}>{row.status}</span></td></tr>)}
+          {rows.map((row) => <tr key={row.month}><th scope="row">{row.monthLabel}</th><td className="num">{row.f1}</td><td className="num">{row.f2}</td><td className="num">{row.f3}</td><td className="num">{row.punIndex}</td><td className="num">{row.punop}</td><td><span className="gme-status" data-status={row.status}>{row.status}</span></td></tr>)}
         </tbody>
       </table>
     </div>
-    <p className="gme-note">PUN Index GME: fonte non configurata</p>
+    <p className="gme-note">PUN Index GME: Newsletter GME, Tabella 1 (serie distinta da F1/F2/F3 e PUNop)</p>
     <details className="gme-sources">
       <summary>Documenti ufficiali e provenienza</summary>
       <ul className="plain-list">
@@ -146,7 +146,7 @@ function TestAreaPunDryRun() {
   const published = result?.mode === "PUBLISH";
   return <div className="test-area-refresh">
     <h4>Prova a vuoto PUN (servizio dati ufficiali)</h4>
-    <p>Il servizio dati ufficiali legge dai documenti GME i prezzi F1/F2/F3 («Prezzo medio per fasce») e, come serie separata, il parametro PUNop della delibera ARERA 300/05 («Prezzo medio delibera 300/05»), solo per l&apos;Area di Prova, e mostra cosa pubblicherebbe. Il PUN Index GME mensile risulta «Fonte non configurata». È sempre una prova: non scrive valori PUN, documenti né approvazioni, nemmeno con l&apos;interruttore di pubblicazione attivo; registra solo il proprio rapporto di esecuzione.</p>
+    <p>Il servizio dati ufficiali legge dai documenti GME i prezzi F1/F2/F3 («Prezzo medio per fasce») e, come serie separata, il parametro PUNop della delibera ARERA 300/05 («Prezzo medio delibera 300/05»), solo per l&apos;Area di Prova, e mostra cosa pubblicherebbe. Il PUN Index GME mensile si legge, come serie distinta, dalla Tabella 1 della Newsletter GME. È sempre una prova: non scrive valori PUN, documenti né approvazioni, nemmeno con l&apos;interruttore di pubblicazione attivo; registra solo il proprio rapporto di esecuzione.</p>
     <div className="button-row"><button className="button secondary" type="button" disabled={running} onClick={() => void start()}>{running ? "Prova in corso" : "Prova a vuoto PUN"}</button></div>
     {failure ? <p className="warning-text" role="alert">{failure}</p> : null}
     {result ? <div>
@@ -160,7 +160,7 @@ function TestAreaPunDryRun() {
 
 /**
  * Tony (17/12/2026, «Pubblica PUN nell'Area di Prova»): a separate command, offered only after a dry run. It shows the destination,
- * the months the service would publish (F1/F2/F3 documented; Tony 17/12/2026: the PUN Index is «Fonte non configurata») with their series, the months that stay unpublished, and
+ * the months the service would publish (F1/F2/F3 documented; the PUN Index GME from the Newsletter, Tabella 1, when published) with their series, the months that stay unpublished, and
  * asks the owner to type PUBBLICA. The server checks the confirmation again; the service publishes only with its own switch on.
  */
 function TestAreaPunPublish({ preview }: { readonly preview: PunDryRun }) {
@@ -180,7 +180,7 @@ function TestAreaPunPublish({ preview }: { readonly preview: PunDryRun }) {
   return <div className="test-area-refresh">
     <h4>Pubblica PUN nell&apos;Area di Prova</h4>
     <p>Destinatario: <strong>Area di Prova ({TEST_AREA_TENANT_ID})</strong>, nessun&apos;altra azienda. Il servizio pubblica solo se il suo interruttore di pubblicazione è attivo; altrimenti rifiuta senza leggere né scrivere.</p>
-    <p>Mesi che verrebbero pubblicati (F1/F2/F3 documentati; PUN Index GME: Fonte non configurata): {ready.length ? ready.map((row) => gmeMonthName(row.month)).join(", ") : "nessuno"}.</p>
+    <p>Mesi che verrebbero pubblicati (F1/F2/F3 documentati; PUN Index GME dalla Newsletter, Tabella 1, quando pubblicata): {ready.length ? ready.map((row) => gmeMonthName(row.month)).join(", ") : "nessuno"}.</p>
     <p className="muted">Non pubblicati: {notReady.length ? notReady.map((row) => `${gmeMonthName(row.month)} (${row.bands ? "non pronto" : "F1/F2/F3 non disponibili"})`).join("; ") : "nessuno"}. I documenti ufficiali disponibili (PDF fasce, PDF PUNop 300/05) sono conservati come documenti del servizio; il PUNop non entra mai nell&apos;archivio PUN.</p>
     {/* Tony 17/12/2026 (16:10Z): the confirmation field must be clearly visible (border and background); the check stays on the server. */}
     <label className="test-area-publish-confirm"><span>Scrivi <strong>{TEST_AREA_PUBLISH_CONFIRMATION}</strong> per confermare</span><input type="text" value={typed} autoComplete="off" spellCheck={false} aria-describedby="test-area-publish-confirm-hint" onChange={(event) => setTyped(event.target.value)} /><small id="test-area-publish-confirm-hint" className="muted">Il pulsante si attiva solo con la parola esatta, in maiuscolo.</small></label>

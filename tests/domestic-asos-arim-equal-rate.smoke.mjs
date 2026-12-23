@@ -34,7 +34,9 @@ const officialSource = "https://www.arera.it/fileadmin/allegati/docs/26/227-2026
 const sourceSha256 = "a".repeat(64);
 const equalBasis = `${DOMESTIC_EQUAL_RATE_APPLICATION_BASIS}; ${DOMESTIC_FORMAL_TIER_PROVENANCE}; official equal-rate fixture`;
 
-function value({ componentCode, normalizedUnit, normalizedValue, effectiveFrom = "2026-01-01", effectiveTo = null, applicationBasis = "official QA fixture" }) {
+// Tony 22/12/2026 18:02Z, punto 9: a value archived without an end date applies only to the quarters its resolutions prove;
+// the fixture states the period its values apply to (until 31/12/2026).
+function value({ componentCode, normalizedUnit, normalizedValue, effectiveFrom = "2026-01-01", effectiveTo = "2027-01-01", applicationBasis = "official QA fixture" }) {
   return createRegulatoryValue({
     tenantId: tenant,
     sourceType: "OFFICIAL_ATTACHMENT",

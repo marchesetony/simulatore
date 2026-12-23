@@ -19,7 +19,7 @@ import type { CteProviderPayloadCapture } from "./provider-diagnostics.ts";
 import { persistCteProviderPayload } from "./provider-diagnostics.ts";
 import type { CteClarification, CteRegulatoryFinding, CteSourceDocument } from "./regulatory-check";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { cteSourceDocument } from "./regulatory-check.ts";
+import { cteSourceDocument, documentReadFields, documentVoltageScopedContract } from "./regulatory-check.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { pdfTextLayer } from "../regulatory-refresh/pdf-text.ts";
 
@@ -302,6 +302,13 @@ function publicRecord(record: TenantRecord<CteIngestionRecord>): Record<string, 
 }
 
 export function toPublicCteIngestion(record: TenantRecord<CteIngestionRecord>): Record<string, unknown> { return publicRecord(record); }
+/** Tony 23/12/2026, punto 7 (audit 23/12): the view of a CTE reading for a user without «Anomalie interne». The system's own
+ *  anomalies (reading notes, diagnostics, attempts, validation findings, the approval gate's blockers and regulatory check)
+ *  are left out on the server; only whether the CTE is usable remains. */
+export function withoutInternalCteAnomalies(item: Record<string, unknown>): Record<string, unknown> {
+  const gate = item.approvalGate as { readonly approvalReady?: unknown } | null | undefined;
+  return { ...item, extractionNotes: [], providerDiagnostics: null, providerDetail: null, attempts: [], regulatoryFindings: [], errorCode: item.errorCode ? "CTE_INTERNAL_ANOMALY" : null, approvalGate: gate ? { approvalReady: gate.approvalReady === true, blockers: [], optionalNotFound: [], internalAnomaliesHidden: true } : gate ?? null, internalAnomaliesHidden: true };
+}
 export function isCorrectionSupported(path: string): boolean { return correctionPaths.has(path); }
 
 export async function createCteIngestion(input: {
@@ -530,7 +537,11 @@ export async function approveCteIngestion(input: { readonly tenantId: string; re
     const payload = current.payload;
     if (payload.status === "APPROVED") return { record: current, alreadyApproved: true };
     if (payload.status !== "REVIEW_REQUIRED") fail("CTE_REVIEW_REQUIRED");
-    const candidate = payload.reviewedCandidate ?? payload.candidate ?? tryBuildAuthoritativeCteContract({ ...payload, tenantId: input.tenantId }).contract;
+    // Tony 22/12/2026 14:43Z: the contract is built from the same document-verified reading the approval gate checked.
+    const verified = { ...payload, fields: documentReadFields(payload.fields, payload.sourceDocuments) };
+    // Tony 22/12/2026 16:49Z: medium voltage is left out when the Scheda sintetica reserves the offer to low voltage.
+    const persisted = payload.reviewedCandidate ?? payload.candidate;
+    const candidate = persisted ? documentVoltageScopedContract(persisted, payload.sourceDocuments) : tryBuildAuthoritativeCteContract({ ...verified, tenantId: input.tenantId }).contract;
     if (!candidate) fail("CTE_REVIEW_REQUIRED");
     if (!cteApprovalGate({ ...payload, tenantId: input.tenantId }).approvalReady) fail("CTE_APPROVAL_BLOCKED");
     const created = await input.archive.create({ tenantId: input.tenantId, contract: candidate, actor: input.actor });
@@ -541,7 +552,7 @@ export async function approveCteIngestion(input: { readonly tenantId: string; re
     const approvedContract = approvedVersion && isRecord(approvedVersion.contract) ? approvedVersion.contract as unknown as CteContract : candidate;
     const approvalMetadata = approvedContract.approval as unknown as Record<string, unknown>;
     const approvedAt = typeof approvalMetadata.reviewedAt === "string" ? approvalMetadata.reviewedAt : nowIso();
-    const approvedSnapshot = createCteApprovedSnapshot({ record: payload, tenantId: input.tenantId, approvedAt, approvedVersion: approvedContract.version, contract: approvedContract });
+    const approvedSnapshot = createCteApprovedSnapshot({ record: verified, tenantId: input.tenantId, approvedAt, approvedVersion: approvedContract.version, contract: approvedContract });
     const approved = await input.repository.put({ tenantId: input.tenantId, recordId: current.recordId, expectedVersion: current.version, payload: { ...payload, status: "APPROVED", reviewedCandidate: approvedContract, approvedArchiveId: created.archiveId, approvedSnapshot, errorCode: null }, now: approvedAt });
     return { record: approved, alreadyApproved: false };
   });

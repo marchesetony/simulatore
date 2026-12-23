@@ -10,6 +10,6 @@ assert.match(flow, /\{showExcluded && receipt\.excluded\?\.length \? <div classN
 // Tony (19/12/2026) supersedes «semplificare» (1/11) for the PDF: the customer sees the excluded items with their reason.
 assert.match(flow, /excluded: \(receipt\.excluded \?\? \[\]\)\.slice\(0, 20\)\.map\(\(item\) => \(\{ \.\.\.item, reason:/);
 // Tony (3/12/2026, "MODULO CLIENTI"): the flow also receives the bill to reopen from «Clienti».
-assert.match(shell, /<QuickQuoteFlow readonly=\{operateReadonly\} showExcluded=\{companyAdmin\} openRequest=\{billToOpen\} \/>/);
+assert.match(shell, /<QuickQuoteFlow readonly=\{operateReadonly\} showExcluded=\{companyAdmin\} openRequest=\{billToOpen\} internalAnomalies=\{context\?\.internalAnomalies === true\} \/>/);
 assert.match(shell, /const companyAdmin = context\?\.role === "ADMIN";/);
 console.log("excluded admin only ok");

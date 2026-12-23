@@ -48,13 +48,16 @@ assert.equal(differences.filter((item) => !item.accepted && !item.consequence).l
 assert.ok(!differences.some((item) => /PCV|Opzioni|Prezzo energia/.test(item.label)), "no false gap on PCV, Flex or the bundled energy line");
 assert.ok(differences.some((item) => item.accepted && /Confronto energia/.test(item.label) && item.difference === -0.86));
 
-// Same CTE within the internal 1% tolerance; beyond it, a gap to check, never "billed more than due" by itself.
-assert.equal(sameCteHeadline(receipt.savingsPercent), "Stessa CTE — scostamento di ricalcolo entro tolleranza");
-assert.doesNotMatch(sameCteHeadline(5.5), /addebita|più del dovuto/);
+// Same CTE: Tony 22/12/2026 18:02Z (regola 7) the gap is named by its cause and quantified, never only «entro tolleranza».
+// Here every line is within the cent or an accepted rounding of the energy line: documented roundings. Without the line by
+// line comparison the same 0,50% is a gap to check; beyond 1%, never "billed more than due" by itself.
+assert.equal(sameCteHeadline(receipt.savingsPercent, differences), `Stessa CTE — scostamento (${Math.abs(receipt.savingsPercent).toFixed(2).replace(".", ",")}% del totale) dovuto ad arrotondamenti documentati voce per voce`);
+assert.match(sameCteHeadline(receipt.savingsPercent), /da verificare voce per voce/);
+assert.doesNotMatch(sameCteHeadline(5.5, []), /addebita|più del dovuto|arrotondament/);
 assert.doesNotMatch(sameCteHeadline(null), /entro tolleranza/);
 const flow = readFileSync(new URL("../app/components/QuickQuoteFlow.tsx", import.meta.url), "utf8");
 assert.match(flow, /Subtotale nuova offerta: vendita, rete e oneri \(esclusi energia reattiva e imposte\)/);
-assert.match(flow, /const headline = same \? sameCteHeadline\(receipt\.savingsPercent\)/);
+assert.match(flow, /const headline = same \? sameCteHeadline\(receipt\.savingsPercent, sameOfferDifferences\(receipt\)\)/);
 assert.doesNotMatch(flow, /la bolletta addebita più di quanto prevede la CTE/);
 const pdf = readFileSync(new URL("../app/lib/export/receipt-pdf.ts", import.meta.url), "utf8");
 assert.doesNotMatch(pdf, /in più di quanto prevede la CTE/);

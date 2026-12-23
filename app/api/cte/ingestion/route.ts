@@ -1,10 +1,12 @@
 import { requestPrincipal } from "../../../lib/auth/request";
 import { recordRuntimeAudit } from "../../../lib/persistence/audit";
 import { runtimeRepositories } from "../../../lib/persistence/adapter";
-import { CTE_MAX_DOCUMENT_BYTES, createCteIngestion, getConfiguredCteOcrProvider, toPublicCteIngestion, type CteIngestionRepository } from "../../../lib/cte/ingestion";
+import { withoutInternalCteAnomalies, CTE_MAX_DOCUMENT_BYTES, createCteIngestion, getConfiguredCteOcrProvider, toPublicCteIngestion, type CteIngestionRepository } from "../../../lib/cte/ingestion";
 import { cteError, CTE_INGESTION_HEADERS } from "../../../lib/cte/ingestion-api";
 import { uploadedFile } from "../../../lib/foundation/large-upload";
 import { validateCteIngestion } from "../../../lib/cte/regulatory-workflow";
+import { autoApproveVerifiedCte } from "../../../lib/cte/approval-service";
+import { canSeeInternalAnomalies } from "../../../lib/access/internal-anomalies";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -12,10 +14,14 @@ export const maxDuration = 300;
 export async function GET(request: Request): Promise<Response> {
   try {
     const principal = await requestPrincipal(request, "READ");
-    const records = await (runtimeRepositories().cteArchives as CteIngestionRepository).list(principal.tenantId);
+    const repositories = runtimeRepositories();
+    const records = await (repositories.cteArchives as CteIngestionRepository).list(principal.tenantId);
+    const internal = await canSeeInternalAnomalies(principal, repositories);
     const requestedVector = new URL(request.url).searchParams.get("vector");
     const filtered = records.filter((record) => record.payload.status !== "APPROVED" && (requestedVector === null || requestedVector === "" || record.payload.vector === requestedVector || record.payload.vector === "UNKNOWN"));
-    return Response.json({ ingestions: filtered.map(toPublicCteIngestion) }, { headers: CTE_INGESTION_HEADERS });
+    // Tony 23/12/2026, punto 7: without the authorisation the reading's internal anomalies are left out (server side).
+    const view = (record: (typeof filtered)[number]) => { const item = toPublicCteIngestion(record); return internal ? item : withoutInternalCteAnomalies(item); };
+    return Response.json({ ingestions: filtered.map(view) }, { headers: CTE_INGESTION_HEADERS });
   } catch (error) { return cteError(error); }
 }
 
@@ -45,7 +51,9 @@ export async function POST(request: Request): Promise<Response> {
     let validated = ingestion;
     if (ingestion.payload.status === "REVIEW_REQUIRED") {
       try {
-        await validateCteIngestion({ tenantId: principal.tenantId, ingestionId: ingestion.recordId, trigger: "UPLOAD", actor: principal.userId, repository: ingestionRepository, validations: repositories.cteValidations });
+        const outcome = await validateCteIngestion({ tenantId: principal.tenantId, ingestionId: ingestion.recordId, trigger: "UPLOAD", actor: principal.userId, repository: ingestionRepository, validations: repositories.cteValidations });
+        // Tony 22/12/2026 14:43Z: a CTE verified automatically is approved by the same server path as «Approva CTE».
+        await autoApproveVerifiedCte({ principal, ingestionId: ingestion.recordId, repositories, result: outcome.result });
         validated = await ingestionRepository.get(principal.tenantId, ingestion.recordId) ?? ingestion;
       } catch (error) { if (!(error instanceof Error && error.message === "CTE_REVIEW_CANDIDATE_UNAVAILABLE")) throw error; }
     }

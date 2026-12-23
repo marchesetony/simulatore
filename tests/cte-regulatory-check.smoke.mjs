@@ -86,9 +86,12 @@ const LOSSES_OK = "Il prezzo dell'energia è espresso al lordo delle perdite di 
 
 // 6. What the engine cannot calculate is NON_CALCOLABILE, never «Da chiarire» (it does not suspend the CTE).
 {
-  const result = check(business(), `Prezzo = PUN Index GME + 0,012 €/kWh. ${LOSSES_OK}`);
+  // Tony 23/12/2026: the PUN Index GME has its source again (Newsletter GME, Tabella 1); the PUNop 300/05 is still not calculable.
+  const punop = business(); punop.offer = { ...punop.offer, name: "Offerta PUNop 300/05" };
+  const result = check(punop, `Prezzo = PUNop della delibera 300/05 + 0,012 €/kWh. ${LOSSES_OK}`);
   assert.ok(codes(result, "NON_CALCOLABILE").includes("INDEX_NOT_CALCULABLE"));
   assert.equal(result.outcome, "VALIDATA");
+  assert.ok(!codes(check(business(), `Prezzo = PUN Index GME + 0,012 €/kWh. ${LOSSES_OK}`), "NON_CALCOLABILE").includes("INDEX_NOT_CALCULABLE"), "PUN Index GME calculable");
 }
 
 // 7. The existing approval gate carries the findings (clause, rule, question); approval is refused.
@@ -108,7 +111,9 @@ function memoryRepository() {
 const candidate = { ...business(), tenantId, approval: { status: "DRAFT", reason: "CTE_OCR_REVIEW_REQUIRED" } };
 const field = (fieldPath, value) => ({ path: fieldPath, value, confidence: 0.99, sourcePage: 1, sourceText: `Evidenza ${fieldPath}`, status: "CONFIRMED" });
 const fields = [field("supplier.name", candidate.supplier.name), field("supplier.supplierId", candidate.supplier.supplierId), field("offer.name", candidate.offer.name), field("offer.code", candidate.offer.code), field("validity.periodStart", candidate.validity.periodStart), field("validity.periodEnd", candidate.validity.periodEnd), field("eligibility.customerTypes", "NON_RESIDENTIAL"), field("eligibility.voltageLevels", "LV, MV"), field("pricing.mode", "INDEXED"), field("pricing.reference", "PUN"), field("pricing.spread.amount", candidate.pricing.spread.amount), field("taxTreatment", candidate.taxTreatment)];
-const formulaText = `Prezzo energia = PUN Index GME*(1+λ) + 0,012 €/kWh. ${LOSSES_OK}`;
+// Tony 22/12/2026 18:02Z (punto 3): every field declared verified is compared with the full document, so the fixture prints
+// the clause each field cites.
+const formulaText = `Prezzo energia = PUN Index GME*(1+λ) + 0,012 €/kWh. ${LOSSES_OK}\n${fields.map((item) => item.sourceText).join("\n")}`;
 const payload = { schemaVersion: 1, ingestionId: "cte-ingestion-regulatory", documentId: "cte-ingestion-regulatory", objectKey: "k", fileName: "cte.pdf", contentType: "application/pdf", size: 100, status: "REVIEW_REQUIRED", documentType: "CTE", vector: "EE", fields, extractionNotes: [], candidate, reviewedCandidate: candidate, corrections: [], errorCode: null, providerDiagnostics: null, attempts: [], approvedArchiveId: null, approvedSnapshot: null, sourceDocuments: [textDocument(formulaText)], clarifications: [] };
 const ingestions = memoryRepository();
 const validations = memoryRepository();
@@ -117,7 +122,13 @@ await ingestions.put({ tenantId, recordId: payload.ingestionId, payload, now: "2
   const gate = cteApprovalGate({ ...payload, tenantId });
   const blocker = gate.blockers.find((item) => item.code === "CLARIFICATION_REQUIRED");
   assert.equal(gate.approvalReady, false);
-  assert.match(blocker.label, /^Da chiarire: Formula di prezzo con il termine «λ».*Clausola \(p\. 1\): «.*PUN Index GME\*\(1\+λ\).*Norma: CCC art\. 10\.4\.a\. Domanda: Come è definito/);
+  // Tony 22/12/2026 14:43Z, punto 10: the red box carries one short reason; clause, rule and question stay on the finding,
+  // shown once in «Stato validazione».
+  assert.match(blocker.label, /^Un dato indispensabile da chiarire: Formula di prezzo con il termine «λ» non definito nei documenti\. Dettagli e domande al venditore in «Stato validazione»\.$/);
+  assert.equal(gate.blockers.filter((item) => item.code === "CLARIFICATION_REQUIRED").length, 1);
+  assert.match(blocker.finding.clause.text, /PUN Index GME\*\(1\+λ\)/);
+  assert.equal(blocker.finding.norm.reference, "art. 10.4.a");
+  assert.match(blocker.finding.question, /^Come è definito/);
   const archive = { create: async () => assert.fail("must not archive"), approve: async () => assert.fail("must not approve") };
   await assert.rejects(() => approveCteIngestion({ tenantId, ingestionId: payload.ingestionId, actor: "reviewer", repository: ingestions, archive }), /CTE_APPROVAL_BLOCKED/);
 }
@@ -216,8 +227,8 @@ try {
 
 // 12. «Stato validazione», companies kept apart, old records, household answers that do not resolve.
 {
-  // Verificata / Da chiarire / Potenziale difformità normativa / Scaduta.
-  assert.equal((await cteValidationView({ tenantId, ingestionId: payload.ingestionId, repository: ingestions, validations, now: "2026-12-22T10:00:00.000Z" })).statusLabel, "Verificata");
+  // Tony 22/12/2026 14:43Z, three outcomes: Verificata automaticamente / Da chiarire / Bloccata per difformità sostanziale (+ Scaduta).
+  assert.equal((await cteValidationView({ tenantId, ingestionId: payload.ingestionId, repository: ingestions, validations, now: "2026-12-22T10:00:00.000Z" })).statusLabel, "Verificata automaticamente");
   const expired = await cteValidationView({ tenantId, ingestionId: payload.ingestionId, repository: ingestions, validations, now: "2027-01-02T10:00:00.000Z" });
   assert.equal(expired.status, "SCADUTA");
   assert.equal(expired.statusLabel, "Scaduta");
@@ -233,7 +244,7 @@ try {
   const separate = householdFirst.result.openFindings.find((finding) => finding.code === "DOMESTIC_SEPARATE_SUPPLY_CHARGES");
   assert.ok(separate, "household separate supply charge raised");
   assert.equal(separate.kind, "DIFFORMITA");
-  assert.equal((await cteValidationView({ tenantId, ingestionId: household.ingestionId, repository: ingestions, validations, now: "2026-12-22T10:00:00.000Z" })).statusLabel, "Potenziale difformità normativa");
+  assert.equal((await cteValidationView({ tenantId, ingestionId: household.ingestionId, repository: ingestions, validations, now: "2026-12-22T10:00:00.000Z" })).statusLabel, "Bloccata per difformità sostanziale");
   await recordCteClarification({ tenantId, ingestionId: household.ingestionId, findingKey: separate.key, answer: "Il corrispettivo è applicato in aggiunta allo spread.", actor: "director", repository: ingestions });
   const householdAgain = await validateCteIngestion({ tenantId, ingestionId: household.ingestionId, trigger: "REVALIDATION", actor: "director", repository: ingestions, validations });
   assert.equal(householdAgain.result.openFindings.find((finding) => finding.key === separate.key)?.state, "APERTO", "an answer confirming the separate charge does not resolve it");
@@ -258,9 +269,11 @@ try {
 }
 
 // 11. Collaudo on two real BPower CTEs (originals in the project folder, read only): they are test cases, not models.
+// Tony 22/12/2026 14:43Z, punto 3: both multiply the index by (1+λ) and tie the losses to TIS Tabella 4, so λ is the
+// conventional loss factor (verified rule), no longer a question; the code printed in the Scheda of AZIENDA PROTETTA stays one.
 const realCases = [
-  { file: "/mnt/project-files/uploads/hearth/2027537e-f399-42df-9626-cee9a5a91f98", sha: "563ece83", code: "003888ESVFL01XXXXAZIENDAPROTETTA", expect: ["FORMULA_SYMBOL_UNDEFINED", "OFFER_CODE_INCONSISTENT"] },
-  { file: "/mnt/project-files/uploads/hearth/2e4c6c10-e903-4aa9-a61e-3b2bdcd6c849", sha: "55202f75", code: null, expect: ["FORMULA_SYMBOL_UNDEFINED"] },
+  { file: "/mnt/project-files/uploads/hearth/2027537e-f399-42df-9626-cee9a5a91f98", sha: "563ece83", code: "003888ESVFL01XXXXAZIENDAPROTETTA", expect: ["OFFER_CODE_INCONSISTENT"] },
+  { file: "/mnt/project-files/uploads/hearth/2e4c6c10-e903-4aa9-a61e-3b2bdcd6c849", sha: "55202f75", code: null, expect: [] },
 ];
 let realChecked = 0;
 for (const real of realCases) {
@@ -270,9 +283,17 @@ for (const real of realCases) {
   assert.ok(document.sha256.startsWith(real.sha));
   assert.equal(document.textStatus, "AVAILABLE");
   const printedCode = real.code ?? document.text.match(/003888[A-Z0-9]+/)?.[0];
+  // Both CTEs print «Quota fissa business pari a 15 €/mese» and their Scheda sintetica «Costo fisso anno 181,11 €/anno»: the
+  // contract carries the CTE's fee and the 1,11 € the documents do not explain is shown as a note (Tony 22/12/2026 18:02Z,
+  // regola 4; 23/12/2026 09:56Z: the CTE is the economic reference).
   const contract = { ...business(), offer: { ...business().offer, code: printedCode }, validity: { periodStart: "2026-04-02", periodEnd: "2026-12-31" } };
+  contract.commercialTerms = { ...contract.commercialTerms, fixedFees: [{ feeId: "quota-fissa", label: "Quota fissa business", amount: 15, currency: "EUR", unit: "EUR_PER_MONTH", taxTreatment: "EXCLUDED" }] };
   const result = cteRegulatoryCheck({ vector: "EE", fields: [], contract, documents: [document] });
-  for (const code of real.expect) assert.ok(codes(result).includes(code), `${real.sha}: ${code}`);
+  assert.match(result.findings.find((finding) => finding.code === "FIXED_FEE_CONTRADICTORY" && finding.severity === "INFO").label, /180 €\/anno secondo la CTE, 181,11 €\/anno nella Scheda sintetica/);
+  assert.deepEqual(codes(result), real.expect, `${real.sha}: findings`);
+  assert.ok(result.components.some((component) => component.component === "Fattore perdite «λ»" && component.assessment === "FONTE_REGOLATORIA" && component.rule === "LOSS_FACTOR_TIS_TABLE_4 v1"), `${real.sha}: λ as loss factor`);
+  assert.ok(result.components.some((component) => component.component === "Formula riepilogativa della Scheda sintetica" && component.assessment === "FORMULA"), `${real.sha}: summary formula not added`);
+  assert.equal(result.status, real.expect.length ? "DA_CHIARIRE" : "VERIFICATA");
   assert.ok(!codes(result).includes("LOSS_TREATMENT_NOT_STATED"), "the CTE states its losses");
   realChecked += 1;
 }

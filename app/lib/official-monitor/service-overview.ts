@@ -190,7 +190,7 @@ export function describeServiceError(raw: string): ServiceError {
   const prefix = where ? `${where}: ` : "";
   const [code, ...details] = rest.split(":"); const detail = details.join(":").trim();
   const known: Readonly<Record<string, string>> = {
-    PUN_INDEX_SOURCE_NOT_CONFIGURED: "PUN Index GME mensile: Fonte non configurata (nessuna fonte autorizzata; fasce F1/F2/F3 e PUNop acquisiti separatamente)",
+    PUN_INDEX_SOURCE_NOT_CONFIGURED: "PUN Index GME mensile: valore non proveniente dalla Newsletter GME, Tabella 1 (unica fonte autorizzata); fasce F1/F2/F3 e PUNop acquisiti separatamente",
     GME_NEWSLETTER_CHECKS: "Newsletter GME (PUN mensile): controlli non superati",
     GME_NEWSLETTER_NOT_PUBLISHED_YET: "Newsletter GME del mese non ancora pubblicata",
     GME_NEWSLETTER_DOWNLOAD: "Newsletter GME: download non riuscito",

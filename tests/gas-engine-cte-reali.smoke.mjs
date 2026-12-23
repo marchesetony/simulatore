@@ -15,7 +15,7 @@ import { createMarketArchive } from "../app/lib/market/service.ts";
 import { LocalMarketArchiveRepository } from "../app/lib/market/repository.ts";
 import { parseSimulationRequest } from "../app/lib/calculation/input.ts";
 import { calculateApprovedOffer } from "../app/lib/calculation/engine.ts";
-import { buildQuoteReceipt } from "../app/lib/quote/receipt.ts";
+import { buildQuoteReceipt, VAT_RATE_NOT_PRINTED } from "../app/lib/quote/receipt.ts";
 import { cteSaleState } from "../app/lib/cte/sale-window.ts";
 
 const tenant = "tenant_energia-priva";
@@ -154,12 +154,16 @@ try {
   const receipt = buildQuoteReceipt({ vector: "GAS", offerSupplyCost: september.totalCommercialCost.minorUnits / 100, analysis: { components: [], totals }, domestic: false, validUntil: null, warnings: september.warnings });
   assert.deepEqual(receipt.rows.map((row) => row.key), ["ENERGY", "NETWORK", "SYSTEM", "TAXES"]);
   // QuickQuoteFlow.savingDetermined/missingComponents add receipt.officialMissing: the saving is then not determined.
-  assert.equal(receipt.officialMissing.length, 2);
+  // Collaudo economico 23/12/2026 (Tony 18/11: «Mai 22% automatico»): this synthetic analysis prints no IVA rate, so the offer's
+  // IVA is listed as missing too (expectation changed: it was 2 items).
+  assert.equal(receipt.officialMissing.length, 3);
+  assert.ok(receipt.officialMissing.some((item) => /aliquota non esposta in bolletta/.test(item)));
   assert.ok(receipt.officialMissing.some((item) => /tariffe ARERA di distribuzione/.test(item)));
   assert.ok(receipt.officialMissing.some((item) => /accise e addizionale regionale/.test(item)));
   console.log(`CONFRONTO_BOLLETTA_SETTEMBRE=${JSON.stringify(receipt.rows.map((row) => [row.key, row.current, row.offer]))} totale bolletta ${receipt.currentTotal} offerta ${receipt.offerTotal} differenza ${receipt.savings}`);
-  // Electricity receipts are unchanged.
-  assert.equal(buildQuoteReceipt({ vector: "EE", offerSupplyCost: 10, analysis: { components: [], totals }, domestic: false, validUntil: null }).officialMissing, undefined);
+  // Electricity receipts get none of the gas items; with no IVA rate printed only the offer's IVA is missing (23/12/2026).
+  assert.deepEqual(buildQuoteReceipt({ vector: "EE", offerSupplyCost: 10, analysis: { components: [], totals }, domestic: false, validUntil: null }).officialMissing, [VAT_RATE_NOT_PRINTED]);
+  assert.equal(buildQuoteReceipt({ vector: "EE", offerSupplyCost: 10, analysis: { components: [], totals }, domestic: false, validUntil: null, offerVatRate: 0.22 }).officialMissing, undefined, "an IVA rate chosen by the operator is not missing");
 } finally {
   await rm(root, { recursive: true, force: true });
 }

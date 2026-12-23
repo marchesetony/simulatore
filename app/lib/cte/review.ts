@@ -6,7 +6,9 @@ import { validateCteContract } from "./validation.ts";
 import { statedPerYear } from "./gas-repair.ts";
 import type { CteRegulatoryCheckResult, CteRegulatoryFinding } from "./regulatory-check";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
-import { cteFindingBlockerLabel, cteRegulatoryCheck } from "./regulatory-check.ts";
+import { CTE_DOCUMENT_VERIFIED_PATHS, cteRegulatoryCheck, cteValidationReason, despacedText, documentReadFields, documentVoltageScopedContract } from "./regulatory-check.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { cteIndexOnlyLossFormula } from "./loss-formula.ts";
 
 export type CteReviewValue = string | number | readonly string[] | readonly CtePassThroughComponent[] | CteEconomicDuration | CteLossSemantics | CteExitFee | null;
 
@@ -72,6 +74,8 @@ const labels: Record<string, string> = {
   "offer.name": "Offerta",
   "offer.code": "Codice offerta",
   "validity.period": "Validit\u00E0",
+  "validity.periodStart": "Inizio validit\u00E0",
+  "validity.periodEnd": "Fine validit\u00E0",
   "expiry.date": "Scadenza dichiarata",
   "eligibility.customerTypes": "Tipo cliente",
   "eligibility.consumptionRange": "Fascia consumo",
@@ -167,14 +171,15 @@ function reviewFieldMap(review: CteReviewModel): Map<string, CteReviewField> {
   return new Map([...review.commercialFields, ...review.notFoundFields].map((field) => [field.fieldKey, field]));
 }
 
-function feeUnit(value: string | undefined, vector: CteIngestionRecord["vector"], fallback: "EUR_PER_CONTRACT" | "EUR_PER_KWH" | "EUR_PER_SMC"): "EUR_PER_KWH" | "EUR_PER_SMC" | "EUR_PER_POD" | "EUR_PER_MONTH" | "EUR_PER_YEAR" | "EUR_PER_CONTRACT" | null {
+function feeUnit(value: string | undefined, vector: CteIngestionRecord["vector"]): "EUR_PER_KWH" | "EUR_PER_SMC" | "EUR_PER_POD" | "EUR_PER_MONTH" | "EUR_PER_YEAR" | "EUR_PER_CONTRACT" | null {
   if (value && /\/\s*pod/i.test(value)) return "EUR_PER_POD";
   if (value === "€/kWh") return "EUR_PER_KWH";
   if (value === "€/Smc") return "EUR_PER_SMC";
   if (value === "€/mese") return "EUR_PER_MONTH";
   if (value === "€/anno") return "EUR_PER_YEAR";
   if (value === "€") return "EUR_PER_CONTRACT";
-  if (value === undefined) return fallback;
+  // Tony 22/12/2026 18:02Z: no unit is ever assumed for an amount whose unit was not read.
+  if (value === undefined || value === "") return null;
   if (vector === "EE" && value === "€/kWh") return "EUR_PER_KWH";
   if (vector === "GAS" && value === "€/Smc") return "EUR_PER_SMC";
   return null;
@@ -266,10 +271,10 @@ function canonicalEligibilityScope(field: CteReviewField | undefined): {
   };
 }
 
-function feeComponent(field: CteReviewField | undefined, feeId: string, vector: CteIngestionRecord["vector"], tax: "INCLUDED" | "EXCLUDED" | "NOT_APPLICABLE", fallback: "EUR_PER_CONTRACT" | "EUR_PER_KWH" | "EUR_PER_SMC", label?: string, lossTreatment?: CteLossTreatment): CteContract["commercialTerms"]["fixedFees"][number] | null {
+function feeComponent(field: CteReviewField | undefined, feeId: string, vector: CteIngestionRecord["vector"], tax: "INCLUDED" | "EXCLUDED" | "NOT_APPLICABLE", _unitKind: "EUR_PER_CONTRACT" | "EUR_PER_KWH" | "EUR_PER_SMC", label?: string, lossTreatment?: CteLossTreatment): CteContract["commercialTerms"]["fixedFees"][number] | null {
   const amount = asNumber(field);
   if (amount === null) return null;
-  const unit = feeUnit(field?.unit, vector, fallback);
+  const unit = feeUnit(field?.unit, vector);
   if (!unit) return null;
   if (unit === "EUR_PER_POD") {
     const raw = field?.sourceTextComplete ?? field?.sourceText ?? "";
@@ -389,13 +394,18 @@ function capacitySchedule(source: string, validityStart: string, validityEnd: st
   const bt = source.match(/corrispettivo\s+mercato\s+capacit[\s\S]{0,220}?pari\s+a\s+([\d.,]+)\s+(?:Eur|EUR|€)\s*\/\s*kWh\s+in\s+bassa\s+tensione/i);
   const peak = source.match(/pari\s+a\s+([\d.,]+)\s+(?:Eur|EUR|€)\s*\/\s*kWh\s+nelle\s+ore\s+di\s+picco/i);
   const mt = source.match(/pari\s+a\s+([\d.,]+)\s+(?:Eur|EUR|€)\s*\/\s*kWh\s+per\s+i\s+clienti\s+in\s+media\s+tensione/i);
-  const free = source.match(/Capacity\s+Market\s+libero\s+pari\s+a\s+([\d.,]+)\s+(?:Eur|EUR|€)\s*\/\s*kWh/i);
+  // Tony 22/12/2026 16:49Z («Rileva tutte le voci economiche espresse in €/kWh»): BPower writes the seller's own capacity
+  // charge either as «Capacity Market libero pari a …» (Be Smart, Be Special) or as «Maggiorazione Corrispettivo mercato
+  // capacità pari a …» (Be Relax, Be Smile 11.26). Both are the CTE's own fixed value, beside the regulated charge.
+  const free = source.match(/(?:Capacity\s+Market\s+libero|Maggiorazione\s+(?:del\s+)?Corrispettivo\s+(?:di\s+|del\s+)?mercato\s+(?:della\s+)?capacit\S*)\s+pari\s+a\s+([\d.,]+)\s*(?:Eur|EUR|€)\s*\/\s*kWh(?:[^.;\n]{0,40}?al\s+(lordo|netto)\s+delle\s+perdite)?/i);
   add(bt?.[1] ? numeric(bt[1]) : null, "ALL", "LV", "NOT_DECLARED", bt?.[0] ?? "");
   add(peak?.[1] ? numeric(peak[1]) : null, "PEAK", undefined, "NOT_DECLARED", peak?.[0] ?? "");
   add(mt?.[1] ? numeric(mt[1]) : null, "ALL", "MV", "NOT_DECLARED", mt?.[0] ?? "");
   if (free?.[1]) {
     const value = numeric(free[1]);
-    if (value !== null) entries.push({ timeClass: "CAPACITY_MARKET_LIBERO", value, unit: "EUR_PER_KWH", mode: "FIXED_VALUE", effectiveFrom: validityStart, effectiveTo: validityEnd, lossTreatment: "GROSS_OF_LOSSES", sourceEvidence: free[0] });
+    // Losses only as the CTE states them (Tony 15/11, decision 2): «al lordo» none, «al netto» once, silent applied as written.
+    const stated = free[2]?.toLowerCase();
+    if (value !== null) entries.push({ timeClass: "CAPACITY_MARKET_LIBERO", value, unit: "EUR_PER_KWH", mode: "FIXED_VALUE", effectiveFrom: validityStart, effectiveTo: validityEnd, lossTreatment: stated === "netto" ? "NET_OF_LOSSES" : stated === "lordo" || /Capacity\s+Market\s+libero/i.test(free[0]) && /al\s+lordo\s+delle\s+perdite/i.test(source.slice(source.indexOf(free[0]), source.indexOf(free[0]) + free[0].length + 80)) ? "GROSS_OF_LOSSES" : "NOT_DECLARED", sourceEvidence: free[0] });
   }
   return entries;
 }
@@ -403,14 +413,23 @@ function capacitySchedule(source: string, validityStart: string, validityEnd: st
 function dispatchingReference(source: string, validityStart: string, validityEnd: string): CteDispatchingReference | null {
   // "Art. 24 del TIS", "art. 24 TIS", "articolo 24 del TIS" (BPower Be Smart writes "di cui all'Art. 24 del TIS").
   if (!/dispacciamento/i.test(source) || !/Art(?:icolo|\.)?\s*24\s+(?:del(?:l[a'’]\s*)?\s*)?TIS/i.test(source)) return null;
-  const snapshotValue = feeAmountFromText(source, /dispacciamento[\s\S]{0,500}?pari\s+a\s+([\d.,]+)\s+(?:Eur|EUR|€)\s*\/\s*kWh/i);
-  return { mode: "OFFICIAL_PASS_THROUGH", reference: officialReference("ARERA_TERNA", "TIS", source, { article: "Art. 24" }), formula: "Corrispettivo Art. 24 TIS risolto dal riferimento ufficiale applicabile al periodo, con fattore perdite Tabella 4 colonna A TIS", lossTreatment: "OFFICIAL_REFERENCE", ...(snapshotValue === null ? {} : { snapshotValue, snapshotUnit: "EUR_PER_KWH" as const }), effectiveFrom: validityStart, effectiveTo: validityEnd, sourceEvidence: source };
+  // Only the value the dispatching sentence itself states («… TIS, e attualmente pari a 0,01088 Eur/kWh»): a later amount of
+  // another charge («Maggiorazione Corrispettivo mercato capacità pari a 0.0075 €/kWh», Be Relax, Be Smile 11.26) is not it.
+  const snapshotValue = feeAmountFromText(source, /dispacciamento(?:(?!capacit|€|\n\n)[\s\S]){0,400}?attualmente\s+pari\s+a\s+([\d.,]+)\s*(?:Eur|EUR|€)\s*\/\s*kWh/i);
+  return { mode: "OFFICIAL_PASS_THROUGH", reference: officialReference("ARERA_TERNA", "TIS", source, { article: "Art. 24" }), formula: /incrementat\w*\s+del\s+fattore[\s\S]{0,200}?Tabella\s+4/i.test(source) ? "Corrispettivo Art. 24 TIS risolto dal riferimento ufficiale applicabile al periodo, con fattore perdite Tabella 4 colonna A TIS" : "Corrispettivo Art. 24 TIS risolto dal riferimento ufficiale applicabile al periodo", lossTreatment: "OFFICIAL_REFERENCE", ...(snapshotValue === null ? {} : { snapshotValue, snapshotUnit: "EUR_PER_KWH" as const }), effectiveFrom: validityStart, effectiveTo: validityEnd, sourceEvidence: source };
 }
 
 /** Tony (28/10, BPower BE Family Casa Protetta): "uno spread in €/kWh ... riportato in tabella al lordo delle perdite di rete".
  *  A spread stated gross of losses already contains them: the losses are applied to the index alone. */
 function spreadGrossOfLosses(fields: readonly { readonly value?: unknown; readonly sourceText?: unknown }[]): boolean {
   return fields.some((field) => [field.sourceText, field.value].some((text) => typeof text === "string" && /spread[^.]{0,160}?al\s+lordo\s+delle\s+perdite/i.test(text)));
+}
+
+/** Tony 23/12/2026 (riferimento economico = CTE): «Il corrispettivo variabile è comprensivo delle perdite di rete» (Be Family
+ *  FAST, CASA PROTETTA) states the whole energy price, index and spread, inclusive of losses: nothing is added. Only the CTE's
+ *  own sentence counts, never a Scheda total. */
+function priceIncludesLosses(fields: readonly { readonly value?: unknown; readonly sourceText?: unknown; readonly path?: unknown }[]): boolean {
+  return fields.some((field) => field.path === "commercialTerms.lossSemantics" || field.path === "commercialTerms.variableFees" ? [field.sourceText, typeof field.value === "object" && field.value !== null ? (field.value as { rawText?: unknown }).rawText : field.value].some((text) => typeof text === "string" && /(?:corrispettivo\s+variabile|corrispettivo\s+per\s+il\s+consumo|prezzo\s+dell['’]energia)[^.]{0,60}?comprensiv\w*\s+delle\s+perdite/i.test(text)) : false);
 }
 
 function lossReference(source: string): CteLossReference | null {
@@ -475,9 +494,31 @@ export function tryBuildAuthoritativeCteContract(record: Pick<CteIngestionRecord
   if (requiredPaths.length) return authoritativeFailure("CTE_AUTHORITATIVE_FIELD_MISSING", requiredPaths);
   if (!tax || !customer || !voltage || !supplierName || !supplierId || !offerName || !offerCode || validityDates.length < 2 || (!fixedPricing && spread === null) || (fixedPricing && fixedPrice === null)) return authoritativeFailure("CTE_AUTHORITATIVE_MAPPING_INVALID", ["contract"]);
   const fixed = feeComponent(fields.get("commercialTerms.fixedFees"), `${record.ingestionId}-fixed`, record.vector, tax, "EUR_PER_CONTRACT");
-  const variable = feeComponent(fields.get("commercialTerms.variableFees"), `${record.ingestionId}-variable`, record.vector, tax, expectedUnit, undefined, "NET_OF_LOSSES");
-  const imbalance = feeComponent(fields.get("commercialTerms.imbalance"), `${record.ingestionId}-imbalance`, record.vector, tax, expectedUnit, undefined, "NET_OF_LOSSES");
-  const oneOff = feeComponent(fields.get("commercialTerms.oneOffFees"), `${record.ingestionId}-one-off`, record.vector, tax, "EUR_PER_CONTRACT", fields.get("commercialTerms.oneOffFees")?.description);
+  // Tony 22/12/2026 14:43Z (Be Family FAST / CASA PROTETTA, «Contributo al consumo F1: PUN INDEX GME + 0.033 €/kWh …»): a
+  // variable-fee line that only restates the index plus the spread is the energy price, not a further charge; reading its
+  // first number would turn «F1» into a 1 €/kWh fee.
+  const variableField = fields.get("commercialTerms.variableFees");
+  const variableRaw = [variableField?.description, sourceComplete(variableField), asString(variableField)].filter((value): value is string => typeof value === "string").join(" ");
+  const restatesIndex = spread !== null && /\b(?:PUN|PSV)\b[^;\n]{0,30}\+\s*\d/i.test(variableRaw) && [...variableRaw.matchAll(/\b(?:PUN|PSV)\b[^;\n]{0,30}\+\s*(\d+(?:[.,]\d+)?)/gi)].every((match) => Math.abs(Number((match[1] ?? "").replace(",", ".")) - spread) < 1e-9) && !/commercializz|sbilanciam|capacit|gestion/i.test(variableRaw);
+  // Tony 22/12/2026 16:49Z («Applica le perdite … secondo quanto previsto dalla singola CTE … Non introdurre maggiorazioni
+  // arbitrarie»; 29/10 «solo se la CTE lo dice»): commercializzazione and sbilanciamento bear the losses only when the CTE
+  // states them «al netto delle perdite» (or names them among the charges the Tabella 4 factor increases, lossReference);
+  // «al lordo»/«comprese» settles them; silence leaves them on the billed kWh. Never a default for every CTE.
+  const lossTexts = [sourceComplete(variableField), sourceComplete(fields.get("commercialTerms.imbalance")), sourceComplete(fields.get("commercialTerms.lossSemantics")), asSemantic<CteLossSemantics>(fields.get("commercialTerms.lossSemantics"))?.rawText ?? ""].filter(Boolean).join(" \n ");
+  const statedFeeLoss = (name: string): CteLossTreatment | undefined => {
+    const net = new RegExp(String.raw`${name}[^.;\n]{0,120}?al\s+netto\s+delle\s+perdite`, "i");
+    const gross = new RegExp(String.raw`${name}[^.;\n]{0,120}?(?:al\s+lordo\s+delle\s+perdite|comprensiv\w*\s+delle\s+perdite|perdite\s+(?:di\s+rete\s+)?(?:incluse|comprese))`, "i");
+    return net.test(lossTexts) ? "NET_OF_LOSSES" : gross.test(lossTexts) ? "GROSS_OF_LOSSES" : undefined;
+  };
+  const variable = restatesIndex ? null : feeComponent(variableField, `${record.ingestionId}-variable`, record.vector, tax, expectedUnit, undefined, statedFeeLoss("commercializzazion"));
+  const imbalance = feeComponent(fields.get("commercialTerms.imbalance"), `${record.ingestionId}-imbalance`, record.vector, tax, expectedUnit, undefined, statedFeeLoss("sbilanciament"));
+  // Tony 23/12/2026: the contract carries only the CTE's own one-off. «In caso di Voltura … o Subentro … € 50,00 + Iva per il
+  // costo pratica» (a Scheda sintetica line in the BPower files) is not a supply charge: it stays visible in the reading and
+  // never enters the contract, where it also displaced the exit fee (CASA PROTETTA). Its first segment only is kept as label.
+  const oneOffField = fields.get("commercialTerms.oneOffFees");
+  const oneOffLabel = oneOffField?.description?.split(";")[0]?.trim();
+  const oneOffConditional = /voltur|subentr|costo\s+pratica/i.test(oneOffLabel ?? (typeof oneOffField?.normalizedValue === "string" ? oneOffField.normalizedValue.split(";")[0] : ""));
+  const oneOff = oneOffConditional ? null : feeComponent(oneOffField, `${record.ingestionId}-one-off`, record.vector, tax, "EUR_PER_CONTRACT", oneOffLabel);
   const economicDuration = asSemantic<CteEconomicDuration>(fields.get("commercialTerms.economicDuration"));
   const lossSemantics = asSemantic<CteLossSemantics>(fields.get("commercialTerms.lossSemantics"));
   const exitFee = asSemantic<CteExitFee>(fields.get("commercialTerms.exitFee"));
@@ -497,9 +538,9 @@ export function tryBuildAuthoritativeCteContract(record: Pick<CteIngestionRecord
   // A component the reader did not return at all (undefined) is simply absent, not unmappable.
   const unmapped = [
     fields.get("commercialTerms.fixedFees")?.normalizedValue != null && !fixed ? "commercialTerms.fixedFees" : null,
-    fields.get("commercialTerms.variableFees")?.normalizedValue != null && !variable ? "commercialTerms.variableFees" : null,
+    fields.get("commercialTerms.variableFees")?.normalizedValue != null && !variable && !restatesIndex ? "commercialTerms.variableFees" : null,
     fields.get("commercialTerms.imbalance")?.normalizedValue != null && !imbalance ? "commercialTerms.imbalance" : null,
-    fields.get("commercialTerms.oneOffFees")?.normalizedValue != null && !oneOff ? "commercialTerms.oneOffFees" : null,
+    fields.get("commercialTerms.oneOffFees")?.normalizedValue != null && !oneOff && !oneOffConditional ? "commercialTerms.oneOffFees" : null,
     // A discount described only in words (for example "Porta un amico", conditional on a referral) stays visible
     // in the review but is not applied to calculations, so it never blocks approval.
     fields.get("commercialTerms.economicDuration")?.normalizedValue != null && !economicDuration ? "commercialTerms.economicDuration" : null,
@@ -508,7 +549,7 @@ export function tryBuildAuthoritativeCteContract(record: Pick<CteIngestionRecord
   ].filter((path): path is string => path !== null);
   if (unmapped.length) return authoritativeFailure("CTE_AUTHORITATIVE_MAPPING_INVALID", unmapped);
   const pricing = !fixedPricing
-    ? { mode: "INDEXED" as const, reference: expectedIndex(record.vector) as "PUN" | "PSV", spread: { amount: spread as number, currency: "EUR" as const, unit: expectedUnit, taxTreatment: tax, ...(spreadGrossOfLosses(record.fields) ? { lossTreatment: "GROSS_OF_LOSSES" as const } : {}) } }
+    ? { mode: "INDEXED" as const, reference: expectedIndex(record.vector) as "PUN" | "PSV", spread: { amount: spread as number, currency: "EUR" as const, unit: expectedUnit, taxTreatment: tax, ...(priceIncludesLosses(record.fields) ? { lossTreatment: "INCLUDED" as const } : spreadGrossOfLosses(record.fields) ? { lossTreatment: "GROSS_OF_LOSSES" as const } : {}) } }
     : fixedPricing
       ? { mode: "FIXED" as const, reference: "NONE" as const, fixedPrice: { amount: fixedPrice as number, currency: "EUR" as const, unit: expectedUnit, taxTreatment: tax }, spread: { status: "NOT_DECLARED" as const, reason: "NOT_APPLICABLE" as const } }
       : null;
@@ -524,6 +565,11 @@ export function tryBuildAuthoritativeCteContract(record: Pick<CteIngestionRecord
   const punResolutionRule = record.vector === "EE" ? punRule(fields.get("pricing.reference"), fields.get("pricing.mode"), validityDates[0], validityDates[1]) : null;
   const capacityMarketSchedule = record.vector === "EE" ? capacitySchedule(passThroughSource, validityDates[0], validityDates[1]) : [];
   const dispatching = record.vector === "EE" ? dispatchingReference(passThroughSource, validityDates[0], validityDates[1]) : null;
+  // Tony 22/12/2026 15:31Z («il motore utilizzi le clausole analitiche effettivamente applicabili»; 21/12 16:22Z: λ on the
+  // index only for «PUN Index GME*(1+λ) + K»): the CTE's own formula is kept with the loss statement even when the reading
+  // put it in another field (Be Smart MT: Scheda formula read with the price type), so the engine applies it as written.
+  const ownLossFormula = lossSemantics && !cteIndexOnlyLossFormula([lossSemantics.rawText]) ? cteIndexOnlyLossFormula([passThroughSource]) : null;
+  const statedLossSemantics = lossSemantics && ownLossFormula && lossSemantics.rawText.length + ownLossFormula.length + 3 <= 4_096 ? { ...lossSemantics, rawText: `${lossSemantics.rawText} | ${ownLossFormula}` } : lossSemantics;
   const lossEvidence = `${passThroughSource} ${lossSemantics?.rawText ?? ""} ${lossSemantics?.provenance ?? ""}`.trim();
   const losses = record.vector === "EE" ? lossReference(lossEvidence) : null;
   const structuredCustomerScope = record.vector === "EE" ? customerScopes : null;
@@ -546,7 +592,7 @@ export function tryBuildAuthoritativeCteContract(record: Pick<CteIngestionRecord
     taxTreatment: tax,
     eligibility: record.vector === "EE" ? { customerTypes: customer, ...(structuredCustomerScope ? { customerScopes: structuredCustomerScope } : {}), ...canonicalScope, ...(annualRule ? { annualConsumptionRule: annualRule } : {}), voltageLevels: voltage } : { customerTypes: customer, ...canonicalScope, ...(annualRule ? { annualConsumptionRule: annualRule } : {}) },
     pricing,
-    commercialTerms: { fixedFees: [...(fixed ? [fixed] : []), ...extraFixedFees(fixed, fields, offerName, `${record.ingestionId}-fixed`, tax)], variableFees: variable ? [variable] : [], imbalance: imbalance ? { status: "DECLARED" as const, component: imbalance } : { status: "NOT_DECLARED" as const, reason: "NOT_PROVIDED" as const }, oneOffFees: keptOneOff ? [keptOneOff] : [], commercialDiscounts: discounts ? [discounts] : [], ...(typedPassThroughComponents === null ? {} : { passThroughComponents: typedPassThroughComponents }), ...(economicDuration ? { economicDuration } : {}), ...(lossSemantics ? { lossSemantics } : {}), ...(exitFee && !keptOneOff ? { exitFee } : {}), ...(punResolutionRule ? { punRule: punResolutionRule } : {}), ...(structuredCapacitySchedule ? { capacityMarketSchedule: structuredCapacitySchedule } : {}), ...(dispatching ? { dispatchingReference: dispatching } : {}), ...(losses ? { lossReference: losses } : {}) },
+    commercialTerms: { fixedFees: [...(fixed ? [fixed] : []), ...extraFixedFees(fixed, fields, offerName, `${record.ingestionId}-fixed`, tax)], variableFees: variable ? [variable] : [], imbalance: imbalance ? { status: "DECLARED" as const, component: imbalance } : { status: "NOT_DECLARED" as const, reason: "NOT_PROVIDED" as const }, oneOffFees: keptOneOff ? [keptOneOff] : [], commercialDiscounts: discounts ? [discounts] : [], ...(typedPassThroughComponents === null ? {} : { passThroughComponents: typedPassThroughComponents }), ...(economicDuration ? { economicDuration } : {}), ...(statedLossSemantics ? { lossSemantics: statedLossSemantics } : {}), ...(exitFee && !keptOneOff ? { exitFee } : {}), ...(punResolutionRule ? { punRule: punResolutionRule } : {}), ...(structuredCapacitySchedule ? { capacityMarketSchedule: structuredCapacitySchedule } : {}), ...(dispatching ? { dispatchingReference: dispatching } : {}), ...(losses ? { lossReference: losses } : {}) },
   } as CteContract;
   try { validateCteContract(contract); } catch (error) { const code = (error as { code?: unknown })?.code; return authoritativeFailure("CTE_AUTHORITATIVE_SCHEMA_INVALID", [typeof code === "string" ? code : "contract"]); }
   return { contract, errorCode: null, validationPaths: [] };
@@ -571,12 +617,18 @@ function money(field: CteExtractionField | undefined, vector: CteIngestionRecord
   // the 15 is €/mese, not €/kWh and not yearly (Be Smile FLEX 25, Tony 26/10).
   const lines = String(typeof field?.value === "string" ? field.value : field?.sourceText ?? "").split(/;|\n|\u2022/).map((line) => line.replace(/\s+/g, " ").trim()).filter((line) => /\d/.test(line));
   const head = lines.length > 1 && /\/\s*(?:mwh|kwh|smc|pod|mese|month|anno|year)|mensil|annu[oaie]|all'anno|per anno|al mese/i.test(lines[0]) ? lines[0] : whole;
-  const raw = head;
+  // Tony 22/12/2026 14:43Z: an aside in brackets («15 €/mese (riepilogata nella Scheda come 180 €/POD/anno)») restates the
+  // amount; unit and period come from the amount itself, not from the restatement.
+  const raw = head.replace(/\s*\([^)]*(?:\)|$)/g, " ").trim() || head;
   // Bring €/MWh and c€/kWh (or c€/Smc) to the €/kWh and €/Smc used everywhere else.
   const perMwh = /\/\s*mwh/i.test(raw);
   const cents = /c\s*€|cent(?:esimi)?\s+di\s+euro|\bcent\b/i.test(raw) && /kwh|smc/i.test(raw);
   const value = stated === null ? null : perMwh ? Number((stated / 1000).toPrecision(12)) : cents ? Number((stated / 100).toPrecision(12)) : stated;
-  const unit = perMwh ? "\u20AC/kWh" : /\/\s*pod/i.test(raw) ? "\u20AC/POD" : /\/\s*(?:kwh|kWh)/.test(raw) ? "\u20AC/kWh" : /\/\s*(?:smc|Smc)/.test(raw) ? "\u20AC/Smc" : /\/\s*(?:mese|month|mensil)/i.test(raw) ? "\u20AC/mese" : /\/\s*(?:anno|year)\b|\bannu[oaie]\b|all'anno|per anno/i.test(raw) ? "\u20AC/anno" : defaultUnit;
+  // Tony 22/12/2026 18:02Z (protocollo di affidabilità: «Vietato inventare unità di misura»): the unit is the one printed with
+  // the amount. The field's usual unit is kept only when the clause names it in words (kWh, Smc, euro); an amount printed
+  // with no unit gets none, so the contract cannot be built from it and the CTE asks for Modifica instead of a guess.
+  const statedDefault = defaultUnit === "\u20AC" ? (/€|\beur(?:o)?\b/i.test(raw) ? defaultUnit : "") : defaultUnit === "\u20AC/kWh" ? (/kwh/i.test(raw) ? defaultUnit : "") : defaultUnit === "\u20AC/Smc" ? (/smc/i.test(raw) ? defaultUnit : "") : defaultUnit;
+  const unit = perMwh ? "\u20AC/kWh" : /\/\s*pod/i.test(raw) ? "\u20AC/POD" : /\/\s*(?:kwh|kWh)/.test(raw) ? "\u20AC/kWh" : /\/\s*(?:smc|Smc)/.test(raw) ? "\u20AC/Smc" : /\/\s*(?:mese|month|mensil)|\bal\s+mese\b|\bmensil[ei]\b/i.test(raw) ? "\u20AC/mese" : /\/\s*(?:anno|year)\b|\bannu[oaie]\b|all'anno|per anno/i.test(raw) ? "\u20AC/anno" : statedDefault;
   const periodicity = /annuo|anno/i.test(raw) ? "anno" : /mese|mensil/i.test(raw) ? "mese" : undefined;
   const conditions = [...whole.matchAll(/(?:al netto|incluse?|escluse?|secondo)[^.;]*/gi)].map((match) => match[0].trim()).filter(Boolean);
   return base(field?.path ?? "", value, field, { unit, periodicity, conditions: conditions.length ? conditions : undefined });
@@ -589,7 +641,9 @@ function customerFields(field: CteExtractionField | undefined): readonly CteRevi
   else if (/^\s*(?:DOMESTIC|RESIDENTIAL)\s*$/i.test(raw)) customer = "Domestico";
   else if (/non\s+domestic[oi]/i.test(raw) && /altri\s+usi/i.test(raw)) customer = /business/i.test(raw) ? "Non domestico \u2013 Altri usi Business" : "Non domestico \u2013 Altri usi";
   // Keep thousands separators: "Clienti non domestici (>50.000 kWh/anno)" must not stop at "50".
-  else if (customer) customer = customer.split(/;|,(?!\d)|\.(?!\d)/, 1)[0].trim();
+  // Tony 22/12/2026 14:43Z: the customer type may come after a first clause («Clienti già in fornitura con …, finali
+  // titolari di utenze di tipo Domestico»): keep the first part that names it.
+  else if (customer) { const parts = customer.split(/;|,(?!\d)|\.(?!\d)/).map((part) => part.trim()).filter(Boolean); customer = parts.find((part) => /domestic|residenzial|altri\s+usi|business|impres|aziend/i.test(part)) ?? parts[0] ?? customer; }
   result.push(base("eligibility.customerTypes", customer, field));
   const range = raw.match(/(?:oltre|tra|da)\s+([\d.,]+)\s*(?:kwh(?:\/anno)?\s*)?(?:e|-)\s*fino\s+a\s+([\d.,]+)\s*kwh(?:\/anno)?/i) ?? raw.match(/([\d.,]+)\s*kwh[^.]*?fino\s+a\s+([\d.,]+)\s*kwh/i);
   if (range) result.push(base("eligibility.consumptionRange", `Oltre ${range[1]} e fino a ${range[2]} kWh/anno`, field));
@@ -706,7 +760,7 @@ function reviewField(fieldKey: string, field: CteExtractionField | undefined, ve
   if (fieldKey === "pricing.reference") { const expected = expectedIndex(vector); const raw = text(field); return base(fieldKey, expected && new RegExp("\\b" + expected + "\\b", "i").test(raw) ? expected : null, field); }
   if (fieldKey === "pricing.spread.amount") return money(field, vector, vector === "GAS" ? "\u20AC/Smc" : "\u20AC/kWh");
   if (fieldKey === "pricing.fixedPrice.amount") return money(field, vector, vector === "GAS" ? "\u20AC/Smc" : "\u20AC/kWh");
-  if (fieldKey === "commercialTerms.fixedFees") return withAllLines(money(field, vector, "\u20AC"), field);
+  if (fieldKey === "commercialTerms.fixedFees") return withAllLines(money(field, vector, ""), field);
   if (fieldKey === "commercialTerms.variableFees" || fieldKey === "commercialTerms.imbalance") return withAllLines(money(field, vector, vector === "GAS" ? "\u20AC/Smc" : "\u20AC/kWh"), field);
   if (fieldKey === "commercialTerms.additionalServices") { const raw = text(field); return base(fieldKey, raw ? raw.slice(0, 600) : null, field); }
   if (fieldKey === "commercialTerms.commercialDiscounts") return base(fieldKey, concise(text(field)), field);
@@ -836,13 +890,29 @@ export function normalizeCteReview(record: Pick<CteIngestionRecord, "fields" | "
 }
 
 export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vector" | "documentType" | "candidate"> & Partial<Pick<CteIngestionRecord, "reviewedCandidate" | "ingestionId" | "documentId" | "status" | "extractionNotes" | "sourceDocuments" | "clarifications" | "regulatoryFindings">> & { readonly tenantId?: string }, now?: string): CteApprovalGate {
+  // Tony 22/12/2026 14:43Z: an uncertain field whose clause is printed in the kept CTE counts as read from the document.
+  if (record.sourceDocuments?.length && record.status !== "APPROVED") record = { ...record, fields: documentReadFields(record.fields, record.sourceDocuments) };
   const review = normalizeCteReview(record);
   const blockers = [...review.approvalGate.blockers];
   if (record.documentType !== "CTE" || (record.vector !== "EE" && record.vector !== "GAS")) blockers.push({ code: "CLASSIFICATION_UNCONFIRMED", label: "Classificazione del documento non confermata", required: true });
+  // Tony 22/12/2026 18:02Z (protocollo di affidabilità, regole 6 e 8: «Vietato utilizzare nel calcolo corrispettivi estratti
+  // con incertezza non risolta»): a field that restricts the offer or enters the calculation and is still uncertain (read
+  // with doubt, or its clause not found in the full document) keeps the CTE out of approval, so out of every simulation,
+  // until it is confirmed on the PDF with Modifica. Only this CTE is blocked; nothing is guessed in its place.
+  if (record.status !== "APPROVED") {
+    const unresolved = record.fields.filter((field) => CTE_DOCUMENT_VERIFIED_PATHS.test(field.path) && field.status === "UNCERTAIN" && field.value !== null && field.value !== undefined && field.value !== "" && !(Array.isArray(field.value) && field.value.length === 0));
+    if (unresolved.length) {
+      const describe = (field: (typeof unresolved)[number]) => {
+        const evidence = (field as { readonly documentEvidence?: { readonly found: boolean } }).documentEvidence;
+        return `${labels[field.path] ?? field.path}${field.sourcePage ? ` (p. ${field.sourcePage})` : ""}${evidence && !evidence.found ? ": clausola non trovata nel documento" : ": lettura incerta"}`;
+      };
+      blockers.push({ code: "REQUIRED_FIELD_UNCERTAIN", fieldKey: unresolved[0].path, label: `Dati non riscontrati sul documento originale: ${[...new Set(unresolved.map(describe))].join("; ")}. Confermali sul PDF con Modifica: finché restano incerti la CTE non entra nei calcoli`, required: true });
+    }
+  }
   const persistedCandidate = record.reviewedCandidate ?? record.candidate;
   let contract: CteContract | null = null;
   if (persistedCandidate) {
-    try { validateCteContract(persistedCandidate); contract = persistedCandidate as CteContract; } catch { blockers.push({ code: "AUTHORITATIVE_CONTRACT_INVALID", label: "Contratto autorevole non valido: schema da verificare", required: true }); }
+    try { validateCteContract(persistedCandidate); contract = documentVoltageScopedContract(persistedCandidate as CteContract, record.sourceDocuments); } catch { blockers.push({ code: "AUTHORITATIVE_CONTRACT_INVALID", label: "Contratto autorevole non valido: schema da verificare", required: true }); }
   } else if (record.ingestionId && record.documentId && record.tenantId && blockers.length === 0) {
     const built = tryBuildAuthoritativeCteContract(record as Pick<CteIngestionRecord, "ingestionId" | "documentId" | "fields" | "vector" | "documentType"> & { readonly tenantId: string });
     contract = built.contract ?? null;
@@ -852,6 +922,11 @@ export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vec
   }
   // Tony (27/10): "non posso permettere di avere letture errate". A CTE whose text names a charge the reading did not
   // turn into the contract cannot be approved until the reading is corrected.
+  if (contract && record.status !== "APPROVED" && record.sourceDocuments?.length) {
+    const kept = record.sourceDocuments.filter((document) => document.textStatus === "AVAILABLE" && document.role !== "CHIARIMENTO").map((document) => despacedText(document.text));
+    const missed = [...unreadKwhCharges(kept, contract), ...unreadOtherCharges(kept, contract)];
+    if (missed.length) blockers.push({ code: "AUTHORITATIVE_CONTRACT_MISSING", label: `La CTE indica ${missed.length === 1 ? "una voce economica" : `${missed.length} voci economiche`} che la lettura non ha riportato nel contratto («${missed.slice(0, 3).join("»; «")}»): rileggi la CTE o correggi con Modifica`, required: true });
+  }
   if (contract && record.vector === "EE" && record.status !== "APPROVED") {
     const gaps = passThroughReadingGaps(record.fields, contract);
     if (gaps.length) blockers.push({ code: "AUTHORITATIVE_CONTRACT_MISSING", label: `La CTE cita ${gaps.join(", ")} ma la lettura non li ha riconosciuti: rileggi la CTE o correggi con Modifica`, required: true });
@@ -859,7 +934,9 @@ export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vec
   // Tony (22/12/2026, «VALIDAZIONE NORMATIVA ED ECONOMICA»): every open «Da chiarire» finding blocks approval with the
   // clause, the rule and the question; the contract is never changed to make it pass.
   const regulatoryCheck = contract ? cteRegulatoryCheck({ vector: record.vector, fields: record.fields, extractionNotes: record.extractionNotes, contract, documents: record.sourceDocuments, clarifications: record.clarifications, recordedFindings: record.regulatoryFindings }) : undefined;
-  if (regulatoryCheck && record.status !== "APPROVED") for (const finding of regulatoryCheck.openFindings) blockers.push({ code: "CLARIFICATION_REQUIRED", label: cteFindingBlockerLabel(finding), required: true, finding });
+  // Tony 22/12/2026 14:43Z, punto 10: one concise reason in the red box; the findings with clauses, rules and questions
+  // are listed once, grouped, in «Stato validazione». Every open finding still blocks approval.
+  if (regulatoryCheck && record.status !== "APPROVED" && regulatoryCheck.openFindings.length) blockers.push({ code: "CLARIFICATION_REQUIRED", label: `${cteValidationReason(regulatoryCheck.openFindings)} ${regulatoryCheck.openFindings.some((finding) => finding.kind === "DIFFORMITA") ? "Serve una CTE corretta dal venditore: dettagli in «Stato validazione»." : "Dettagli e domande al venditore in «Stato validazione»."}`, required: true, finding: regulatoryCheck.openFindings[0] });
   // An expired CTE cannot be archived, so say it here instead of failing when Approva is pressed.
   const until = contract ? (contract.expiry.status === "EXPIRES_ON" ? contract.expiry.date : contract.validity.periodEnd) : null;
   const today = (now ?? new Date().toISOString()).slice(0, 10);
@@ -879,10 +956,82 @@ export function passThroughReadingGaps(fields: readonly { readonly sourceText?: 
   // 48.9): naming it is the reading of dispatching and capacity.
   const cdispd = /\bCDISPD\b|art(?:icolo|\.)?\s*48\s+(?:del\s+)?TIV/i.test(text);
   if (cdispd) return /sbilanciament/i.test(text) && !included("sbilanciament") && terms.imbalance.status !== "DECLARED" ? ["lo sbilanciamento"] : [];
+  // Tony 22/12/2026 14:43Z, punto 7: for household EE offers that send dispatching to the ARERA values («corrispettivi ARERA
+  // … relativi al dispacciamento»), the official source decides: households pay the CDISPD (art. 48 TIV, 386/2025), which
+  // the engine applies from the official data and which also covers the capacity market. Not a reading gap.
+  const householdOnly = contract.vector === "EE" && contract.eligibility.customerTypes.length === 1 && contract.eligibility.customerTypes[0] === "RESIDENTIAL";
+  if (householdOnly && /(?:ARERA|Autorit)[^.]{0,200}dispacciament|dispacciament[^.]{0,200}(?:ARERA|Autorit)/i.test(text)) return /sbilanciament/i.test(text) && !included("sbilanciament") && terms.imbalance.status !== "DECLARED" ? ["lo sbilanciamento"] : [];
   if (/dispacciament/i.test(text) && !included("dispacciament") && !terms.dispatchingReference && !(terms.passThroughComponents ?? []).some((item) => item.kind === "DISPATCHING")) gaps.push("il dispacciamento");
   if (/mercato\s+(?:della\s+)?capacit|capacity\s+market/i.test(text) && !included("capacit") && !(terms.capacityMarketSchedule ?? []).length && !(terms.passThroughComponents ?? []).some((item) => item.kind === "CAPACITY_MARKET")) gaps.push("il mercato della capacità");
   if (/sbilanciament/i.test(text) && !included("sbilanciament") && terms.imbalance.status !== "DECLARED") gaps.push("lo sbilanciamento");
   return gaps;
+}
+
+/** Tony 22/12/2026 16:49Z («Rileva tutte le voci economiche espresse in €/kWh … comprese quelle nelle tabelle e nelle
+ *  clausole successive»): every seller charge the kept documents state «pari a X €/kWh» must be in the contract. Regulated
+ *  values quoted «attualmente pari a», index values (PUN, F0–F3) and Scheda totals are information, never charges. A charge
+ *  the reading missed blocks approval on the server until the reading is corrected. Returns the missed clauses. */
+export function unreadKwhCharges(documentTexts: readonly string[], contract: CteContract): readonly string[] {
+  const terms = contract.commercialTerms;
+  const known = [
+    ...(contract.pricing.mode === "INDEXED" ? [contract.pricing.spread.amount] : contract.pricing.mode === "FIXED" && contract.pricing.fixedPrice ? [contract.pricing.fixedPrice.amount] : []),
+    ...terms.variableFees.map((fee) => fee.amount),
+    ...(terms.imbalance.status === "DECLARED" ? [terms.imbalance.component.amount] : []),
+    ...(terms.capacityMarketSchedule ?? []).map((entry) => entry.value),
+    ...(terms.passThroughComponents ?? []).flatMap((item) => item.declarationState === "EXPLICIT_COMPONENT" ? [item.fee.amount] : []),
+  ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  const missed: string[] = [];
+  for (const text of documentTexts) {
+    for (const match of text.matchAll(/pari\s+a\s+(?:€\s*)?(\d+[.,]\d+)\s*(?:€|eur)\s*\/\s*kWh/gi)) {
+      const index = match.index ?? 0;
+      const before = text.slice(Math.max(0, index - 140), index);
+      const label = before.split(/[.;\n•]/).pop() ?? "";
+      if (/attualmente|\bPUN\b|\bF[0-3]\b|massimo|totale|importo\s+unitario/i.test(label)) continue;
+      if (!/corrispettiv|quota|commercializz|sbilanc|maggiorazion|capacity|capacit|spread|componente|contributo|onere/i.test(label)) continue;
+      const amount = Number(match[1].replace(",", "."));
+      if (amount === 0 || known.some((value) => Math.abs(value - amount) < 1e-9)) continue;
+      missed.push(`${label.trim()} ${match[0]}`.replace(/\s+/g, " ").trim());
+    }
+  }
+  return [...new Set(missed)];
+}
+
+/** Tony 22/12/2026 18:02Z (protocollo di affidabilità, punto 8: «Controlla anche quote fisse, importi una tantum, penali e
+ *  componenti duplicate, non soltanto le voci in €/kWh»): every seller charge the kept documents state in euro per month, per
+ *  year, per POD, once, or as a penalty (amount or percentage) must be in the contract. Guarantees (deposito cauzionale),
+ *  indemnities, estimated annual spend, taxes, regulated and index values are information, never charges. Returns the
+ *  clauses the reading missed; the approval gate blocks the CTE until the reading is corrected. */
+export function unreadOtherCharges(documentTexts: readonly string[], contract: CteContract): readonly string[] {
+  const terms = contract.commercialTerms;
+  const fees = [...terms.fixedFees, ...terms.oneOffFees, ...terms.commercialDiscounts, ...terms.variableFees];
+  const known = [
+    ...fees.flatMap((fee) => [fee.amount, fee.amount * 12, fee.amount / 12, ...("monthlyEquivalent" in fee && typeof fee.monthlyEquivalent === "number" ? [fee.monthlyEquivalent] : [])]),
+    ...(terms.exitFee ? [terms.exitFee.amount] : []),
+  ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  const charge = /corrispettiv|quota\s+fissa|contribut|oner\w*\s+di\s+recesso|penal|costo\s+(?:pratica|di\s+gestione|di\s+attivazione|amministrativ)|una\s+tantum|commercializz|canone|gestione|abbonament|servizio|spesa\s+(?:fissa|aggiuntiva)/i;
+  // Audit 23/12/2026: voltura, subentro and «costo pratica» never enter the contract (see oneOffConditional above), so they
+  // cannot be a «voce non riportata» either: otherwise a CTE that names them would stay blocked whatever the reading.
+  const information = /voltur|subentr|costo\s+pratica|deposit|cauzion|garanzi|indennizz|spesa\s+annua|stimat|totale|accis|\biva\b|impost|bonus|arera|autorit|distribut|trasporto|oneri\s+(?:generali|di\s+sistema)|attualmente|\bPUN\b|\bPSV\b|\bF[0-3]\b|minimo|massimo|potenza\s+impegnata|soll?ecit|interess|mora|ritard|rimbors|ripensamento|capitale|sociale/i;
+  const missed: string[] = [];
+  const amountOf = (raw: string) => Number(raw.replace(/\.(?=\d{3}(?:\D|$))/g, "").replace(",", "."));
+  for (const text of documentTexts) {
+    const euro = /(?:(?:€|euro)\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)|(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:€|euro))(?!\s*\/\s*(?:kwh|mwh|smc))(?!\d)/gi;
+    const percent = /(?:pari\s+al?\s+)(\d+(?:[.,]\d+)?)\s*%/gi;
+    for (const match of [...text.matchAll(euro), ...text.matchAll(percent)]) {
+      const index = match.index ?? 0;
+      const before = text.slice(Math.max(0, index - 140), index);
+      const label = before.split(/[.;\n•]/).pop() ?? "";
+      const after = text.slice(index, index + match[0].length + 40).split(/[.;\n]/)[0] ?? "";
+      const isPercent = match[0].includes("%");
+      if (isPercent ? !/penal|recesso/i.test(label) : !charge.test(label)) continue;
+      if (information.test(label) || information.test(after)) continue;
+      const amount = amountOf(match[1] ?? match[2] ?? "");
+      if (!Number.isFinite(amount) || amount === 0) continue;
+      if (!isPercent && known.some((value) => Math.abs(value - amount) < 0.005)) continue;
+      missed.push(`${label.trim()} ${match[0]}`.replace(/\s+/g, " ").trim());
+    }
+  }
+  return [...new Set(missed)];
 }
 
 export function formatCteReviewValue(field: CteReviewField): string {

@@ -101,7 +101,7 @@ export async function validateCteIngestion(input: { readonly tenantId: string; r
     const archive = await input.archiveRepository.get(input.tenantId, archiveId);
     archiveVersionId = archive?.currentApprovedVersionId ?? null;
     if (archive && result.outcome === "DA_CHIARIRE" && commercialStatusOf(archive) === "ACTIVE") {
-      const reason = `${CTE_SUSPENSION_REASON_PREFIX} ${result.openFindings.map((finding) => finding.kind === "DIFFORMITA" ? `potenziale difformità normativa: ${finding.label}` : finding.label).join("; ")}`.slice(0, 500);
+      const reason = `${CTE_SUSPENSION_REASON_PREFIX} ${result.openFindings.map((finding) => finding.kind === "DIFFORMITA" ? `difformità sostanziale: ${finding.label}` : finding.label).join("; ")}`.slice(0, 500);
       await blockCteArchive(input.archiveRepository, input.tenantId, archiveId, input.actor, reason);
       suspended = true;
     } else if (archive && result.outcome === "DA_CHIARIRE") suspended = commercialStatusOf(archive) === "BLOCKED";

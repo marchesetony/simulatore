@@ -2,6 +2,8 @@ import { AuthenticationError } from "../../../lib/auth/errors";
 import { requestPrincipal } from "../../../lib/auth/request";
 import type { AuthenticatedPrincipal } from "../../../lib/auth/types";
 import { readinessReport, type ReadinessReport } from "../../../lib/readiness";
+import { runtimeRepositories } from "../../../lib/persistence/adapter";
+import { canSeeInternalAnomalies } from "../../../lib/access/internal-anomalies";
 
 export const runtime = "nodejs";
 
@@ -37,13 +39,14 @@ function safeReadiness(readiness: ReadinessReport): ReadinessReport {
   };
 }
 
-function authenticatedResponse(principal: AuthenticatedPrincipal, readiness: ReadinessReport): Response {
+function authenticatedResponse(principal: AuthenticatedPrincipal, readiness: ReadinessReport, internalAnomalies: boolean): Response {
   return Response.json({
     authenticated: true,
     authenticationState: "AUTHENTICATED",
     principalId: principal.userId,
     role: principal.role,
     tenantId: principal.tenantId,
+    internalAnomalies,
     authSource: principal.source,
     runtimeMode: readiness.runtimeMode,
     readiness: safeReadiness(readiness),
@@ -64,7 +67,7 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const principal = await requestPrincipal(request, "READ");
     if ((readiness.runtimeMode === "local" && principal.source !== "LOCAL_SYNTHETIC") || (readiness.runtimeMode === "production" && principal.source !== "VERIFIED_SESSION")) throw new Error("AUTHENTICATION_INVALID");
-    return authenticatedResponse(principal, readiness);
+    return authenticatedResponse(principal, readiness, await canSeeInternalAnomalies(principal, runtimeRepositories()).catch(() => false));
   } catch (error) {
     const failure = safeFailure(error);
     return Response.json({

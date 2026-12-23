@@ -206,6 +206,7 @@ function timelineFor(
     ...(regulatoryVariant === undefined ? {} : { regulatoryVariant }),
     periodStart: request.supplyPeriod.periodStart,
     periodEnd: request.supplyPeriod.periodEnd,
+    verifiedApplicability: true,
   }).catch((error: unknown) => {
     if (error instanceof Error && error.message.startsWith("REGULATORY_TIMELINE_")) error.message = `${error.message.split(":")[0]}:${componentCode}`;
     throw error;
@@ -337,7 +338,7 @@ export async function calculateRegulatedEeSubset(
     // (TIV comma 48.9) while transport and system charges are fixed for the year: a month of CDISPD not yet in the archive
     // leaves only dispatching out, never transport and oneri.
     const cdispd = nonResident ? null : await timelineFor(request, context, bridge, "DISPATCHING_TOTAL", "EUR/KWH").catch((error: unknown) => {
-      if (error instanceof Error && error.message.startsWith("REGULATORY_TIMELINE_GAP")) return null;
+      if (error instanceof Error && /^REGULATORY_TIMELINE_(?:GAP|UNVERIFIED)/.test(error.message)) return null;
       throw error;
     });
     const uc3 = await timelineFor(request, context, bridge, "UC3", "EUR/KWH");

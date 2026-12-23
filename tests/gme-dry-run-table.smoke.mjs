@@ -8,14 +8,17 @@ const read = [
   ["2026-11", 274.27, 259.16, 225.05, 233.83], ["2026-10", 233.39, 252.14, 215.88, 226.5], ["2026-09", 206.35, 227.58, 197.02, 204.82],
   ["2026-08", 174.52, 204.35, 171.72, 179.92], ["2026-07", 154.2, 169.38, 152.26, 156.77], ["2026-06", 125.76, 151.7, 127.24, 133.67],
 ];
-const months = read.map(([month, f1, f2, f3, punop]) => ({ month, state: "READY_DRY_RUN", monthly: null, bands: { f1, f2, f3, url: pdf(`bands-${month}`) },
-  punop: { value: punop, label: `PUNop${month}`, url: pdf(`300-05-${month}`), errors: [] }, errors: ["PUN_INDEX_SOURCE_NOT_CONFIGURED"] }));
+// Tony 23/12/2026: the PUN Index GME (Newsletter GME, Tabella 1) is a column of its own; November 2026 = 248,85 €/MWh (n. 209).
+const NEWSLETTER = "https://gme.mercatoelettrico.org/Portals/0/Documents/Newsletter/20261223Newsletter.pdf";
+const months = read.map(([month, f1, f2, f3, punop]) => ({ month, state: "READY_DRY_RUN", monthly: month === "2026-11" ? { value: 248.85, newsletter: "209", url: NEWSLETTER } : null, bands: { f1, f2, f3, url: pdf(`bands-${month}`) },
+  punop: { value: punop, label: `PUNop${month}`, url: pdf(`300-05-${month}`), errors: [] }, errors: month === "2026-11" ? [] : ["GME_NEWSLETTER_NOT_PUBLISHED_YET"] }));
 const rows = gmeDryRunRows(months);
-assert.deepEqual(rows.map((row) => [row.monthLabel, row.f1, row.f2, row.f3, row.punop, row.status]), [
-  ["Nov 2026", "274,27", "259,16", "225,05", "233,83", "Pronto"], ["Ott 2026", "233,39", "252,14", "215,88", "226,50", "Pronto"],
-  ["Set 2026", "206,35", "227,58", "197,02", "204,82", "Pronto"], ["Ago 2026", "174,52", "204,35", "171,72", "179,92", "Pronto"],
-  ["Lug 2026", "154,20", "169,38", "152,26", "156,77", "Pronto"], ["Giu 2026", "125,76", "151,70", "127,24", "133,67", "Pronto"],
+assert.deepEqual(rows.map((row) => [row.monthLabel, row.f1, row.f2, row.f3, row.punIndex, row.punop, row.status]), [
+  ["Nov 2026", "274,27", "259,16", "225,05", "248,85", "233,83", "Pronto"], ["Ott 2026", "233,39", "252,14", "215,88", "—", "226,50", "Parziale"],
+  ["Set 2026", "206,35", "227,58", "197,02", "—", "204,82", "Parziale"], ["Ago 2026", "174,52", "204,35", "171,72", "—", "179,92", "Parziale"],
+  ["Lug 2026", "154,20", "169,38", "152,26", "—", "156,77", "Parziale"], ["Giu 2026", "125,76", "151,70", "127,24", "—", "133,67", "Parziale"],
 ]);
+assert.ok(gmeDryRunSources(months)[0].documents.some((doc) => doc.url === NEWSLETTER && /Newsletter n\. 209, Tabella 1/.test(doc.label)));
 // Values unchanged: the displayed text reads back to the same number.
 for (const [index, [, f1, f2, f3, punop]] of read.entries()) {
   assert.deepEqual([rows[index].f1, rows[index].f2, rows[index].f3, rows[index].punop].map((text) => Number(text.replace(",", "."))), [f1, f2, f3, punop]);
@@ -40,15 +43,15 @@ assert.equal(onlyPunop.status, "Parziale");
 // Documents and provenance, apart from the values.
 const sources = gmeDryRunSources(months);
 assert.equal(sources[0].monthLabel, "Nov 2026");
-assert.deepEqual(sources[0].documents.map((doc) => doc.url), [pdf("bands-2026-11"), pdf("300-05-2026-11")]);
-assert.match(sources[0].outcome, /PUN_INDEX_SOURCE_NOT_CONFIGURED/);
+assert.deepEqual(sources[0].documents.map((doc) => doc.url), [pdf("bands-2026-11"), NEWSLETTER, pdf("300-05-2026-11")]);
+assert.match(sources[1].outcome, /GME_NEWSLETTER_NOT_PUBLISHED_YET/);
 
-// The panel uses the new table: six columns, unit once in the header, the single note under the table, sources in a separate block.
+// The panel uses the new table: seven columns (PUN Index GME since 23/12/2026), unit once in the header, the single note under the table, sources in a separate block.
 const panel = await (await import("node:fs/promises")).readFile("app/components/TestAreaPanel.tsx", "utf8");
 const table = panel.slice(panel.indexOf("function PunTable("), panel.indexOf("function TestAreaPunDryRun("));
 assert.equal((table.match(/€\/MWh/g) ?? []).length, 1, "€/MWh una sola volta");
-for (const header of [">Mese<", ">F1<", ">F2<", ">F3<", ">PUNop 300/05<", ">Stato<"]) assert.ok(table.includes(header), header);
-assert.ok(table.includes("PUN Index GME: fonte non configurata")); assert.ok(table.includes("Documenti ufficiali e provenienza"));
+for (const header of [">Mese<", ">F1<", ">F2<", ">F3<", ">PUN Index GME<", ">PUNop 300/05<", ">Stato<"]) assert.ok(table.includes(header), header);
+assert.ok(table.includes("PUN Index GME: Newsletter GME, Tabella 1")); assert.ok(!table.includes("fonte non configurata")); assert.ok(table.includes("Documenti ufficiali e provenienza"));
 assert.ok(table.indexOf("gme-table-scroll") < table.indexOf("<table"), "scorrimento orizzontale");
 const css = await (await import("node:fs/promises")).readFile("app/globals.css", "utf8");
 assert.match(css, /\.gme-table-scroll \{ overflow-x: auto;/); assert.match(css, /\.gme-table th, \.gme-table td \{ border: 1px solid/); assert.match(css, /white-space: nowrap/);

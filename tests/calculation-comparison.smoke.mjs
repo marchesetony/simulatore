@@ -103,7 +103,17 @@ try {
   assert.equal(indexedEeResult.marketData.length, 2);
   assert.equal(indexedEeResult.components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD").length, 6);
   // The CTE on the monthly PUN Index GME: never calculated on the bands in its place, whatever the bill.
-  await assert.rejects(() => calculateApprovedOffer(cteRepository, marketRepository, indexedEeRequest, punIndexEe.archiveId), /PUN_INDEX_SOURCE_NOT_CONFIGURED/);
+  // Tony 23/12/2026: the source is the GME Newsletter, Tabella 1. Without the documented monthly value of the month the CTE stops
+  // (never the bands in its place); with it, every kWh is priced on the monthly PUN Index only.
+  await assert.rejects(() => calculateApprovedOffer(cteRepository, marketRepository, indexedEeRequest, punIndexEe.archiveId), /MARKET_MONTHLY_PUN_MISSING/);
+  const newsletterMonthly = { value: 248.85, currency: "EUR", unit: "EUR_PER_MWH" };
+  await addMarket(marketRepository, { ...pun("2026-04"), monthly: newsletterMonthly, officialComponents: { monthly: { sourceId: "GME_NEWSLETTER_PUN_INDEX", url: "https://gme.mercatoelettrico.org/Portals/0/Documents/Newsletter/20260515Newsletter.pdf", sha256: "a".repeat(64), newsletter: "209" } } });
+  const aprilRequest = eeRequest({ supplyPeriod: { periodStart: "2026-04-01", periodEnd: "2026-05-01" }, consumption: { basis: "PERIOD", unit: "KWH", f1: 300, f2: 100, f3: 100 } });
+  const punIndexEnergy = (await calculateApprovedOffer(cteRepository, marketRepository, aprilRequest, punIndexEe.archiveId)).components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD");
+  assert.deepEqual(punIndexEnergy.map((component) => [component.formulaInputs.band, component.formulaInputs.punEurPerMwh, component.formulaInputs.quantityKwh]), [["F0", 248.85, 500]], "PUN Index CTE: monthly value only");
+  // The CTE defined per band stays on the bands, even when the monthly PUN Index of the month is in the archive.
+  const bandsWithMonthly = (await calculateApprovedOffer(cteRepository, marketRepository, aprilRequest, indexedEe.archiveId)).components.filter((component) => component.formulaId === "EE_PUN_MWH_TO_KWH_PLUS_SPREAD");
+  assert.deepEqual(bandsWithMonthly.map((component) => component.formulaInputs.band), ["F1", "F2", "F3"], "per-band CTE: bands only");
   // Tony (29/10, "stessa cte, stessa bolletta"): a monorario bill simulated with its own CTE needs the month's single PUN, as the
   // bill does: with no authorised monthly PUN Index it stops (17/12/2026), never falls back to the bands; any other CTE, or a bill
   // priced by band, keeps the F1/F2/F3 PUN.

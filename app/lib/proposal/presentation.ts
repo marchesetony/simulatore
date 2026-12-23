@@ -45,6 +45,10 @@ export interface ProposalPresentation {
   readonly billTotal?: number | null;
   /** Tony (21/12/2026): the components compared with the offer, when the invoice total also holds extraordinary items. */
   readonly billComparableTotal?: number | null;
+  /** Tony 22/12/2026 18:02Z (regola 5): the printed total does not reconcile; the gap in euro and its cause stay visible. */
+  /** Tony 22/12/2026 18:02Z (regola 5): the same-CTE gap named by its cause (documented roundings, missing data, to check). */
+  readonly sameOfferHeadline?: string;
+  readonly billUnreconciled?: { readonly gap: number; readonly cause: string } | null;
   readonly calculationDate?: string | null;
   readonly cteValidFrom?: string | null;
   readonly cteValidTo?: string | null;
@@ -98,6 +102,8 @@ export function parseProposalPresentation(value: unknown): ProposalPresentation 
     ...(isoDate(input.billIssueDate) ? { billIssueDate: isoDate(input.billIssueDate) } : {}),
     ...(input.billTotal === undefined ? {} : { billTotal: amount(input.billTotal) }),
     ...(input.billComparableTotal === undefined || input.billComparableTotal === null ? {} : { billComparableTotal: amount(input.billComparableTotal) }),
+    ...(typeof input.sameOfferHeadline === "string" && input.sameOfferHeadline ? { sameOfferHeadline: text(input.sameOfferHeadline, 160) } : {}),
+    ...(input.billUnreconciled && typeof input.billUnreconciled === "object" ? { billUnreconciled: { gap: amount((input.billUnreconciled as { readonly gap?: unknown }).gap) ?? 0, cause: text(String((input.billUnreconciled as { readonly cause?: unknown }).cause ?? ""), 200) } } : {}),
     ...(isoDate(input.calculationDate) ? { calculationDate: isoDate(input.calculationDate) } : {}),
     ...(isoDate(input.cteValidFrom) ? { cteValidFrom: isoDate(input.cteValidFrom) } : {}),
     ...(isoDate(input.cteValidTo) ? { cteValidTo: isoDate(input.cteValidTo) } : {}),

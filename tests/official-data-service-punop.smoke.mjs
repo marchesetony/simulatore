@@ -89,11 +89,11 @@ function site({ months = ["2026-05"], pdf = {} } = {}) {
   assert.ok(!may.errors.some((error) => /PUNOP/.test(error)), "never mixed into the PUN errors");
 }
 
-// 6. The GME pages authorised by Tony (17/12/2026): only «Prezzo medio per fasce» and «Prezzo medio delibera 300/05».
+// 6. The three GME pages named by Tony.
 {
   const pages = await gmeSourcePages(createOfficialFetch({ fetchImpl: site(), now: () => NOW, sleep: async () => undefined }).fetch, []);
-  assert.deepEqual(pages.map((page) => page.id), ["GME_PUN_BANDS", "ARERA_300_05_ART_5_2"]);
-  assert.deepEqual(pages.map((page) => page.reachable), [false, true]);
+  assert.deepEqual(pages.map((page) => page.id), ["GME_PUN_BANDS", "ARERA_300_05_ART_5_2", "GME_PUN_INDEX_GME"]);
+  assert.deepEqual(pages.map((page) => page.reachable), [false, true, false]);
 }
 
 console.log("official-data-service-punop smoke: OK");

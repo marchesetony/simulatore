@@ -5,6 +5,7 @@ import { isValidElement, useCallback, useEffect, useRef, useState, type ReactNod
 import type { ProposalPresentation } from "../lib/proposal/presentation";
 import { appliedIndexLines } from "../lib/export/comparison-facts";
 import { billDocumentNumber, excludedItemReason, invoiceReconciliation } from "../lib/quote/bill-reconciliation";
+import { offerExcise } from "../lib/quote/offer-excise";
 import { areraNote, billedMonths, offerScontrino, pairScontrini, type ScontrinoLine, type ScontrinoPairRow } from "../lib/quote/offer-scontrino";
 import { technicalScontrino, type TechnicalComponent, type TechnicalScontrinoInput } from "../lib/quote/technical-scontrino";
 import { EmptyState, ErrorState } from "./UiStates";
@@ -41,7 +42,7 @@ type Context = {
   readonly currentOffer?: { readonly name: string | null; readonly code: string | null };
   readonly billingPeriod: { readonly periodStart: string; readonly periodEnd: string };
   readonly currentSupplier: string;
-  readonly classification: { readonly domestic: boolean };
+  readonly classification: { readonly domestic: boolean; readonly resident?: boolean | null };
   readonly missingRequiredData: readonly string[];
   readonly economicReconciled?: boolean;
 };
@@ -108,6 +109,11 @@ function euro(value: number | null): string { return value === null ? "—" : EU
 function date(value: string | null): string { return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? DATE.format(new Date(`${value}T00:00:00Z`)) : "Non indicata"; }
 function daysUntil(value: string | null, today: string): number | null { return value ? Math.round((Date.parse(`${value}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000) : null; }
 // Household offers from 1/4/2026 have one spread covering commercializzazione and sbilanciamento (delibera 386/2025).
+// Tony 15/11/2026 («Accise calcolate autonomamente, mai dalla fattura»), collaudo economico 23/12/2026 (D8): the offer's excise by
+// law on the simulated supply, never the bill's.
+function offerExciseOf(context: Context, calculation: CalculationModel) {
+  return offerExcise({ vector: calculation.vector, domestic: context.classification.domestic, resident: context.classification.resident, committedPowerKw: context.supply.contractedPowerKw, supplyPeriod: calculation.supplyPeriod, bands: calculation.normalizedInput.consumption as { readonly f1?: number | null; readonly f2?: number | null; readonly f3?: number | null } | undefined, monthlyProfile: context.consumption?.monthlyProfile?.map((month) => ({ month: month.month, f1: month.f1, f2: month.f2, f3: month.f3 })) ?? null });
+}
 function householdSpreadOf(context: Context, calculation: CalculationModel): boolean { return context.classification.domestic && calculation.vector === "EE" && (calculation.supplyPeriod?.periodStart ?? "").slice(0, 10) >= "2026-04-01"; }
 function message(cause: unknown): string { return toUiError(cause).message; }
 // The server's error code, when it sends one, goes with the message so the user can report it.
@@ -341,8 +347,8 @@ function billSpread(bill: BillDocumentModel): ReactNode {
   if (!spread) return "Non calcolabile per questa bolletta";
   if (spread.status === "PUN_NOT_PUBLISHED") return `Non ancora calcolabile: il GME pubblica il PUN ufficiale del mese entro il ${date(spread.publishedBy ?? null)}`;
   if (spread.status === "PUN_EXPIRED") return "Non calcolabile: il PUN di quel mese non è più in archivio (lo conserviamo circa 5 mesi)";
-  // Tony 17/12/2026: a single-rate or hourly bill needs the monthly PUN Index, whose official source is not configured.
-  if (spread.status === "PUN_MISSING" && (spread.structure === "MONO" || spread.structure === "HOURLY")) return "Non calcolabile: PUN Index GME mensile — Fonte non configurata (le fasce F1/F2/F3 non vengono usate al suo posto)";
+  // Tony 17/12, 23/12/2026: a single-rate or hourly bill needs the monthly PUN Index (Newsletter GME, Tabella 1), never the bands.
+  if (spread.status === "PUN_MISSING" && (spread.structure === "MONO" || spread.structure === "HOURLY")) return "Non calcolabile: PUN Index GME mensile (Newsletter GME, Tabella 1) non ancora in archivio per quel mese (le fasce F1/F2/F3 non vengono usate al suo posto)";
   if (spread.status === "PUN_MISSING") return "Non calcolabile: il PUN GME del mese non è ancora in archivio, verrà acquisito al prossimo aggiornamento (ogni 15 giorni)";
   if (spread.status === "PRICE_MISSING" || spread.spread === null) return "Non calcolabile: la bolletta non mostra il prezzo dell'energia";
   // Tony (28/10): only the value; the "prezzo energia in bolletta meno PUN" working was confusing in the column.
@@ -503,14 +509,25 @@ function offersFrom(bill: BillDocumentModel, context: Context, candidates: reado
     // Only the CTEs the eligibility check allows for this bill are offered.
     const candidate = candidates.find((item) => item.archiveId === calculation.sourceCte.archiveId && (item.finalStatus === "ELIGIBLE" || item.finalStatus === "ELIGIBLE_BY_OVERRIDE"));
     if (!candidate) return [];
-    const receipt = buildQuoteReceipt({ vector: calculation.vector, offerSupplyCost: calculation.totalCommercialCost.amount, analysis: comparisonAnalysis(bill.analystReview.economics), printedNetwork: printedTransport(bill), domestic: context.classification.domestic, validUntil: candidate.validity.periodEnd, offerComponents: calculation.components, warnings: calculation.warnings, householdSpread: householdSpreadOf(context, calculation), commercialDiscount: discount });
+    const receipt = buildQuoteReceipt({ vector: calculation.vector, offerSupplyCost: calculation.totalCommercialCost.amount, analysis: comparisonAnalysis(bill.analystReview.economics), printedNetwork: printedTransport(bill), domestic: context.classification.domestic, validUntil: candidate.validity.periodEnd, offerComponents: calculation.components, warnings: calculation.warnings, householdSpread: householdSpreadOf(context, calculation), offerExcise: offerExciseOf(context, calculation), commercialDiscount: discount });
     return [{ rank: entry.rank, calculation, supplier: entry.supplier, offerName: candidate.offer.name || entry.offerCode, receipt, candidate, discount }];
   });
 }
 
-const REASON_LABEL: Readonly<Record<string, string>> = { PUN_INDEX_SOURCE_NOT_CONFIGURED: "Confronto non determinabile: la CTE è indicizzata al PUN Index GME mensile, fonte non configurata (le fasce F1/F2/F3 e il PUNop non vengono usati al suo posto)", PRICE_INDEX_UNSUPPORTED: "Confronto non determinabile: la CTE è indicizzata al parametro PUNop della delibera ARERA 300/05, indice non ancora supportato dal motore (il PUN Index non viene usato al suo posto)", MONTHLY_PROFILE_REQUIRED: "offerta indicizzata e bolletta di più mesi: servono i consumi mese per mese", CUSTOMER_LEGAL_TYPE_MISMATCH: "tipo di cliente non ammesso (Consumer/Business)", SUPPLY_USE_MISMATCH: "uso della fornitura non ammesso", IDENTIFIER_TYPE_MISMATCH: "tipo di identificativo non ammesso", VOLTAGE_MISMATCH: "tensione non ammessa (BT/MT)", CONSUMPTION_THRESHOLD_MISMATCH: "consumo annuo fuori dalle soglie della CTE", POWER_THRESHOLD_MISMATCH: "potenza fuori dalle soglie della CTE", VALIDITY_MISMATCH: "CTE non valida per il periodo della bolletta", CALCULATION_NOT_READY: "calcolo non pronto", REVIEW_REQUIRED: "CTE da revisionare", EXPIRED_CTE: "CTE scaduta", MISSING_REGULATORY_DATA: "mancano dati regolatori (PUN o oneri ARERA)", INVALID_CTE: "CTE non valida", MISSING_SOURCE_DOCUMENT: "documento CTE mancante", MARKET_DATA_MISSING: "manca il PUN/PSV del periodo", NOT_READY: "CTE non pronta al calcolo", CONSUMPTION_NOT_ELIGIBLE: "consumo annuo fuori dalle soglie della CTE", CUSTOMER_NOT_ELIGIBLE: "tipo di cliente non ammesso (Consumer/Business)", CONDOMINIUM_ONLY: "riservata ai condomini", CTE_NOT_ACTIVE: "CTE bloccata o non attiva", CTE_VALIDATION_REQUIRED: "CTE non ancora validata sul piano normativo: va validata prima di usarla", TAX_TREATMENT_INCOMPATIBLE: "prezzi CTE con imposte incluse, non confrontabili", BILL_DATA_INSUFFICIENT: "mancano dati della bolletta", CALCULATION_READY_INVALID: "la CTE non è completa per il calcolo", CTE_VALIDITY_MISMATCH: "CTE non ancora valida", CTE_EXPIRED: "CTE scaduta", VOLTAGE_NOT_ELIGIBLE: "tensione non ammessa (BT/MT)" };
-const EXCLUSION_LABEL: Readonly<Record<string, string>> = { PUN_INDEX_SOURCE_NOT_CONFIGURED: "Confronto non determinabile: la CTE è indicizzata al PUN Index GME mensile, fonte non configurata (le fasce F1/F2/F3 e il PUNop non vengono usati al suo posto)", PRICE_INDEX_UNSUPPORTED: "Confronto non determinabile: la CTE è indicizzata al parametro PUNop della delibera ARERA 300/05, indice non ancora supportato dal motore (il PUN Index non viene usato al suo posto)", CALCULATION_READY_INVALID: "la CTE non è completa per il calcolo", MARKET_DATA_MISSING: "manca il PUN/PSV del periodo", MARKET_DATA_INVALID: "PUN/PSV del periodo non valido", COMPARISON_INCOMPATIBLE: "non confrontabile con le altre offerte", MONTHLY_PROFILE_REQUIRED: "servono i consumi mese per mese", CALCULATION_INPUT_INVALID: "dati della bolletta non validi per questa CTE", FEE_UNIT_MISMATCH: "unità di un costo della CTE non compatibile", IMBALANCE_UNAVAILABLE: "sbilanciamento non dichiarato nella CTE", CTE_VALIDITY_MISMATCH: "CTE non valida per il periodo della bolletta", CTE_EXPIRED: "CTE scaduta", CUSTOMER_NOT_ELIGIBLE: "tipo di cliente non ammesso", VOLTAGE_NOT_ELIGIBLE: "tensione non ammessa" };
+const REASON_LABEL: Readonly<Record<string, string>> = { MARKET_MONTHLY_PUN_MISSING: "Confronto non determinabile: manca nell'archivio il PUN Index GME mensile del periodo (Newsletter GME, Tabella 1); le fasce F1/F2/F3 e il PUNop non vengono usati al suo posto", PUN_INDEX_SOURCE_NOT_CONFIGURED: "Confronto non determinabile: la CTE è indicizzata al PUN Index GME mensile e il valore del mese non proviene dalla Newsletter GME, Tabella 1 (le fasce F1/F2/F3 e il PUNop non vengono usati al suo posto)", PRICE_INDEX_UNSUPPORTED: "Confronto non determinabile: la CTE è indicizzata al parametro PUNop della delibera ARERA 300/05, indice non ancora supportato dal motore (il PUN Index non viene usato al suo posto)", MONTHLY_PROFILE_REQUIRED: "offerta indicizzata e bolletta di più mesi: servono i consumi mese per mese", CUSTOMER_LEGAL_TYPE_MISMATCH: "tipo di cliente non ammesso (Consumer/Business)", SUPPLY_USE_MISMATCH: "uso della fornitura non ammesso", IDENTIFIER_TYPE_MISMATCH: "tipo di identificativo non ammesso", VOLTAGE_MISMATCH: "tensione non ammessa (BT/MT)", CONSUMPTION_THRESHOLD_MISMATCH: "consumo annuo fuori dalle soglie della CTE", POWER_THRESHOLD_MISMATCH: "potenza fuori dalle soglie della CTE", VALIDITY_MISMATCH: "CTE non valida per il periodo della bolletta", CALCULATION_NOT_READY: "calcolo non pronto", REVIEW_REQUIRED: "CTE da revisionare", EXPIRED_CTE: "CTE scaduta", MISSING_REGULATORY_DATA: "mancano dati regolatori (PUN o oneri ARERA)", INVALID_CTE: "CTE non valida", MISSING_SOURCE_DOCUMENT: "documento CTE mancante", MARKET_DATA_MISSING: "manca il PUN/PSV del periodo", NOT_READY: "CTE non pronta al calcolo", CONSUMPTION_NOT_ELIGIBLE: "consumo annuo fuori dalle soglie della CTE", CUSTOMER_NOT_ELIGIBLE: "tipo di cliente non ammesso (Consumer/Business)", CONDOMINIUM_ONLY: "riservata ai condomini", CTE_NOT_ACTIVE: "CTE bloccata o non attiva", CTE_VALIDATION_REQUIRED: "CTE non ancora validata sul piano normativo: va validata prima di usarla", TAX_TREATMENT_INCOMPATIBLE: "prezzi CTE con imposte incluse, non confrontabili", BILL_DATA_INSUFFICIENT: "mancano dati della bolletta", CALCULATION_READY_INVALID: "la CTE non è completa per il calcolo", CTE_VALIDITY_MISMATCH: "CTE non ancora valida", CTE_EXPIRED: "CTE scaduta", VOLTAGE_NOT_ELIGIBLE: "tensione non ammessa (BT/MT)" };
+const EXCLUSION_LABEL: Readonly<Record<string, string>> = { MARKET_MONTHLY_PUN_MISSING: "Confronto non determinabile: manca nell'archivio il PUN Index GME mensile del periodo (Newsletter GME, Tabella 1); le fasce F1/F2/F3 e il PUNop non vengono usati al suo posto", PUN_INDEX_SOURCE_NOT_CONFIGURED: "Confronto non determinabile: la CTE è indicizzata al PUN Index GME mensile e il valore del mese non proviene dalla Newsletter GME, Tabella 1 (le fasce F1/F2/F3 e il PUNop non vengono usati al suo posto)", PRICE_INDEX_UNSUPPORTED: "Confronto non determinabile: la CTE è indicizzata al parametro PUNop della delibera ARERA 300/05, indice non ancora supportato dal motore (il PUN Index non viene usato al suo posto)", CALCULATION_READY_INVALID: "la CTE non è completa per il calcolo", MARKET_DATA_MISSING: "manca il PUN/PSV del periodo", MARKET_DATA_INVALID: "PUN/PSV del periodo non valido", COMPARISON_INCOMPATIBLE: "non confrontabile con le altre offerte", MONTHLY_PROFILE_REQUIRED: "servono i consumi mese per mese", CALCULATION_INPUT_INVALID: "dati della bolletta non validi per questa CTE", FEE_UNIT_MISMATCH: "unità di un costo della CTE non compatibile", IMBALANCE_UNAVAILABLE: "sbilanciamento non dichiarato nella CTE", CTE_VALIDITY_MISMATCH: "CTE non valida per il periodo della bolletta", CTE_EXPIRED: "CTE scaduta", CUSTOMER_NOT_ELIGIBLE: "tipo di cliente non ammesso", VOLTAGE_NOT_ELIGIBLE: "tensione non ammessa" };
 // Tony (29/10): a CTE in the archive that is not offered says why, so the operator knows what to fix.
+// Tony 23/12/2026, punto 7: why the system could not calculate a CTE (validation, official data, calculation errors) is an
+// internal anomaly; other users see only that the CTE is not usable. Commercial requirements (consumption, customer) stay.
+const INTERNAL_REASON_HIDDEN = "non utilizzabile per una verifica tecnica riservata all'amministratore aziendale";
+/** Tony 23/12/2026, punti 6–7: the anomalies of the competitor's bill, summarised for every role that may simulate. They are
+ *  reported only: the bill's amounts and the saving are not changed here. */
+function CompetitorAnomalies({ bill }: { readonly bill: BillDocumentModel }): ReactNode {
+  const summary = bill.verificationSummary;
+  if (!summary || summary.status !== "REVIEW_REQUIRED") return null;
+  const items = summary.details.filter((item) => item.state === "NON_COMPARABLE");
+  return <div className="quote-check open" role="status" data-testid="competitor-anomalies"><strong>Anomalie della bolletta del fornitore attuale</strong> <span>{summary.message}. Gli importi della bolletta restano quelli originali.</span>{items.length ? <ul>{items.map((item, index) => <li key={index}>{item.label}{item.reason ? `: ${item.reason}` : ""}</li>)}</ul> : null}</div>;
+}
 const UNLISTED_LABEL: Readonly<Record<string, string>> = { NOT_APPROVED: "CTE non ancora approvata in archivio", ASSIGNMENT_EXPIRED: "assegnazione della CTE scaduta", ASSIGNMENT_NOT_YET_VALID: "assegnazione della CTE non ancora valida", EXCLUDED_BY_LIMITS: "esclusa dai limiti impostati per il tuo profilo" };
 // With no offer to show, each assigned CTE says why it was left out: the agent knows what to fix or ask for.
 // Tony (29/10, "la cte di questa è la BE SMILE ma non la vedo"): the CTEs left out are listed with their reason also when
@@ -569,7 +586,7 @@ function ChooseWithReason({ onChoose }: { readonly onChoose: (reason: string) =>
   return <span className="quote-authorize"><textarea rows={2} aria-label="Motivo della scelta" placeholder="Motivo (es. il cliente vuole questa offerta)" value={reason} maxLength={300} onChange={(event) => setReason(event.target.value)} /><button className="button primary compact" type="button" disabled={!reason.trim()} onClick={() => onChoose(reason.trim())}>Mostra</button><button className="button secondary compact" type="button" onClick={() => setOpen(false)}>Annulla</button></span>;
 }
 
-function NoOfferReasons({ quote, shown = [], onAuthorize, onTechnical }: { readonly quote: Quote; readonly shown?: readonly string[]; readonly onAuthorize?: (archiveId: string, reason: string) => Promise<void>; readonly onTechnical?: (archiveId: string) => void }): ReactNode {
+function NoOfferReasons({ quote, shown = [], onAuthorize, onTechnical, internal = false }: { readonly internal?: boolean; readonly quote: Quote; readonly shown?: readonly string[]; readonly onAuthorize?: (archiveId: string, reason: string) => Promise<void>; readonly onTechnical?: (archiveId: string) => void }): ReactNode {
   // Only CTEs of the bill's commodity are worth explaining; a CTE of the other commodity never applies to this bill.
   const candidates = (quote.candidates ?? []).filter((candidate) => !shown.includes(candidate.archiveId) && ![...(candidate.reasonCodes ?? []), candidate.compatibilityReason ?? ""].some((code) => /VECTOR_MISMATCH/.test(code)));
   const unlisted = (quote.unlisted ?? []).map((item) => ({ key: item.archiveId, name: `${item.supplier} · ${item.offer.name || item.offer.code}`, reasons: [UNLISTED_LABEL[item.reason] ?? item.reason], authorizable: false, technical: false }));
@@ -582,7 +599,7 @@ function NoOfferReasons({ quote, shown = [], onAuthorize, onTechnical }: { reado
     const threshold = (candidate.reasonCodes ?? []).includes("CONSUMPTION_THRESHOLD_MISMATCH") || candidate.compatibilityReason === "CONSUMPTION_NOT_ELIGIBLE"
       ? ` (consumo annuo della bolletta ${annualConsumptionLine(annual, quote.context.vector === "EE" ? "kWh" : "Smc")}${candidate.scope?.consumption ? `, la CTE richiede ${candidate.scope.consumption}` : ""})` : "";
     const reasons = eligible
-      ? excluded ? [`calcolo non riuscito: ${EXCLUSION_LABEL[excluded.code] ?? excluded.code}${/\(([^)]+)\)$/.exec(excluded.message)?.[1] ? ` (${/\(([^)]+)\)$/.exec(excluded.message)?.[1]})` : ""}`] : candidate.calculationReadiness !== "READY" ? [REASON_LABEL[candidate.calculationReadiness] ?? candidate.calculationReadiness] : ["calcolo non eseguito"]
+      ? !internal ? [INTERNAL_REASON_HIDDEN] : excluded ? [`calcolo non riuscito: ${EXCLUSION_LABEL[excluded.code] ?? excluded.code}${/\(([^)]+)\)$/.exec(excluded.message)?.[1] ? ` (${/\(([^)]+)\)$/.exec(excluded.message)?.[1]})` : ""}`] : candidate.calculationReadiness !== "READY" ? [REASON_LABEL[candidate.calculationReadiness] ?? candidate.calculationReadiness] : ["calcolo non eseguito"]
       : [...new Set([...(candidate.reasonCodes ?? []), candidate.compatibilityReason].filter((code): code is string => Boolean(code)).map((code) => REASON_LABEL[code] ?? code))].map((label) => label === REASON_LABEL.CONSUMPTION_NOT_ELIGIBLE ? `${label}${threshold}` : label);
     const authorizable = Boolean(quote.canAuthorizeCte && onAuthorize && candidate.finalStatus === "NOT_ELIGIBLE" && candidate.overrideRequestable);
     const technical = Boolean(quote.canRunTechnicalDerogation && onTechnical && technicalDerogable(candidate));
@@ -598,7 +615,7 @@ function NoOfferReasons({ quote, shown = [], onAuthorize, onTechnical }: { reado
 /** Shown apart from the offers, with no proposal button: it is outside the CTE requirements. */
 // Tony (15/11/2026, "Intervento risolutivo scontrino ARERA"): the original bill and the simulation side by side as the ARERA
 // Scontrino dell'energia; the engine's own lines move into the "Dettaglio analitico dei corrispettivi" panel.
-export function TechnicalSimulation({ result, context, bill }: { readonly result: TechnicalResult; readonly context: Context; readonly bill: BillDocumentModel }): ReactNode {
+export function TechnicalSimulation({ result, context, bill, internal = false }: { readonly result: TechnicalResult; readonly context: Context; readonly bill: BillDocumentModel; readonly internal?: boolean }): ReactNode {
   const period = context.consumption?.period;
   const quantity = !period ? null : context.vector === "GAS" ? period.smc : [period.f1, period.f2, period.f3].every((value) => value === null) ? null : (period.f1 ?? 0) + (period.f2 ?? 0) + (period.f3 ?? 0);
   const months = billedMonths(context.billingPeriod.periodStart, context.billingPeriod.periodEnd);
@@ -631,7 +648,7 @@ export function TechnicalSimulation({ result, context, bill }: { readonly result
           {result.taxes.excise ? <tr><th scope="row">Accise</th><td>NORMA FISCALE</td><td>{result.taxes.excise.source}</td></tr> : null}
           {result.taxes.vat ? <tr><th scope="row">IVA</th><td>NORMA FISCALE</td><td>{result.taxes.vat.source}</td></tr> : null}</tbody></table>
     </details>
-    {result.warnings.length ? <p className="muted">Avvisi del calcolo: {result.warnings.join(" · ")}</p> : null}
+    {internal && result.warnings.length ? <p className="muted">Avvisi del calcolo: {result.warnings.join(" · ")}</p> : null}
   </section>;
 }
 
@@ -945,7 +962,7 @@ function presentationOf(offer: Offer, receipt: QuoteReceipt, bill: BillDocumentM
     billSupplier: context.currentSupplier, billOfferName: billOfferName(bill, context) ?? "",
     offerSupplier: offer.supplier, offerName: offer.offerName, offerCode: offer.calculation.sourceCte.offerCode ?? "",
     periodLabel: `${date(context.billingPeriod.periodStart)} – ${date(lastSuppliedDay(context.billingPeriod.periodEnd))}`, consumptionLabel: total > 0 ? `${NUMBER.format(total)} ${unit}${bands}` : "",
-    taxesIncluded: receipt.taxesIncluded, sameOffer: same,
+    taxesIncluded: receipt.taxesIncluded, sameOffer: same, ...(same ? { sameOfferHeadline: sameCteHeadline(receipt.savingsPercent, sameOfferDifferences(receipt)) } : {}),
     currentTotal: receipt.currentTotal, offerTotal: receipt.offerTotal, savings: receipt.savings, savingsPercent: receipt.savingsPercent,
     annualSaving, annualCurrent, annualBasisLabel: basisLabel, validUntil: receipt.validUntil,
     rows: receipt.rows.flatMap((row) => [{ label: row.label, current: row.current, offer: row.offer, difference: row.difference ?? null, detail: false }, ...(row.details ?? []).map((item) => ({ label: item.label, current: item.current, offer: item.offer, difference: item.difference, detail: true, ...(item.offer === null && item.missingReason ? { note: `non calcolato: ${item.missingReason}` } : item.currentDerived ? { note: item.currentDerived } : {}) }))]).slice(0, 80),
@@ -960,10 +977,16 @@ function presentationOf(offer: Offer, receipt: QuoteReceipt, bill: BillDocumentM
   };
 }
 
-function billTotals(receipt: QuoteReceipt, bill: BillDocumentModel): { readonly billTotal: number | null; readonly billComparableTotal?: number } {
+// Tony 22/12/2026 18:02Z (protocollo di affidabilità, regola 5): «Totale» is always the total printed on the bill. When the
+// printed total was not read it stays empty; when it does not reconcile with the compared components and the excluded items,
+// the gap is shown with its cause, never compensated or hidden behind the compared total.
+function billTotals(receipt: QuoteReceipt, bill: BillDocumentModel): { readonly billTotal: number | null; readonly billComparableTotal?: number; readonly billUnreconciled?: { readonly gap: number; readonly cause: string } } {
   if (receipt.status !== "COMPLETE") return { billTotal: null };
-  const reconciled = invoiceReconciliation(receipt.currentTotal, receipt.excluded ?? [], bill.analystReview?.economics?.economicAnalysis?.totals?.billTotal ?? null);
-  return reconciled && reconciled.extraordinary.length ? { billTotal: reconciled.invoiceTotal, billComparableTotal: reconciled.comparable } : { billTotal: receipt.currentTotal };
+  const printed = bill.analystReview?.economics?.economicAnalysis?.totals?.billTotal ?? null;
+  const reconciled = invoiceReconciliation(receipt.currentTotal, receipt.excluded ?? [], printed, receipt.unclassified ?? []);
+  if (!reconciled) return printed === null && receipt.currentTotal !== null ? { billTotal: null, billComparableTotal: receipt.currentTotal } : { billTotal: receipt.currentTotal };
+  if (reconciled.status === "NON_RICONCILIATA") return { billTotal: reconciled.invoiceTotal, billComparableTotal: reconciled.comparable, billUnreconciled: { gap: reconciled.gap, cause: reconciled.cause ?? "differenza non attribuita" } };
+  return reconciled.extraordinary.length ? { billTotal: reconciled.invoiceTotal, billComparableTotal: reconciled.comparable } : { billTotal: reconciled.invoiceTotal };
 }
 // VAT rates the agent can apply to the new offer when the company qualifies for a reduced rate (e.g. 10% for some business uses).
 const VAT_CHOICES = [0.22, 0.1, 0.05, 0.04] as const;
@@ -1031,7 +1054,7 @@ export function QuoteCosts({ costs, taxesIncluded }: { readonly costs: QuoteCost
 }
 function Receipt({ offer: quoted, today, business, context, bill, onPresentation, showExcluded = false }: { readonly showExcluded?: boolean; readonly offer: Offer; readonly today: string; readonly business: boolean; readonly context: Context; readonly bill: BillDocumentModel; readonly onPresentation?: (presentation: ProposalPresentation) => void }): ReactNode {
   const [offerVatRate, setOfferVatRate] = useState<number | null>(null);
-  const receipt = offerVatRate === null ? quoted.receipt : buildQuoteReceipt({ vector: quoted.calculation.vector, offerSupplyCost: quoted.calculation.totalCommercialCost.amount, analysis: comparisonAnalysis(bill.analystReview.economics), printedNetwork: printedTransport(bill), domestic: context.classification.domestic, validUntil: quoted.candidate.validity.periodEnd, offerComponents: quoted.calculation.components, warnings: quoted.calculation.warnings, offerVatRate, householdSpread: householdSpreadOf(context, quoted.calculation), commercialDiscount: quoted.discount ?? null });
+  const receipt = offerVatRate === null ? quoted.receipt : buildQuoteReceipt({ vector: quoted.calculation.vector, offerSupplyCost: quoted.calculation.totalCommercialCost.amount, analysis: comparisonAnalysis(bill.analystReview.economics), printedNetwork: printedTransport(bill), domestic: context.classification.domestic, validUntil: quoted.candidate.validity.periodEnd, offerComponents: quoted.calculation.components, warnings: quoted.calculation.warnings, offerVatRate, householdSpread: householdSpreadOf(context, quoted.calculation), offerExcise: offerExciseOf(context, quoted.calculation), commercialDiscount: quoted.discount ?? null });
   const offer: Offer = { ...quoted, receipt };
   // Tony (1/11, "mancano i kwh sulla quale si calcola il costo, serve anche il costo per kwh"): the kWh of the period (same for
   // both columns) and, on every line priced per kWh, its cost per kWh.
@@ -1058,7 +1081,7 @@ function Receipt({ offer: quoted, today, business, context, bill, onPresentation
   const same = isSameOffer({ billSupplier: context.currentSupplier, billOffer: currentOffer, offerSupplier: offer.supplier, offerCode: offer.calculation.sourceCte.offerCode, offerName: offer.offerName });
   // Tony (16/11/2026): with the same CTE the gap is a recalculation gap, never by itself "the bill charges more than due".
   const billOutcome: EconomicOutcome = economicOutcome(saving);
-  const headline = same ? sameCteHeadline(receipt.savingsPercent) : outcomeTitle(billOutcome, "sulla bolletta caricata");
+  const headline = same ? sameCteHeadline(receipt.savingsPercent, sameOfferDifferences(receipt)) : outcomeTitle(billOutcome, "sulla bolletta caricata");
   const note = basis && annualSaving !== null && !same ? annualGapNote(offer, context, saving, annualSaving, basis) : "";
   // Tony (12/11/2026, regola 10): an annual saving on an estimated consumption says so, here and in the proposal.
   const basisText = basis ? basis.estimated ? `Confronto annuo calcolato su consumi stimati: ${quantityText(basis.annual, unit)}, ${ANNUAL_ESTIMATE_LABEL}, ${annualEstimateOrigin(basis.detail, unit)}` : `Simulato su 12 mesi con ${quantityText(basis.annual, unit)} di consumo annuo dichiarato in bolletta` : "";
@@ -1156,7 +1179,7 @@ function Receipt({ offer: quoted, today, business, context, bill, onPresentation
 
 // Tony (3/12/2026, "MODULO CLIENTI"): openRequest reopens a bill chosen in «Clienti» on its read data, to go on to the
 // simulation and the proposal (the same openBill as the list of loaded bills).
-export default function QuickQuoteFlow({ readonly, showExcluded = false, openRequest = null }: { readonly readonly: boolean; readonly showExcluded?: boolean; readonly openRequest?: { readonly billId: string; readonly at: number } | null }): ReactNode {
+export default function QuickQuoteFlow({ readonly, showExcluded = false, internalAnomalies = false, openRequest = null }: { readonly readonly: boolean; readonly showExcluded?: boolean; readonly internalAnomalies?: boolean; readonly openRequest?: { readonly billId: string; readonly at: number } | null }): ReactNode {
   const [step, setStep] = useState<Step>("bill");
   const [pending, setPending] = useState<Pending>();
   const [error, setError] = useState<string>();
@@ -1557,11 +1580,12 @@ export default function QuickQuoteFlow({ readonly, showExcluded = false, openReq
           <p className="muted">Non sono proposte al cliente. Per mostrarne una scrivi il motivo della scelta.</p>
           <ul>{hiddenOffers.map((offer) => <li key={offer.calculation.calculationId}><strong>{offer.supplier} · {offer.offerName}</strong>{offer.receipt.savingsPercent !== null ? <>: maggior costo del {PERCENT.format(Math.abs(offer.receipt.savingsPercent))}%</> : null}{readonly ? null : <> <ChooseWithReason onChoose={(reason) => { setChosen((current) => ({ ...current, [offer.calculation.calculationId]: reason })); setSelectedId(offer.calculation.calculationId); setProposal(null); }} /></>}</li>)}</ul>
         </details> : null}
-        {quote.offers.length ? <NoOfferReasons quote={quote} shown={quote.offers.map((offer) => offer.candidate.archiveId)} onAuthorize={readonly ? undefined : authorizeCte} onTechnical={readonly ? undefined : (archiveId) => void runTechnical(archiveId)} /> : null}
+        <CompetitorAnomalies bill={quote.bill} />
+        {quote.offers.length ? <NoOfferReasons quote={quote} shown={quote.offers.map((offer) => offer.candidate.archiveId)} internal={internalAnomalies} onAuthorize={readonly ? undefined : authorizeCte} onTechnical={readonly ? undefined : (archiveId) => void runTechnical(archiveId)} /> : null}
         {quote.failure ? <CtePicker quote={quote} onPick={(archiveId) => void pickCte(archiveId)} disabled={readonly || Boolean(pending)} /> : null}
-        {quote.offers.length || quote.failure ? null : <><EmptyState title="Nessuna offerta utilizzabile" detail="Nessuna CTE a te assegnata è adatta a questa bolletta. Chiedi all'amministratore di assegnartene una." /><NoOfferReasons quote={quote} onAuthorize={readonly ? undefined : authorizeCte} onTechnical={readonly ? undefined : (archiveId) => void runTechnical(archiveId)} /></>}
+        {quote.offers.length || quote.failure ? null : <><EmptyState title="Nessuna offerta utilizzabile" detail="Nessuna CTE a te assegnata è adatta a questa bolletta. Chiedi all'amministratore di assegnartene una." /><NoOfferReasons quote={quote} internal={internalAnomalies} onAuthorize={readonly ? undefined : authorizeCte} onTechnical={readonly ? undefined : (archiveId) => void runTechnical(archiveId)} /></>}
       </section>
-      {pending === "technical" ? <ActivityIndicator label="Simulazione tecnica in corso" /> : technical ? <TechnicalSimulation result={technical} context={quote.context} bill={quote.bill} /> : null}
+      {pending === "technical" ? <ActivityIndicator label="Simulazione tecnica in corso" /> : technical ? <TechnicalSimulation result={technical} context={quote.context} bill={quote.bill} internal={internalAnomalies} /> : null}
       {selected ? <><Receipt offer={selected} today={today} business={quote.context.customerType === "NON_RESIDENTIAL"} context={quote.context} bill={quote.bill} onPresentation={keepPresentation} showExcluded={showExcluded} /><div className="button-row"><button className="button primary" type="button" onClick={() => void saveProposal()} disabled={readonly || Boolean(pending) || (savingDetermined(selected.receipt) ? definitiveProposalBlock(quote.bill.fieldTrace) !== null : partialProspectBlock(quote.bill.fieldTrace) !== null)}>{pending === "proposal" ? "Preparazione" : savingDetermined(selected.receipt) ? "Scarica la proposta in PDF" : "Scarica il prospetto tecnico parziale"}</button>{savingDetermined(selected.receipt) && definitiveProposalBlock(quote.bill.fieldTrace) ? <span className="muted" role="status">{definitiveProposalBlock(quote.bill.fieldTrace)}</span> : null}{!savingDetermined(selected.receipt) && partialProspectBlock(quote.bill.fieldTrace) ? <span className="muted" role="status">{partialProspectBlock(quote.bill.fieldTrace)}</span> : null}{selected.receipt.status === "COMPLETE" && !savingDetermined(selected.receipt) ? <span className="muted" role="status">Proposta non disponibile: il risparmio non è determinabile (mancano: {missingComponents(selected.receipt).join("; ")}). Il prospetto tecnico parziale mostra le componenti verificate senza risparmio.</span> : null}{selected.receipt.status !== "COMPLETE" ? <span className="muted" role="status">Proposta non disponibile: senza le voci di spesa della bolletta il confronto non è determinabile. Il prospetto tecnico parziale mostra la sola offerta, senza risparmio.</span> : null}{proposal ? <span className="muted" role="status">Proposta salvata in Proposte.</span> : null}</div>{pending === "proposal" ? <ActivityIndicator label="Preparazione della proposta e del PDF in corso" /> : null}</> : null}
     </> : null : null}
     {error ? <ErrorState message={error} /> : null}

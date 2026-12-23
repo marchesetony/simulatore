@@ -1,17 +1,19 @@
 import type { ElectricityMonthlyPunRecord, MarketRate } from "../energy/market-data";
 
 /**
- * Tony (17/12/2026, regola definitiva, nessuna eccezione nemmeno per agosto 2026): the only GME sources authorised today are
- * «Prezzo medio per fasce» (F1/F2/F3) and «Prezzo medio delibera 300/05» (PUNop). No source is authorised for the monthly PUN
- * Index GME: not the Newsletter (Tabella 1 or Grafico 1), not ARERA PLACET, not the MGP archive, not an average of the bands, not
- * a manual entry, and neither of the two authorised series in its place. Until a source is authorised here, the monthly PUN Index
- * is «Fonte non configurata»: no new value is written, values already archived stay as history but are never used, and every
- * calculation or comparison that needs it is «non determinabile». Documents and audits already conserved are not touched.
+ * Tony (23/12/2026, «AUTORIZZO l'utilizzo della Newsletter ufficiale GME, Tabella 1, come fonte del PUN Index GME mensile»): the
+ * only authorised source of the monthly PUN Index GME is the GME Newsletter, Tabella 1 «MGP, dati di sintesi», PUN INDEX GME,
+ * Baseload, of the newsletter that reports on the month, read and conserved by the official data service
+ * (services/dati-ufficiali/src/gme/newsletter.ts, GME_NEWSLETTER_PUN_INDEX). It stays a series of its own: never the bands
+ * («Prezzo medio per fasce») nor the PUNop («Prezzo medio delibera 300/05») in its place, nor they in its. Everything else
+ * removed on 17/12/2026 stays removed: Grafico 1 (August 2026 included), ARERA PLACET, the MGP archive, an average of the bands,
+ * a manual entry. A monthly value archived from any other source stays as history and is never used («Fonte non configurata»).
  */
-export const AUTHORIZED_PUN_INDEX_SOURCES: readonly string[] = [];
+export const GME_NEWSLETTER_PUN_INDEX_SOURCE_ID = "GME_NEWSLETTER_PUN_INDEX";
+export const AUTHORIZED_PUN_INDEX_SOURCES: readonly string[] = [GME_NEWSLETTER_PUN_INDEX_SOURCE_ID];
 export const PUN_INDEX_SOURCE_NOT_CONFIGURED = "PUN_INDEX_SOURCE_NOT_CONFIGURED";
 export const PUN_INDEX_SOURCE_NOT_CONFIGURED_LABEL = "Fonte non configurata";
-export const PUN_INDEX_SOURCE_NOT_CONFIGURED_MESSAGE = "Confronto non determinabile: la CTE è indicizzata al PUN Index GME mensile, la cui fonte ufficiale non è configurata (Fonte non configurata). Le fasce F1/F2/F3 e il PUNop della 300/05 non vengono usati al suo posto.";
+export const PUN_INDEX_SOURCE_NOT_CONFIGURED_MESSAGE = "Confronto non determinabile: la CTE è indicizzata al PUN Index GME mensile e il valore in archivio per il mese non proviene dalla fonte autorizzata (Newsletter GME, Tabella 1). Le fasce F1/F2/F3 e il PUNop della 300/05 non vengono usati al suo posto.";
 
 /** The source of the monthly value of an archived PUN record (the service's component, else the record's own source). */
 function monthlySourceOf(record: ElectricityMonthlyPunRecord): string | null {

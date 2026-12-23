@@ -36,7 +36,7 @@ import { TERNA_TIDE_DISPATCHING_QUARTERS, mergeTernaTideQuarters, ternaTideForPe
 import { mergeTernaCapacityQuarters, ternaCapacityForPeriod, ternaCapacityMonthMax, type TernaCapacityQuarter } from "../foundation/terna-capacity-peak.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { isSameOffer } from "../quote/same-offer.ts";
-import { unsupportedIndexCode, unsupportedPriceIndex } from "../cte/price-index-support";
+import { requiresMonthlyPunIndex, unsupportedIndexCode, unsupportedPriceIndex } from "../cte/price-index-support";
 import { authorizedPunIndex, PUN_INDEX_SOURCE_NOT_CONFIGURED } from "../market/pun-index-source";
 import { ARERA_CMEM_PCS_GJ_PER_SMC, GJ_PER_MWH, verifyGasIndex } from "../cte/gas-index";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -525,7 +525,7 @@ function addElectricityEnergy(target: ComponentDraft[], request: ElectricitySimu
     if (!f1 || !f2 || !f3) fail("MARKET_VALUES_MISSING");
     const rates = [f1!.value, f2!.value, f3!.value];
     // Monorario (PUN mensile): the month's single GME PUN on all the kWh, as the bill applies it (Tony, 29/10: same CTE, same bill).
-    // Tony (17/12/2026): only a monthly PUN Index from an authorised source (none today: «Fonte non configurata»); archived values
+    // Tony (17/12, 23/12/2026): only a monthly PUN Index from an authorised source (GME Newsletter, Tabella 1); archived values
     // from other sources are history, never used. A monorario calculation without it stops here, never on the bands.
     const monthly = authorizedPunIndex(electricityRecord);
     if (monthlyIndex && !monthly) fail(electricityRecord.monthly ? PUN_INDEX_SOURCE_NOT_CONFIGURED : "MARKET_MONTHLY_PUN_MISSING");
@@ -662,10 +662,10 @@ export async function calculatePreparedOffer(request: SimulationRequest, prepare
     } catch (error) {
       // Customer scopes without official regulated tariffs on file (e.g. business BT other than BTA6) are quoted on commercial costs only.
       // Tony (27/10): a missing ARERA value never blocks the quote; the receipt says which table is missing.
-      if (!(error instanceof Error) || !/^REGULATORY_(REFRESH_DOMAIN_UNREGISTERED|TIMELINE_GAP|TIMELINE_OVERLAP|TIMELINE_VARIANT_REQUIRED)/.test(error.message)) throw error;
+      if (!(error instanceof Error) || !/^REGULATORY_(REFRESH_DOMAIN_UNREGISTERED|TIMELINE_GAP|TIMELINE_UNVERIFIED|TIMELINE_OVERLAP|TIMELINE_VARIANT_REQUIRED)/.test(error.message)) throw error;
       regulated = null;
       const scope = dependencies.trustedElectricityContext.regulatoryCustomerScope;
-      regulatedMissingReason = error.message.startsWith("REGULATORY_REFRESH_DOMAIN_UNREGISTERED") ? `SCOPE_UNREGISTERED_${scope}` : error.message.startsWith("REGULATORY_TIMELINE_VARIANT_REQUIRED") ? `ASOS_CLASS_UNKNOWN_${scope}` : `${error.message.startsWith("REGULATORY_TIMELINE_OVERLAP") ? "TIMELINE_OVERLAP" : "TIMELINE_GAP"}_${error.message.split(":")[1] ?? "ARERA"}_${scope}`;
+      regulatedMissingReason = error.message.startsWith("REGULATORY_REFRESH_DOMAIN_UNREGISTERED") ? `SCOPE_UNREGISTERED_${scope}` : error.message.startsWith("REGULATORY_TIMELINE_VARIANT_REQUIRED") ? `ASOS_CLASS_UNKNOWN_${scope}` : `${error.message.startsWith("REGULATORY_TIMELINE_OVERLAP") ? "TIMELINE_OVERLAP" : error.message.startsWith("REGULATORY_TIMELINE_UNVERIFIED") ? "TIMELINE_UNVERIFIED" : "TIMELINE_GAP"}_${error.message.split(":")[1] ?? "ARERA"}_${scope}`;
     }
   }
   const drafts: ComponentDraft[] = [];
@@ -673,7 +673,8 @@ export async function calculatePreparedOffer(request: SimulationRequest, prepare
   const months = monthCount(request);
   // The bill priced with this same CTE says how the index runs over time: a monorario bill takes the monthly PUN.
   const sameAsBill = dependencies.currentOffer !== undefined && isSameOffer({ billSupplier: dependencies.currentOffer.supplier, billOffer: dependencies.currentOffer.offer, offerSupplier: prepared.version.contract.supplier.name, offerCode: prepared.version.contract.offer.code, offerName: prepared.version.contract.offer.name });
-  if (request.vector === "EE") addElectricityEnergy(drafts, request, prepared.offer, prepared.markets, sameAsBill && dependencies.currentOffer?.indexStructure === "MONO"); else addGasEnergy(drafts, request, prepared.offer, prepared.markets);
+  // Tony 23/12/2026: a CTE on the monthly PUN Index GME is priced on that index only (all kWh), never on the bands.
+  if (request.vector === "EE") addElectricityEnergy(drafts, request, prepared.offer, prepared.markets, (sameAsBill && dependencies.currentOffer?.indexStructure === "MONO") || requiresMonthlyPunIndex(prepared.version.contract)); else addGasEnergy(drafts, request, prepared.offer, prepared.markets);
   addFeeComponents(drafts, prepared.offer.fixedFees, "FIXED_FEE", request, totalQuantity, months);
   // Tony (28/10, BPower BE Family Casa Protetta): "PUN Index GME + 0,03 €/kWh" was read as the spread and again as a
   // generic per-kWh fee ("Quote variabili 0,0300"). A per-kWh fee equal to the indexed spread, with no name of its own, is
@@ -698,7 +699,10 @@ export async function calculatePreparedOffer(request: SimulationRequest, prepare
   const laterBill = current !== undefined && !current.oneOffBilled && isSameOffer({ billSupplier: current.supplier, billOffer: current.offer, offerSupplier: prepared.version.contract.supplier.name, offerCode: prepared.version.contract.offer.code, offerName: prepared.version.contract.offer.name });
   // Tony (18/12/2026, motore GAS; reading rule «voltura, subentro, costo pratica ... non sono spesa di fornitura»): a gas one-off
   // the CTE charges only on a voltura or subentro is not priced on a change of supplier; it is listed in the warnings. Gas only.
-  const conditionalGasOneOff = (fee: CteFeeComponent) => request.vector === "GAS" && /voltur|subentr|costo\s+pratica/i.test(fee.label ?? "");
+  // Tony 22/12/2026 15:31Z («costi obbligatori»): the same holds for electricity. BPower EE CTEs charge «€ 50,00 + Iva per
+  // il costo pratica» only «In caso di Voltura … o Subentro»; a change of supplier is neither. Only the first item of a
+  // label is read for EE, so «Gestione APP e servizi di €1,50; In caso di Voltura …» keeps its mandatory 1,50 €.
+  const conditionalGasOneOff = (fee: CteFeeComponent) => request.vector === "GAS" ? /voltur|subentr|costo\s+pratica/i.test(fee.label ?? "") : /voltur|subentr|costo\s+pratica/i.test((fee.label ?? "").split(";")[0]);
   const skippedOneOffs = prepared.offer.oneOffFees.filter(conditionalGasOneOff);
   if (!laterBill) addOneOffComponents(drafts, prepared.offer.oneOffFees.filter((fee) => !conditionalGasOneOff(fee)));
   addFeeComponents(drafts, prepared.offer.commercialDiscounts, "DISCOUNT", request, totalQuantity, months);
@@ -760,7 +764,7 @@ export async function calculatePreparedOffer(request: SimulationRequest, prepare
   const contractualMetadata = contractual === null ? {} : { contractualPassThroughCompleteness: contractual.completeness, contractualPassThroughStates: contractual.states, bta6NetOfTaxCompleteCandidate: bta6CompleteCandidate };
   const payload = { schemaVersion: 1 as const, engineVersion: "1" as const, normalizedInput, sourceCte: { archiveId: prepared.record.archiveId, cteId: prepared.record.cteId, versionId: prepared.version.versionId, version: prepared.version.contract.version, supplier: prepared.version.contract.supplier.name, offerCode: prepared.offer.offerCode }, marketData, components, totalCommercialCost: money(totalCommercial), totalRegulatedSubsetCost: totalRegulated === null ? null : money(totalRegulated), totalCommercialPlusRegulatedSubsetCost: totalPlusRegulated === null ? null : money(totalPlusRegulated), costScope, regulatedComponentsIncluded: regulated === null ? [] : [...regulated.includedComponents], regulatoryData: { references: regulated?.references ?? [] }, unitCost, roundingPolicy: "ROUND_HALF_UP_TO_CENT_PER_COMPONENT" as const, ...contractualMetadata };
   const resultFingerprint = fingerprint(payload);
-  return { ...payload, calculationId: `calc_${resultFingerprint.slice(0, 32)}`, fingerprint: resultFingerprint, calculatedAt: `${request.calculationDate}T00:00:00.000Z`, tenantId: request.tenantId, vector: request.vector, customerCategory: request.customerCategory, ...(request.vector === "EE" ? { voltageLevel: request.voltageLevel } : {}), calculationDate: request.calculationDate, supplyPeriod: request.supplyPeriod, currency: "EUR", taxTreatment: request.taxTreatment, savingsVsBaseline: comparableSavings, warnings: [...componentWarning(request), ...(regulated === null || netOfTaxComplete ? [] : [regulated.partialWarning]), ...(request.baseline !== undefined && baselineScope !== costScope ? ["BASELINE_COST_SCOPE_MISMATCH"] : []), ...missingOfficial.map((item) => `OFFICIAL_VALUE_MISSING:${item}`), ...bta6PowerNotices, ...skippedOneOffs.map((fee) => `GAS_ONE_OFF_CONDITIONAL_EXCLUDED:${fee.feeId}`), ...(request.vector === "GAS" && request.sourceBill ? ["GAS_REGULATED_NOT_CALCULATED"] : [])] };
+  return { ...payload, calculationId: `calc_${resultFingerprint.slice(0, 32)}`, fingerprint: resultFingerprint, calculatedAt: `${request.calculationDate}T00:00:00.000Z`, tenantId: request.tenantId, vector: request.vector, customerCategory: request.customerCategory, ...(request.vector === "EE" ? { voltageLevel: request.voltageLevel } : {}), calculationDate: request.calculationDate, supplyPeriod: request.supplyPeriod, currency: "EUR", taxTreatment: request.taxTreatment, savingsVsBaseline: comparableSavings, warnings: [...componentWarning(request), ...(regulated === null || netOfTaxComplete ? [] : [regulated.partialWarning]), ...(request.baseline !== undefined && baselineScope !== costScope ? ["BASELINE_COST_SCOPE_MISMATCH"] : []), ...missingOfficial.map((item) => `OFFICIAL_VALUE_MISSING:${item}`), ...bta6PowerNotices, ...skippedOneOffs.map((fee) => `${request.vector === "GAS" ? "GAS" : "EE"}_ONE_OFF_CONDITIONAL_EXCLUDED:${fee.feeId}`), ...(request.vector === "GAS" && request.sourceBill ? ["GAS_REGULATED_NOT_CALCULATED"] : [])] };
 }
 
 export async function calculateApprovedOffer(cteRepository: CteArchiveRepository, marketRepository: MarketArchiveRepository, request: SimulationRequest, archiveId: string, dependencies: CalculationDependencies = {}): Promise<CalculationResult> { const prepared = await prepareApprovedOffer(cteRepository, marketRepository, request, archiveId, dependencies.eligibilityOverriddenCteIds); return calculatePreparedOffer(request, prepared, dependencies); }

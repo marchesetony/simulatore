@@ -135,8 +135,13 @@ assert.match(appliedConditions({ vector: "EE", components: previous.components }
 
 // 3. Reconciliation of fattura 070990E.
 const excluded = [{ label: "Altre partite - Spese di sollecito", amount: 9 }, { label: "Altre partite - Spese RID impagato della fattura 064284E emessa il 06/10/2026", amount: 13 }];
-assert.deepEqual(invoiceReconciliation(211.23, excluded, 233.23), { comparable: 211.23, extraordinary: excluded, invoiceTotal: 233.23 });
-assert.equal(invoiceReconciliation(211.23, excluded.slice(0, 1), 233.23), null, "never reconciled when items are missing");
+assert.deepEqual(invoiceReconciliation(211.23, excluded, 233.23), { comparable: 211.23, extraordinary: excluded, invoiceTotal: 233.23, status: "RICONCILIATA", gap: 0, cause: null });
+// Tony 22/12/2026 18:02Z (regola 7): when items are missing the bill is never called reconciled, and the 13,00 € gap stays
+// visible with its cause instead of disappearing.
+const unreconciled = invoiceReconciliation(211.23, excluded.slice(0, 1), 233.23);
+assert.equal(unreconciled.status, "NON_RICONCILIATA");
+assert.equal(unreconciled.gap, 13);
+assert.match(unreconciled.cause, /dato mancante nella lettura/);
 assert.equal(invoiceReconciliation(null, excluded, 233.23), null);
 assert.match(excludedItemReason(excluded[0].label), /sollecito/);
 assert.match(excludedItemReason(excluded[1].label), /pagamento non andato a buon fine/);

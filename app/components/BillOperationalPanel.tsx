@@ -24,6 +24,7 @@ function featureVisibility(bill: BillDocumentModel): BillFeatureVisibility {
     REGULATORY_DETAILS: false,
     EXPANDED_RECEIPT: false,
     TECHNICAL_PROVENANCE: false,
+    INTERNAL_ANOMALIES: false,
   };
 }
 

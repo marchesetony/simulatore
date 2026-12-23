@@ -23,8 +23,9 @@ assert.equal(receipt.validUntil, "2026-11-30");
 
 // 3. A dearer offer shows a negative saving rather than hiding it.
 const dearer = buildQuoteReceipt({ vector: "GAS", offerSupplyCost: 120, analysis: { components: [], totals }, domestic: false, validUntil: null });
-// Tony (3/11): "busines sempre 22": for a business offer 22% is the rule, not an estimate from the bill.
-assert.equal(dearer.vatRate, 0.22); assert.equal(dearer.vatRateEstimated, false);
+// Tony 18/11 (regola IVA definitiva, supera il 3/11): with no rate printed on the bill the 22% is only an estimate and is
+// said so (vatRateEstimated), never a business rule applied automatically.
+assert.equal(dearer.vatRate, 0.22); assert.equal(dearer.vatRateEstimated, true);
 // Voci di spesa named as in the bill from 1/4/2026, delibera 386/2025 (Tony, 29/10).
 assert.equal(dearer.rows[0].label, "Spesa per la vendita di gas naturale");
 assert.equal(dearer.savings, -24.4);

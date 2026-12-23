@@ -89,7 +89,7 @@ console.log("PROPOSAL_PDF_OUTCOME=PASS");
 
 // The screen's cards, labels and badges use the same rule.
 const flow = readFileSync(new URL("../app/components/QuickQuoteFlow.tsx", import.meta.url), "utf8");
-assert.match(flow, /const headline = same \? sameCteHeadline\(receipt\.savingsPercent\) : outcomeTitle\(billOutcome, "sulla bolletta caricata"\);/);
+assert.match(flow, /const headline = same \? sameCteHeadline\(receipt\.savingsPercent, sameOfferDifferences\(receipt\)\) : outcomeTitle\(billOutcome, "sulla bolletta caricata"\);/);
 assert.match(flow, /outcomeTitle\(economicOutcome\(annualSaving\), "annuo previsto", "annua prevista"\)/);
 assert.match(flow, /index === 0 && savingDetermined\(offer\.receipt\) && economicOutcome\(offer\.receipt\.savings\) === "SAVING" \? <span className="status-badge positive">La più conveniente<\/span>/, "never «La più conveniente» for a maggior costo");
 assert.match(flow, /<small className="negative">\{OUTCOME_LABEL\.UNDETERMINED\}<\/small>/);

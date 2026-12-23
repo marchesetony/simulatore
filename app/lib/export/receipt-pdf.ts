@@ -245,7 +245,8 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
   if (presentation.sameOffer) {
     sheet.text("STESSA OFFERTA DELLA BOLLETTA", L + 14, sTop - 18, 7.5, { bold: true, color: tone });
     // Tony (16/11/2026): a same-CTE gap is a recalculation gap, never by itself a claim that the bill charges more than due.
-    sheet.text(`${presentation.savingsPercent !== null && Math.abs(presentation.savingsPercent) <= SAME_CTE_TOLERANCE_PERCENT ? "Scostamento di ricalcolo entro tolleranza" : "Scostamento da verificare voce per voce"}: ${euro(saving === null ? null : Math.abs(saving))}`, L + 14, sTop - 42, 12, { bold: true, color: tone });
+    // Tony 22/12/2026 18:02Z (regola 5): the gap named by its cause, as on screen.
+    sheet.text(`${presentation.sameOfferHeadline ? presentation.sameOfferHeadline.replace(/^Stessa CTE(?: della bolletta)? — /, "").replace(/^./, (letter) => letter.toUpperCase()).replace(/\s*\([^)]*%[^)]*\)/, "") : presentation.savingsPercent !== null && Math.abs(presentation.savingsPercent) <= SAME_CTE_TOLERANCE_PERCENT ? "Scostamento di ricalcolo da attribuire voce per voce" : "Scostamento da verificare voce per voce"}: ${euro(saving === null ? null : Math.abs(saving))}`, L + 14, sTop - 42, 12, { bold: true, color: tone });
     sheet.text("Verifica voce per voce nello scontrino qui sotto.", L + 14, sTop - 58, 7.5, { color: MUTED });
   } else {
     const title = (value: number | null, masculine: string, feminine: string) => { const outcome = economicOutcome(value); return outcome === "UNDETERMINED" ? OUTCOME_LABEL.UNDETERMINED : outcomeTitle(outcome, masculine, feminine); };
@@ -368,11 +369,17 @@ export function renderReceiptProposal(proposal: ProposalCanonicalSnapshot, prese
     sheet.section("Componenti normative non accertate");
     for (const line of unverified) sheet.paragraph(`- ${line}`, L + 4, R - L - 4, 8);
   }
+  // Tony 22/12/2026 18:02Z (protocollo di affidabilità, regola 5): a printed total that does not reconcile is stated with the
+  // gap in euro and its cause; nothing compensates it.
+  if (presentation.billUnreconciled && typeof presentation.billTotal === "number" && typeof presentation.billComparableTotal === "number") {
+    sheet.section("Totale della bolletta non riconciliato");
+    sheet.paragraph(`Totale fattura ${euro(presentation.billTotal)}; componenti confrontate ${euro(presentation.billComparableTotal)}${presentation.excluded.map((item) => ` + ${item.label.replace(/^Altre partite\s*-\s*/i, "")} ${euro(item.amount)}`).join("")}. Differenza ${euro(presentation.billUnreconciled.gap)}: ${presentation.billUnreconciled.cause}.`, L + 4, R - L - 4, 8);
+  }
   if (presentation.excluded.length) {
     sheet.section("Partite escluse dal confronto");
     for (const item of presentation.excluded) sheet.paragraph(`- ${item.label}: ${euro(item.amount)}${item.reason ? `, ${item.reason}` : ""}.`, L + 4, R - L - 4, 8);
     // Tony (21/12/2026): the invoice total reconciled from the document's items, the extraordinary items one by one.
-    if (typeof presentation.billComparableTotal === "number" && typeof presentation.billTotal === "number") sheet.paragraph(`Riconciliazione: componenti confrontabili ${euro(presentation.billComparableTotal)}${presentation.excluded.map((item) => ` + ${item.label.replace(/^Altre partite\s*-\s*/i, "")} ${euro(item.amount)}`).join("")} = totale fattura ${euro(presentation.billTotal)}.`, L + 4, R - L - 4, 8);
+    if (!presentation.billUnreconciled && typeof presentation.billComparableTotal === "number" && typeof presentation.billTotal === "number") sheet.paragraph(`Riconciliazione: componenti confrontabili ${euro(presentation.billComparableTotal)}${presentation.excluded.map((item) => ` + ${item.label.replace(/^Altre partite\s*-\s*/i, "")} ${euro(item.amount)}`).join("")} = totale fattura ${euro(presentation.billTotal)}.`, L + 4, R - L - 4, 8);
   }
 
   // Specchietto: the offer against the simulated bill.
