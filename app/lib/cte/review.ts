@@ -889,7 +889,7 @@ export function normalizeCteReview(record: Pick<CteIngestionRecord, "fields" | "
   return { currency: currency(text(currencyField)), commercialFields, notFoundFields, sources: sourced.sources, approvalGate };
 }
 
-export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vector" | "documentType" | "candidate"> & Partial<Pick<CteIngestionRecord, "reviewedCandidate" | "ingestionId" | "documentId" | "status" | "extractionNotes" | "sourceDocuments" | "clarifications" | "regulatoryFindings">> & { readonly tenantId?: string }, now?: string): CteApprovalGate {
+export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vector" | "documentType" | "candidate"> & Partial<Pick<CteIngestionRecord, "reviewedCandidate" | "ingestionId" | "documentId" | "status" | "extractionNotes" | "sourceDocuments" | "clarifications" | "regulatoryFindings" | "reservedApprovals">> & { readonly tenantId?: string }, now?: string): CteApprovalGate {
   // Tony 22/12/2026 14:43Z: an uncertain field whose clause is printed in the kept CTE counts as read from the document.
   if (record.sourceDocuments?.length && record.status !== "APPROVED") record = { ...record, fields: documentReadFields(record.fields, record.sourceDocuments) };
   const review = normalizeCteReview(record);
@@ -933,7 +933,7 @@ export function cteApprovalGate(record: Pick<CteIngestionRecord, "fields" | "vec
   }
   // Tony (22/12/2026, «VALIDAZIONE NORMATIVA ED ECONOMICA»): every open «Da chiarire» finding blocks approval with the
   // clause, the rule and the question; the contract is never changed to make it pass.
-  const regulatoryCheck = contract ? cteRegulatoryCheck({ vector: record.vector, fields: record.fields, extractionNotes: record.extractionNotes, contract, documents: record.sourceDocuments, clarifications: record.clarifications, recordedFindings: record.regulatoryFindings }) : undefined;
+  const regulatoryCheck = contract ? cteRegulatoryCheck({ vector: record.vector, fields: record.fields, extractionNotes: record.extractionNotes, contract, documents: record.sourceDocuments, clarifications: record.clarifications, recordedFindings: record.regulatoryFindings, reservedApprovals: record.reservedApprovals }) : undefined;
   // Tony 22/12/2026 14:43Z, punto 10: one concise reason in the red box; the findings with clauses, rules and questions
   // are listed once, grouped, in «Stato validazione». Every open finding still blocks approval.
   if (regulatoryCheck && record.status !== "APPROVED" && regulatoryCheck.openFindings.length) blockers.push({ code: "CLARIFICATION_REQUIRED", label: `${cteValidationReason(regulatoryCheck.openFindings)} ${regulatoryCheck.openFindings.some((finding) => finding.kind === "DIFFORMITA") ? "Serve una CTE corretta dal venditore: dettagli in «Stato validazione»." : "Dettagli e domande al venditore in «Stato validazione»."}`, required: true, finding: regulatoryCheck.openFindings[0] });

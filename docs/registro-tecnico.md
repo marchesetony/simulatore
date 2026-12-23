@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **57** · aggiornato il 23/12/2026 (PUN Index GME dalla Newsletter, conferma ARERA 343/2026; collaudo economico con quattro agenti: CTE come unico riferimento economico, anomalie interne riservate, partite straordinarie escluse con motivo, IVA della bolletta, periodicità delle componenti ARERA; commit unico in Preview su feature/access-management-v1)
+Versione registro: **58** · aggiornato il 23/12/2026 (approvazione con riserva delle anomalie CTE, commit unico in Preview autorizzato da Tony alle 11:57Z; PUN Index GME dalla Newsletter, conferma ARERA 343/2026; collaudo economico con quattro agenti: CTE come unico riferimento economico, anomalie interne riservate, partite straordinarie escluse con motivo, IVA della bolletta, periodicità delle componenti ARERA; commit unico in Preview su feature/access-management-v1)
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -1871,6 +1871,28 @@ Origine: Tony 23/12 09:56Z (completamento tecnico, quattro responsabilità: anal
 - Nessuna scrittura nel database e nessuna pubblicazione nell'archivio operativo.
 - La regola di validità dei trimestri (`verifiedOpenEndedUntil`) è nelle modifiche del motore dello stesso commit. Il collaudo ottobre–dicembre la replica nel test.
 - Suite sul codice unito al commit: 270 superati e 63 falliti, nessun fallimento nuovo rispetto alla base (3 test del servizio passano ora che le dipendenze del servizio sono installate).
+
+### 7.54 Approvazione con riserva delle anomalie CTE (23/12/2026, Tony 11:39Z e 11:57Z)
+
+Origine: Tony 23/12 11:39Z, «introduci nel validatore CTE di NEX un sistema di approvazione amministrativa per le anomalie contrattuali non risolte automaticamente». Preparata su `6b6bed5`; Tony 11:57Z ha autorizzato un commit e un solo push su feature/access-management-v1, solo Preview, dopo la prova a schermo. Nessuna scrittura nel database condiviso, nessuna modifica alla Production.
+
+**Chi:** solo l'amministratore (ADMIN) dell'azienda proprietaria della CTE (`app/lib/access/reserved-approval.ts`). Esclusi Direttore, Agente, Subagente, il proprietario della piattaforma e gli amministratori di altre aziende. Il controllo è ripetuto nel servizio e nelle due API; un tentativo rifiutato lascia un evento di audit DENIED.
+
+**Cosa:** solo anomalie interpretative o commerciali (`RESERVED_APPROVAL_CATEGORY` in `regulatory-check.ts`). Non approvabili, ciascuna con il motivo mostrato: errori di calcolo (oneri duplicati, totali della Scheda sommati), dati economici essenziali mancanti (termini della formula, perdite, soglie, formula contraddittoria), violazioni accertate (struttura delle offerte domestiche, preavviso del prezzo fisso).
+
+**Come:** prima della conferma la schermata mostra clausola originale e pagina, anomalia e norma, conseguenze, motivazione obbligatoria (10–256 caratteri). L'evento (append-only, campo `reservedApprovals` della lettura CTE) conserva amministratore, ruolo, azienda, data, motivazione, impronta dell'anomalia e versione documentale (SHA-256 dei documenti e del contratto letto). Il contratto non cambia mai.
+
+**Effetto:** l'anomalia approvata passa a «Approvato con riserva»; lo stato della CTE è «Approvata con riserva dall'amministratore», distinto da «Verificata automaticamente». L'approvazione automatica resta solo per le CTE verificate automaticamente. Restano obbligatori il pulsante «Approva CTE» e tutti i controlli del gate e del motore.
+
+**Versione e revoca:** un nuovo documento, una nuova lettura o un'anomalia cambiata riaprono il punto. La revoca (stessa autorizzazione, motivazione obbligatoria) è un nuovo evento; la rivalidazione sospende la CTE attiva.
+
+**CASA PROTETTA (punto 8):** `EXIT_FEE_NOT_ALLOWED` non è più una difformità bloccante: è un'anomalia da valutare con clausole (p. 4–5) e norma, «ammissibilità non presunta», approvabile con riserva.
+
+**Dati:** nessuna migrazione (raccolte a testo libero di `runtime_records`, campo nuovo opzionale). `main` 4949ba5 non legge il database condiviso.
+
+**Prova a schermo (locale, `next start`, Playwright, archivio locale cancellato a fine prova):** amministratore, Direttore, Agente, proprietario NEX e un'altra azienda; CTE sintetiche e il testo integrale di CASA PROTETTA, Family Fast e Be Relax. Esito: superata. Ha trovato un difetto, corretto prima del rilascio: l'audit rifiuta le chiavi che contengono «document» (`AUDIT_REDACTION_REQUIRED`), quindi l'approvazione veniva salvata senza audit e la schermata dava errore. Ora la versione va nell'audit come `versioneCte` e l'audit si scrive prima dell'evento (`beforeWrite`): senza audit l'approvazione non si salva. Il riquadro di conferma ha ora una voce per riga (`.cte-reserved-approval`).
+
+**Verifiche:** test nuovo `cte-approvazione-con-riserva` superato (anche le chiavi dell'audit e l'ordine audit → salvataggio); `cte-validator-v2` aggiornato al punto 8. Suite 271 superati e 63 falliti, gli stessi 63 della base. tsc 0 errori; ESLint 0 errori sui file toccati; build riuscita.
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 

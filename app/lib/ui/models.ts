@@ -157,9 +157,11 @@ export interface CteValidationFindingModel {
   readonly code: string;
   readonly severity: "DA_CHIARIRE" | "NON_CALCOLABILE" | "INFO";
   readonly kind: "AMBIGUITA" | "DIFFORMITA";
-  readonly state: "APERTO" | "RISOLTO";
+  readonly state: "APERTO" | "RISOLTO" | "APPROVATO_CON_RISERVA";
   readonly label: string;
   readonly subject?: string;
+  /** Tony 23/12/2026 11:39Z: whether «Approva con riserva» applies, why not, its consequences and the approval in force. */
+  readonly reservedApproval?: { readonly eligible: boolean; readonly category?: "INTERPRETATIVA" | "COMMERCIALE"; readonly reason?: string; readonly consequences?: string; readonly approvalId?: string; readonly approvedBy?: string; readonly approvedAt?: string; readonly motivation?: string };
   readonly clause: CteValidationClauseModel | null;
   /** Every clause and page where the same issue appears (validator v2). */
   readonly sources?: readonly CteValidationClauseModel[];
@@ -172,12 +174,15 @@ export interface CteValidationClauseModel { readonly document: string; readonly 
 /** Tony 22/12/2026 14:43Z, punto 2: how one component of the CTE was established. */
 export interface CteValidationComponentModel { readonly component: string; readonly value: string | null; readonly assessment: "DOCUMENTO" | "FONTE_REGOLATORIA" | "FORMULA" | "NON_DETERMINABILE" | "CONTRADDIZIONE"; readonly note: string; readonly sources: readonly CteValidationClauseModel[]; readonly rule?: string }
 export interface CteValidationClarificationModel { readonly clarificationId: string; readonly findingKey: string; readonly question: string; readonly answer: string; readonly sourceDocumentId: string | null; readonly answeredBy: string; readonly answeredAt: string }
+export interface CteReservedApprovalModel { readonly approvalId: string; readonly action: "APPROVE" | "REVOKE"; readonly revokes?: string; readonly findingKey: string; readonly findingCode: string; readonly findingLabel: string; readonly documentVersion: string; readonly motivation: string; readonly actorId: string; readonly actorRole: string; readonly at: string }
 export interface CteValidationViewModel {
   readonly ingestionId: string;
   readonly archiveId: string | null;
-  readonly status: "VERIFICATA" | "DA_CHIARIRE" | "BLOCCATA" | "POTENZIALE_DIFFORMITA" | "SCADUTA";
+  readonly status: "VERIFICATA" | "APPROVATA_CON_RISERVA" | "DA_CHIARIRE" | "BLOCCATA" | "POTENZIALE_DIFFORMITA" | "SCADUTA";
   readonly statusLabel: string;
-  readonly result: { readonly profile: { readonly norms: readonly { readonly ruleId: string; readonly source: string; readonly reference: string }[] }; readonly findings: readonly CteValidationFindingModel[]; readonly openFindings: readonly CteValidationFindingModel[]; readonly components?: readonly CteValidationComponentModel[]; readonly passedChecks?: readonly string[]; readonly verifiedRules?: readonly string[]; readonly reason?: string } | null;
+  readonly reservedApprovals?: readonly CteReservedApprovalModel[];
+  readonly canApproveWithReserve?: boolean;
+  readonly result: { readonly documentVersion?: string; readonly profile: { readonly norms: readonly { readonly ruleId: string; readonly source: string; readonly reference: string }[] }; readonly findings: readonly CteValidationFindingModel[]; readonly openFindings: readonly CteValidationFindingModel[]; readonly components?: readonly CteValidationComponentModel[]; readonly passedChecks?: readonly string[]; readonly verifiedRules?: readonly string[]; readonly reason?: string } | null;
   readonly documents: readonly { readonly documentId: string; readonly role: string; readonly fileName: string; readonly sha256: string; readonly size: number; readonly addedAt: string; readonly addedBy: string | null; readonly textStatus: string }[];
   readonly clarifications: readonly CteValidationClarificationModel[];
   readonly history: readonly { readonly validationId: string; readonly trigger: string; readonly actor: string; readonly at: string; readonly decision: string; readonly resultSha256: string }[];

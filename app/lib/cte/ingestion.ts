@@ -17,7 +17,7 @@ import type { CteApprovalAuditWriter } from "./archive/service.ts";
 import type { CteProviderPayloadCapture } from "./provider-diagnostics.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { persistCteProviderPayload } from "./provider-diagnostics.ts";
-import type { CteClarification, CteRegulatoryFinding, CteSourceDocument } from "./regulatory-check";
+import type { CteClarification, CteRegulatoryFinding, CteReservedApproval, CteSourceDocument } from "./regulatory-check";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { cteSourceDocument, documentReadFields, documentVoltageScopedContract } from "./regulatory-check.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -112,6 +112,8 @@ export interface CteIngestionRecord {
   readonly clarifications?: readonly CteClarification[];
   /** Tony 22/12/2026: every «Da chiarire» raised by a validation, kept so that a later correction cannot hide it. */
   readonly regulatoryFindings?: readonly CteRegulatoryFinding[];
+  /** Tony 23/12/2026 11:39Z: «Approva con riserva» and its revocations by the owning company's administrator (append-only). */
+  readonly reservedApprovals?: readonly CteReservedApproval[];
 }
 
 /** The original CTE as a source document: fingerprint and text for the regulatory check (cte/regulatory-check.ts). */

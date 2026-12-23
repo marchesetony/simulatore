@@ -102,7 +102,7 @@ export type CteRegulatoryFindingKind = "AMBIGUITA" | "DIFFORMITA";
  * Tony 22/12/2026 14:43Z, «Distingui tre esiti»: VERIFICATA (verificata automaticamente), DA_CHIARIRE (solo per dati
  * indispensabili), BLOCCATA (difformità sostanziale). POTENZIALE_DIFFORMITA is the v1 name of BLOCCATA, kept to read old records.
  */
-export type CteValidationStatus = "VERIFICATA" | "DA_CHIARIRE" | "BLOCCATA" | "POTENZIALE_DIFFORMITA" | "SCADUTA";
+export type CteValidationStatus = "VERIFICATA" | "APPROVATA_CON_RISERVA" | "DA_CHIARIRE" | "BLOCCATA" | "POTENZIALE_DIFFORMITA" | "SCADUTA";
 
 /** Tony 22/12/2026 14:43Z, punto 2: how each economic component of the CTE was established. */
 export type CteComponentAssessmentKind = "DOCUMENTO" | "FONTE_REGOLATORIA" | "FORMULA" | "NON_DETERMINABILE" | "CONTRADDIZIONE";
@@ -122,7 +122,11 @@ export interface CteComponentAssessment {
   /** Verified rule used, as «ID vN». */
   readonly rule?: string;
 }
-const DIFFORMITA_CODES: ReadonlySet<string> = new Set(["DOMESTIC_SEPARATE_SUPPLY_CHARGES", "DOMESTIC_MULTIPLE_FIXED_CHARGES", "DOMESTIC_DISPATCHING_NOT_CDISPD", "EXIT_FEE_NOT_ALLOWED", "FIXED_PRICE_NOTICE_MISSING"]);
+// Tony 23/12/2026 11:39Z, punto 8 («presenta la questione dei 69 € come anomalia da valutare, senza presumere che sia
+// automaticamente lecita o illecita»): an exit fee depends on facts the documents may not settle (customer category, the
+// exceptions of 302/2016 art. 6.5–6.6), so EXIT_FEE_NOT_ALLOWED is an anomaly to evaluate, no longer an ascertained
+// non-compliance. The structural household rules below stay ascertained violations.
+const DIFFORMITA_CODES: ReadonlySet<string> = new Set(["DOMESTIC_SEPARATE_SUPPLY_CHARGES", "DOMESTIC_MULTIPLE_FIXED_CHARGES", "DOMESTIC_DISPATCHING_NOT_CDISPD", "FIXED_PRICE_NOTICE_MISSING"]);
 
 export interface CteClauseReference {
   readonly document: string;
@@ -151,12 +155,120 @@ export interface CteRegulatoryFinding {
   readonly norm: CteNormReference | null;
   readonly question: string | null;
   readonly kind: CteRegulatoryFindingKind;
-  /** APERTO blocks; RISOLTO only when a new validation finds the anomaly resolved by the recorded clarification. */
-  readonly state: "APERTO" | "RISOLTO";
+  /** APERTO blocks; RISOLTO only when a new validation finds the anomaly resolved by the recorded clarification;
+   *  APPROVATO_CON_RISERVA when the owning company's administrator approved it with reserve (never an automatic outcome). */
+  readonly state: "APERTO" | "RISOLTO" | "APPROVATO_CON_RISERVA";
+  /** Tony 23/12/2026 11:39Z: whether «Approva con riserva» may be used on this finding, and the approval in force. */
+  readonly reservedApproval?: CteReservedApprovalState;
   /** Why the validation reached its state, in words (e.g. «il chiarimento registrato non risolve l'anomalia»). */
   readonly resolutionNote?: string;
   /** The answers recorded for this finding, latest last. */
   readonly clarifications?: readonly CteClarification[];
+}
+
+/**
+ * Tony 23/12/2026 11:39Z, «approvazione amministrativa per le anomalie contrattuali non risolte automaticamente»: one event of
+ * «Approva con riserva» or of its revocation, appended to the CTE reading (never edited). It binds the approval to the exact
+ * finding (fingerprint) and to the document version: a new version of the CTE, a new document or a changed reading needs a
+ * new evaluation. It is kept apart from the automatic normative verification, which never produces it.
+ */
+export interface CteReservedApproval {
+  readonly approvalId: string;
+  readonly action: "APPROVE" | "REVOKE";
+  /** For REVOKE: the approval revoked. */
+  readonly revokes?: string;
+  readonly findingKey: string;
+  readonly findingCode: CteRegulatoryFindingCode;
+  readonly findingLabel: string;
+  readonly findingFingerprint: string;
+  readonly clause: CteClauseReference | null;
+  readonly documentVersion: string;
+  readonly motivation: string;
+  readonly actorId: string;
+  readonly actorRole: string;
+  readonly tenantId: string;
+  readonly at: string;
+}
+export type CteReservedApprovalCategory = "INTERPRETATIVA" | "COMMERCIALE";
+export interface CteReservedApprovalState {
+  readonly eligible: boolean;
+  readonly category?: CteReservedApprovalCategory;
+  /** Why it cannot be approved with reserve (mathematical error, essential economic datum missing, ascertained violation). */
+  readonly reason?: string;
+  /** What approving it means for the simulations, shown before the confirmation. */
+  readonly consequences?: string;
+  /** The approval in force, when there is one. */
+  readonly approvalId?: string;
+  readonly approvedBy?: string;
+  readonly approvedAt?: string;
+  readonly motivation?: string;
+}
+
+/**
+ * Tony 23/12/2026 11:39Z, punto 2: «Approva con riserva» only for interpretative or commercial questions, never for
+ * mathematical errors, missing essential economic data or ascertained regulatory violations. Codes not listed are not
+ * approvable: a new code is excluded until it is classified here.
+ */
+export const RESERVED_APPROVAL_CATEGORY: Partial<Record<CteRegulatoryFindingCode, CteReservedApprovalCategory>> = {
+  COMMERCIAL_RESTRICTION_CONTRADICTORY: "COMMERCIALE",
+  CUSTOMER_SCOPE_CONTRADICTORY: "COMMERCIALE",
+  OFFER_CODE_INCONSISTENT: "INTERPRETATIVA",
+  SCHEDA_SPREAD_INCONSISTENT: "INTERPRETATIVA",
+  FIXED_FEE_CONTRADICTORY: "INTERPRETATIVA",
+  OFFER_VALIDITY_INCONSISTENT: "INTERPRETATIVA",
+  VOLTAGE_SCOPE_INCONSISTENT: "INTERPRETATIVA",
+  ECONOMIC_DURATION_INCONSISTENT: "INTERPRETATIVA",
+  OTHER_OFFER_DOCUMENT: "INTERPRETATIVA",
+  EXIT_FEE_NOT_ALLOWED: "INTERPRETATIVA",
+  EXIT_FEE_SCOPE_UNCLEAR: "INTERPRETATIVA",
+};
+const NOT_APPROVABLE_REASON: Partial<Record<CteRegulatoryFindingCode, string>> = {
+  REGULATED_CHARGE_DUPLICATED: "possibile doppio conteggio di una componente regolata: è un errore di calcolo, va corretto",
+  COMMERCIAL_CHARGE_DUPLICATED: "possibile doppio conteggio di un corrispettivo: è un errore di calcolo, va corretto",
+  SCHEDA_TOTAL_COUNTED: "totale della Scheda sommato alle voci: è un errore di calcolo, va corretto",
+  FORMULA_SYMBOL_UNDEFINED: "un termine della formula di prezzo non è definito: manca un dato economico essenziale",
+  LOSS_TREATMENT_NOT_STATED: "non è indicato come si applicano le perdite: manca un dato economico essenziale",
+  LOSS_TREATMENT_UNSPECIFIED: "non è indicato a quali componenti si applicano le perdite: manca un dato economico essenziale",
+  LOSS_TREATMENT_CONTRADICTORY: "trattamento delle perdite contraddittorio: manca un dato economico essenziale",
+  PRICE_FORMULA_CONTRADICTORY: "formula di prezzo contraddittoria: manca un dato economico essenziale",
+  ELIGIBILITY_THRESHOLD_MISSING: "soglia di consumo senza valore: manca il dato che decide a quali clienti si applica l'offerta",
+  DOMESTIC_SEPARATE_SUPPLY_CHARGES: "violazione accertata della struttura prevista per le offerte domestiche",
+  DOMESTIC_MULTIPLE_FIXED_CHARGES: "violazione accertata della struttura prevista per le offerte domestiche",
+  DOMESTIC_DISPATCHING_NOT_CDISPD: "violazione accertata della struttura prevista per le offerte domestiche",
+  FIXED_PRICE_NOTICE_MISSING: "violazione accertata dell'obbligo di avviso per il prezzo fisso",
+};
+const RESERVED_APPROVAL_CONSEQUENCE: Partial<Record<CteRegulatoryFindingCode, string>> = {
+  COMMERCIAL_RESTRICTION_CONTRADICTORY: "La CTE potrà essere usata nelle simulazioni senza la restrizione commerciale in dubbio: l'ammissibilità del cliente resta quella degli altri requisiti della CTE.",
+  CUSTOMER_SCOPE_CONTRADICTORY: "La CTE potrà essere usata per i clienti indicati dalla CTE stessa; il documento in contraddizione resta agli atti.",
+  EXIT_FEE_NOT_ALLOWED: "La CTE potrà essere usata nelle simulazioni con l'onere di recesso così come scritto nei documenti. L'approvazione non dichiara l'onere lecito né illecito: la responsabilità della valutazione resta all'azienda.",
+  EXIT_FEE_SCOPE_UNCLEAR: "La CTE potrà essere usata nelle simulazioni con la penale così come scritta nei documenti; la valutazione resta all'azienda.",
+};
+const DEFAULT_RESERVED_CONSEQUENCE = "La CTE potrà essere usata nelle simulazioni con i corrispettivi della CTE; la discrepanza resta registrata come anomalia approvata con riserva.";
+
+export function reservedApprovalEligibility(finding: Pick<CteRegulatoryFinding, "code" | "kind" | "severity">): CteReservedApprovalState {
+  const category = RESERVED_APPROVAL_CATEGORY[finding.code];
+  if (finding.severity !== "DA_CHIARIRE") return { eligible: false, reason: "non è un'anomalia bloccante" };
+  if (!category || finding.kind === "DIFFORMITA") return { eligible: false, reason: NOT_APPROVABLE_REASON[finding.code] ?? (finding.kind === "DIFFORMITA" ? "violazione normativa accertata" : "anomalia non classificata come interpretativa o commerciale") };
+  return { eligible: true, category, consequences: RESERVED_APPROVAL_CONSEQUENCE[finding.code] ?? DEFAULT_RESERVED_CONSEQUENCE };
+}
+
+/** The exact finding an approval refers to: code, subject, label and every clause with its page. */
+export function cteFindingFingerprint(finding: Pick<CteRegulatoryFinding, "code" | "subject" | "label" | "sources" | "clause">): string {
+  const sources = (finding.sources?.length ? finding.sources : finding.clause ? [finding.clause] : []).map((source) => `${source.role}|${source.page ?? ""}|${squash(source.text)}`).sort();
+  return createHash("sha256").update(JSON.stringify([finding.code, finding.subject ?? "", squash(finding.label), sources])).digest("hex");
+}
+
+/** The document version an approval refers to: the originals kept (SHA-256) and the contract read from them. */
+export function cteDocumentVersion(documents: readonly Pick<CteSourceDocument, "sha256">[] | undefined, contract: CteContract | null): string {
+  return createHash("sha256").update(JSON.stringify([(documents ?? []).map((document) => document.sha256).sort(), contract])).digest("hex");
+}
+
+/** Approvals in force: approved and not revoked, latest per finding. */
+export function activeReservedApprovals(events: readonly CteReservedApproval[] | undefined): readonly CteReservedApproval[] {
+  const revoked = new Set((events ?? []).filter((event) => event.action === "REVOKE" && event.revokes).map((event) => event.revokes as string));
+  const latest = new Map<string, CteReservedApproval>();
+  for (const event of events ?? []) if (event.action === "APPROVE" && !revoked.has(event.approvalId)) latest.set(event.findingKey, event);
+  return [...latest.values()];
 }
 
 export interface CteRegulatoryProfile {
@@ -185,6 +297,8 @@ export interface CteRegulatoryCheckResult {
   readonly verifiedRules?: readonly string[];
   /** v2: one line saying why the CTE is not verified (empty when it is). */
   readonly reason?: string;
+  /** Tony 23/12/2026 11:39Z: the version of the documents and contract this result refers to (approvals are bound to it). */
+  readonly documentVersion?: string;
 }
 
 interface ReadingField { readonly path: string; readonly value?: unknown; readonly sourcePage?: number | null; readonly sourceText?: string | null }
@@ -198,6 +312,8 @@ export interface CteRegulatoryCheckInput {
   readonly clarifications?: readonly CteClarification[];
   /** Findings recorded by earlier validations: a «Da chiarire» stays open until answered, even if a later correction hides it. */
   readonly recordedFindings?: readonly CteRegulatoryFinding[];
+  /** Tony 23/12/2026 11:39Z: «Approva con riserva» events of the owning company's administrator (append-only). */
+  readonly reservedApprovals?: readonly CteReservedApproval[];
 }
 
 interface Segment { readonly document: string; readonly role: CteClauseReference["role"]; readonly page: number | null; readonly text: string }
@@ -737,10 +853,10 @@ export function cteRegulatoryCheck(input: CteRegulatoryCheckInput): CteRegulator
       }
       const optional = mentionsService && !mandatory && !chosen;
       if (!(mentionsService && !mandatory && chosen)) {
-      for (const documentClause of documentClauses) add(optional ? "EXIT_FEE_SCOPE_UNCLEAR" : "EXIT_FEE_NOT_ALLOWED", "DA_CHIARIRE", optional ? `Penale di ${exitFee.amount} € per recesso anticipato legata a un servizio opzionale, in un contratto ${vector === "GAS" ? "gas" : "a prezzo variabile"}` : `Onere di recesso anticipato di ${exitFee.amount} € in un contratto ${vector === "GAS" ? "gas" : "a prezzo variabile"}${mentionsService ? (included ? " (servizio incluso nell'offerta, penale dovuta lasciando la fornitura)" : " (penale dovuta lasciando la fornitura)") : ""}`, documentClause, ruleById("EXIT_FEE"), optional ? "La penale si applica solo a chi ha scelto il servizio opzionale e solo per quel servizio, senza alcun onere sul recesso dalla fornitura di energia?" : "A quali clienti si applica l'onere di recesso? La CTE rientra nei casi ammessi dall'art. 6.5–6.6 dell'Allegato A 302/2016?", optional ? "penale" : "recesso");
+      for (const documentClause of documentClauses) add(optional ? "EXIT_FEE_SCOPE_UNCLEAR" : "EXIT_FEE_NOT_ALLOWED", "DA_CHIARIRE", optional ? `Penale di ${exitFee.amount} € per recesso anticipato legata a un servizio opzionale, in un contratto ${vector === "GAS" ? "gas" : "a prezzo variabile"}` : `Onere di recesso anticipato di ${exitFee.amount} € in un contratto ${vector === "GAS" ? "gas" : "a prezzo variabile"}${mentionsService ? (included ? " (servizio incluso nell'offerta, penale dovuta lasciando la fornitura)" : " (penale dovuta lasciando la fornitura)") : ""}: da valutare rispetto alla norma, ammissibilità non presunta`, documentClause, ruleById("EXIT_FEE"), optional ? "La penale si applica solo a chi ha scelto il servizio opzionale e solo per quel servizio, senza alcun onere sul recesso dalla fornitura di energia?" : "A quali clienti si applica l'onere di recesso? La CTE rientra nei casi ammessi dall'art. 6.5–6.6 dell'Allegato A 302/2016?", optional ? "penale" : "recesso");
       if (!documentClauses.length) {
         if (optional) add("EXIT_FEE_SCOPE_UNCLEAR", "DA_CHIARIRE", `Penale di ${exitFee.amount} € per recesso anticipato legata a un servizio opzionale, in un contratto ${vector === "GAS" ? "gas" : "a prezzo variabile"}`, clause, ruleById("EXIT_FEE"), "La penale si applica solo a chi ha scelto il servizio opzionale e solo per quel servizio, senza alcun onere sul recesso dalla fornitura di energia?", "penale");
-        else add("EXIT_FEE_NOT_ALLOWED", "DA_CHIARIRE", `Onere di recesso anticipato di ${exitFee.amount} € in un contratto ${vector === "GAS" ? "gas" : "a prezzo variabile"}`, clause, ruleById("EXIT_FEE"), "A quali clienti si applica l'onere di recesso? La CTE rientra nei casi ammessi dall'art. 6.5–6.6 dell'Allegato A 302/2016?", "recesso");
+        else add("EXIT_FEE_NOT_ALLOWED", "DA_CHIARIRE", `Onere di recesso anticipato di ${exitFee.amount} € in un contratto ${vector === "GAS" ? "gas" : "a prezzo variabile"}: da valutare rispetto alla norma, ammissibilità non presunta`, clause, ruleById("EXIT_FEE"), "A quali clienti si applica l'onere di recesso? La CTE rientra nei casi ammessi dall'art. 6.5–6.6 dell'Allegato A 302/2016?", "recesso");
       }
       }
     }
@@ -814,6 +930,20 @@ export function cteRegulatoryCheck(input: CteRegulatoryCheckInput): CteRegulator
         ? { ...base, state: "RISOLTO", resolutionNote: "Rivalidazione: dopo il chiarimento l'anomalia non si ripresenta sui documenti" }
         : { ...base, state: "APERTO", resolutionNote: "Segnalato da una validazione precedente: resta aperto finché non si registra un chiarimento" });
   }
+  // Tony 23/12/2026 11:39Z: an open finding the owning company's administrator approved with reserve, for this very finding
+  // and this document version, stops blocking; every other open finding keeps blocking. Approvals never touch the automatic
+  // checks above, and an approval of a finding that changed, or of another version of the documents, does not count.
+  const documentVersion = cteDocumentVersion(documents, contract);
+  const approvals = activeReservedApprovals(input.reservedApprovals);
+  const withReserve = judged.map((finding): CteRegulatoryFinding => {
+    if (finding.severity !== "DA_CHIARIRE" || finding.state !== "APERTO") return finding;
+    const eligibility = reservedApprovalEligibility(finding);
+    const approval = eligibility.eligible ? approvals.find((item) => item.findingKey === finding.key && item.findingFingerprint === cteFindingFingerprint(finding) && item.documentVersion === documentVersion) : undefined;
+    return approval
+      ? { ...finding, state: "APPROVATO_CON_RISERVA", reservedApproval: { ...eligibility, approvalId: approval.approvalId, approvedBy: approval.actorId, approvedAt: approval.at, motivation: approval.motivation }, resolutionNote: "Approvato con riserva dall'amministratore aziendale: non è una verifica automatica" }
+      : { ...finding, reservedApproval: eligibility };
+  });
+  judged.splice(0, judged.length, ...withReserve);
   const openFindings = judged.filter((finding) => finding.severity === "DA_CHIARIRE" && finding.state === "APERTO");
   for (const finding of openFindings) if (["LOSS_TREATMENT_CONTRADICTORY", "OFFER_CODE_INCONSISTENT", "SCHEDA_SPREAD_INCONSISTENT", "CUSTOMER_SCOPE_CONTRADICTORY", "COMMERCIAL_RESTRICTION_CONTRADICTORY", "PRICE_FORMULA_CONTRADICTORY", "FIXED_FEE_CONTRADICTORY"].includes(finding.code)) components.push({ component: finding.subject ?? finding.label, value: null, assessment: "CONTRADDIZIONE", note: finding.label, sources: finding.sources ?? (finding.clause ? [finding.clause] : []) });
   if (contract && !judged.some((finding) => finding.code === "FORMULA_SYMBOL_UNDEFINED")) passedChecks.push("Formula di prezzo: ogni termine è definito o ricondotto a una fonte ufficiale");
@@ -821,7 +951,8 @@ export function cteRegulatoryCheck(input: CteRegulatoryCheckInput): CteRegulator
   if (contract && !judged.some((finding) => finding.code === "REGULATED_CHARGE_DUPLICATED")) passedChecks.push("Nessun corrispettivo del venditore duplica una componente regolata");
   if (contract && !judged.some((finding) => finding.code.startsWith("DOMESTIC_") || finding.code.startsWith("EXIT_FEE_") || finding.code === "FIXED_PRICE_NOTICE_MISSING")) passedChecks.push("Condizioni ammesse dalle norme ARERA applicabili (struttura, recesso, avvisi)");
   const blocked = openFindings.some((finding) => finding.kind === "DIFFORMITA");
-  const status: Exclude<CteValidationStatus, "SCADUTA"> = blocked ? "BLOCCATA" : openFindings.length ? "DA_CHIARIRE" : "VERIFICATA";
+  const reserved = judged.some((finding) => finding.state === "APPROVATO_CON_RISERVA");
+  const status: Exclude<CteValidationStatus, "SCADUTA"> = blocked ? "BLOCCATA" : openFindings.length ? "DA_CHIARIRE" : reserved ? "APPROVATA_CON_RISERVA" : "VERIFICATA";
   return {
     checkVersion: CTE_REGULATORY_CHECK_VERSION,
     profile,
@@ -833,7 +964,8 @@ export function cteRegulatoryCheck(input: CteRegulatoryCheckInput): CteRegulator
     components,
     passedChecks,
     verifiedRules: [...rulesUsed],
-    reason: status === "VERIFICATA" ? "" : cteValidationReason(openFindings),
+    reason: status === "VERIFICATA" ? "" : status === "APPROVATA_CON_RISERVA" ? `Approvata con riserva dall'amministratore aziendale: ${judged.filter((finding) => finding.state === "APPROVATO_CON_RISERVA").map((finding) => finding.label.replace(/\.$/, "")).join("; ")}.` : cteValidationReason(openFindings),
+    documentVersion,
   };
 }
 
@@ -890,7 +1022,7 @@ export function cteValidationStatus(result: Pick<CteRegulatoryCheckResult, "stat
   return expired ? "SCADUTA" : result.status === "POTENZIALE_DIFFORMITA" ? "BLOCCATA" : result.status;
 }
 
-export const CTE_VALIDATION_STATUS_LABEL: Readonly<Record<CteValidationStatus, string>> = { VERIFICATA: "Verificata automaticamente", DA_CHIARIRE: "Da chiarire", BLOCCATA: "Bloccata per difformità sostanziale", POTENZIALE_DIFFORMITA: "Bloccata per difformità sostanziale", SCADUTA: "Scaduta" };
+export const CTE_VALIDATION_STATUS_LABEL: Readonly<Record<CteValidationStatus, string>> = { VERIFICATA: "Verificata automaticamente", APPROVATA_CON_RISERVA: "Approvata con riserva dall'amministratore", DA_CHIARIRE: "Da chiarire", BLOCCATA: "Bloccata per difformità sostanziale", POTENZIALE_DIFFORMITA: "Bloccata per difformità sostanziale", SCADUTA: "Scaduta" };
 
 /** The label the approval gate shows for an open finding: problem, clause, rule and question in one line. */
 export function cteFindingBlockerLabel(finding: CteRegulatoryFinding): string {
@@ -909,7 +1041,7 @@ export interface CteValidationRecord {
   readonly ingestionId: string;
   readonly archiveId: string | null;
   readonly archiveVersionId: string | null;
-  readonly trigger: "UPLOAD" | "REREAD" | "DOCUMENT_ADDED" | "CLARIFICATION" | "REVALIDATION" | "APPROVAL";
+  readonly trigger: "UPLOAD" | "REREAD" | "DOCUMENT_ADDED" | "CLARIFICATION" | "REVALIDATION" | "APPROVAL" | "RESERVED_APPROVAL" | "RESERVED_APPROVAL_REVOKED";
   readonly actor: string;
   readonly at: string;
   readonly result: CteRegulatoryCheckResult;

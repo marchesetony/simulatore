@@ -20,7 +20,7 @@ export async function GET(request: Request, context: Context): Promise<Response>
     if (!await canSeeInternalAnomalies(principal, repositories)) return Response.json({ error: { code: "INTERNAL_ANOMALIES_RESERVED", message: "Le anomalie interne della CTE sono riservate all'amministratore aziendale e agli utenti autorizzati", correlationId: "cte-regulatory-check-v2" } }, { status: 403, headers: CTE_INGESTION_HEADERS });
     const repository = repositories.cteArchives as CteIngestionRepository;
     const id = await resolveCteIngestionId(repository, principal.tenantId, requestedId);
-    const validation = await cteValidationView({ tenantId: principal.tenantId, ingestionId: id, repository, validations: repositories.cteValidations });
+    const validation = await cteValidationView({ tenantId: principal.tenantId, ingestionId: id, repository, validations: repositories.cteValidations, principal });
     return Response.json({ validation }, { headers: CTE_INGESTION_HEADERS });
   } catch (error) { return cteError(error); }
 }
@@ -38,7 +38,7 @@ export async function POST(request: Request, context: Context): Promise<Response
     // Tony 22/12/2026 14:43Z: «Rivalida CTE» on a CTE still in review approves it when it is verified automatically; an
     // approved and blocked CTE is never reactivated here (reactivation stays the separate, checked action).
     const approved = await autoApproveVerifiedCte({ principal, ingestionId: id, repositories, result: outcome.result });
-    const validation = await cteValidationView({ tenantId: principal.tenantId, ingestionId: id, repository, validations: repositories.cteValidations });
+    const validation = await cteValidationView({ tenantId: principal.tenantId, ingestionId: id, repository, validations: repositories.cteValidations, principal });
     return Response.json({ validation, suspended: outcome.suspended, approved }, { headers: CTE_INGESTION_HEADERS });
   } catch (error) { return cteError(error); }
 }

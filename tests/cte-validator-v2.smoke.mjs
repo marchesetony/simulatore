@@ -121,21 +121,27 @@ assert.equal(despacedText("Quota fissa 15 €/mese"), "Quota fissa 15 €/mese",
   assert.equal(option.status, "DA_CHIARIRE");
   assert.deepEqual(option.openFindings[0].sources.map((source) => source.page), [4, 5]);
   const plain = cteRegulatoryCheck({ vector: "EE", fields: exit("Onere di recesso anticipato di € 69,00."), contract: household(), documents: [doc(["Prezzo = PUN + 0,012 €/kWh, al lordo delle perdite di rete."])] });
-  assert.equal(plain.status, "BLOCCATA");
-  assert.equal(CTE_VALIDATION_STATUS_LABEL[plain.status], "Bloccata per difformità sostanziale");
-  assert.match(plain.reason, /^Bloccata per difformità sostanziale: Onere di recesso anticipato di 69 €/);
+  // Tony 23/12/2026 11:39Z, punto 8: an exit fee is an anomaly to evaluate, neither presumed lawful nor unlawful.
+  assert.equal(plain.status, "DA_CHIARIRE");
+  assert.equal(plain.openFindings[0].kind, "AMBIGUITA");
+  assert.match(plain.openFindings[0].label, /^Onere di recesso anticipato di 69 €.*da valutare rispetto alla norma, ammissibilità non presunta$/);
+  assert.equal(CTE_VALIDATION_STATUS_LABEL.BLOCCATA, "Bloccata per difformità sostanziale");
   assert.equal(cteValidationStatus({ status: "POTENZIALE_DIFFORMITA" }, false), "BLOCCATA", "v1 records read as blocked");
   assert.equal(CTE_VALIDATION_STATUS_LABEL.VERIFICATA, "Verificata automaticamente");
 }
 
 // Tony 22/12/2026 15:31Z: «Non presumere che sia facoltativa». CASA PROTETTA p.4–5: the policy is INCLUDED in the offer
 // and the 69 € is due on leaving the supply before 12 months → a mandatory exit fee of a variable-price household offer:
-// blocked, no clarification. Optional only when the documents say the customer chooses the service.
+// (Superseded by Tony 23/12/2026 11:39Z punto 8: now an anomaly to evaluate.) Optional only when the documents say the customer chooses the service.
 {
   const exit = (sourceText) => [{ path: "commercialTerms.exitFee", value: { amount: 69, currency: "EUR", sourceText }, sourcePage: 5, sourceText }];
   const casa = cteRegulatoryCheck({ vector: "EE", fields: exit("In caso di recesso anticipato prima dei 12 mesi di fornitura il cliente avrà una penale per l'opzione copertura polizza CASA PROTETTA di € 69,00."), contract: household(), documents: [doc(["Prezzo = PUN + 0,012 €/kWh, al lordo delle perdite di rete. Non sono previsti prodotti e/o servizi aggiuntivi.", "x", "x", "INCLUSA nell'offerta CASA PROTETTA: polizza omaggio casa valida 12 mesi dalla data di sottoscrizione. In caso di recesso anticipato prima dei 12 mesi di fornitura sono previsti oneri di recesso come da condizioni ONERI DI RECESSO ANTICIPATO di € 69,00 come descritto nella scheda sintetica.", "In caso di recesso anticipato prima dei 12 mesi di fornitura il cliente avrà una penale per l'opzione copertura polizza CASA PROTETTA di € 69,00."])] });
   assert.deepEqual(open(casa), ["EXIT_FEE_NOT_ALLOWED"]);
-  assert.equal(casa.status, "BLOCCATA");
+  // Tony 23/12/2026 11:39Z, punto 8: «presenta la questione dei 69 € come anomalia da valutare, senza presumere che sia
+  // automaticamente lecita o illecita». Clauses and norm stay on the finding; no verdict.
+  assert.equal(casa.status, "DA_CHIARIRE");
+  assert.equal(casa.openFindings[0].kind, "AMBIGUITA");
+  assert.ok(casa.openFindings[0].norm, "the norm to consider is shown");
   assert.deepEqual(casa.openFindings[0].sources.map((source) => source.page), [4, 5]);
   assert.match(casa.openFindings[0].label, /servizio incluso nell'offerta, penale dovuta lasciando la fornitura/);
   const chosen = cteRegulatoryCheck({ vector: "EE", fields: exit("Per la polizza facoltativa è prevista una penale di € 69,00 se il cliente disdice la polizza prima di 12 mesi."), contract: household(), documents: [doc(["Prezzo = PUN + 0,012 €/kWh, al lordo delle perdite di rete. La polizza casa è facoltativa, a scelta del cliente, con un costo separato.", "Per la polizza facoltativa è prevista una penale di € 69,00 se il cliente disdice la polizza prima di 12 mesi."])] });

@@ -9,7 +9,12 @@ import type { DocumentStoragePort } from "../foundation/real-bill";
 import type { TenantRecord, TenantRecordRepository } from "../persistence/types";
 import type { CteArchiveRepository } from "./archive/types";
 import type { CteIngestionRecord, CteIngestionRepository } from "./ingestion";
-import type { CteClarification, CteRegulatoryCheckResult, CteSourceDocumentRole, CteValidationRecord, CteValidationStatus } from "./regulatory-check";
+import type { AuthenticatedPrincipal } from "../auth/types";
+import type { CteClarification, CteRegulatoryCheckResult, CteReservedApproval, CteSourceDocumentRole, CteValidationRecord, CteValidationStatus } from "./regulatory-check";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { activeReservedApprovals, cteFindingFingerprint, reservedApprovalEligibility } from "./regulatory-check.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { canApproveWithReserve } from "../access/reserved-approval.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { validateCteUpload, withCteIngestionLock } from "./ingestion.ts";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
@@ -72,6 +77,54 @@ export async function recordCteClarification(input: { readonly tenantId: string;
     const clarification: CteClarification = { clarificationId: `cte-clarification-${randomUUID()}`, findingKey: finding.key, question: finding.question ?? finding.label, answer, sourceDocumentId: input.sourceDocumentId ?? null, answeredBy: input.actor, answeredAt: at };
     // Append-only: a later answer to the same question supersedes the earlier one in the check, both stay in the history.
     return input.repository.put({ tenantId: input.tenantId, recordId: current.recordId, expectedVersion: current.version, payload: { ...current.payload, clarifications: [...(current.payload.clarifications ?? []), clarification] }, now: at });
+  });
+}
+
+/** Tony 23/12/2026 11:39Z, punto 3: the motivation is mandatory; 256 characters, as for the other reasoned decisions. */
+export const RESERVED_APPROVAL_MOTIVATION_MIN = 10;
+export const RESERVED_APPROVAL_MOTIVATION_MAX = 256;
+function motivationOf(value: unknown): string {
+  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (text.length < RESERVED_APPROVAL_MOTIVATION_MIN || text.length > RESERVED_APPROVAL_MOTIVATION_MAX) fail("CTE_RESERVED_APPROVAL_MOTIVATION_INVALID");
+  return text;
+}
+
+/**
+ * Tony 23/12/2026 11:39Z, «Approva con riserva»: the owning company's administrator approves one open finding that is an
+ * interpretative or commercial question. The event is appended to the reading with the finding fingerprint and the document
+ * version; the contract is never changed, and only a new validation (run by the caller) makes the CTE usable.
+ */
+export async function approveCteFindingWithReserve(input: { readonly principal: AuthenticatedPrincipal; readonly ingestionId: string; readonly findingKey: string; readonly motivation: unknown; readonly expectedDocumentVersion?: string | null; readonly repository: CteIngestionRepository; readonly beforeWrite?: (approval: CteReservedApproval) => Promise<void> }): Promise<{ readonly record: TenantRecord<CteIngestionRecord>; readonly approval: CteReservedApproval }> {
+  const { principal } = input;
+  if (!canApproveWithReserve(principal, principal.tenantId)) fail("CTE_RESERVED_APPROVAL_FORBIDDEN");
+  const motivation = motivationOf(input.motivation);
+  return withCteIngestionLock(`${principal.tenantId}:${input.ingestionId}`, async () => {
+    const current = await loaded(input.repository, principal.tenantId, input.ingestionId);
+    const check = regulatoryCheckOf(current.payload, principal.tenantId) ?? fail("CTE_REVIEW_CANDIDATE_UNAVAILABLE");
+    // The screen confirmed a given version: if the documents or the reading changed meanwhile, the evaluation is redone.
+    if (input.expectedDocumentVersion && check.documentVersion !== input.expectedDocumentVersion) fail("CTE_RESERVED_APPROVAL_VERSION_CHANGED");
+    const finding = check.openFindings.find((candidate) => candidate.key === input.findingKey) ?? fail("CTE_RESERVED_APPROVAL_FINDING_NOT_OPEN");
+    if (!reservedApprovalEligibility(finding).eligible) fail("CTE_RESERVED_APPROVAL_NOT_ALLOWED");
+    const approval: CteReservedApproval = { approvalId: `cte-reserved-approval-${randomUUID()}`, action: "APPROVE", findingKey: finding.key, findingCode: finding.code, findingLabel: finding.label, findingFingerprint: cteFindingFingerprint(finding), clause: finding.clause, documentVersion: check.documentVersion ?? "", motivation, actorId: principal.userId, actorRole: principal.role, tenantId: principal.tenantId, at: nowIso() };
+    // The audit is written before the approval: an approval that cannot be audited is never stored.
+    if (input.beforeWrite) await input.beforeWrite(approval);
+    const record = await input.repository.put({ tenantId: principal.tenantId, recordId: current.recordId, expectedVersion: current.version, payload: { ...current.payload, reservedApprovals: [...(current.payload.reservedApprovals ?? []), approval] }, now: approval.at });
+    return { record, approval };
+  });
+}
+
+/** Revocation of an approval in force (punto 5): appended, never deleted; the caller revalidates, which suspends an active CTE. */
+export async function revokeCteReservedApproval(input: { readonly principal: AuthenticatedPrincipal; readonly ingestionId: string; readonly approvalId: string; readonly motivation: unknown; readonly repository: CteIngestionRepository; readonly beforeWrite?: (revocation: CteReservedApproval) => Promise<void> }): Promise<{ readonly record: TenantRecord<CteIngestionRecord>; readonly revocation: CteReservedApproval }> {
+  const { principal } = input;
+  if (!canApproveWithReserve(principal, principal.tenantId)) fail("CTE_RESERVED_APPROVAL_FORBIDDEN");
+  const motivation = motivationOf(input.motivation);
+  return withCteIngestionLock(`${principal.tenantId}:${input.ingestionId}`, async () => {
+    const current = await loaded(input.repository, principal.tenantId, input.ingestionId);
+    const approved = activeReservedApprovals(current.payload.reservedApprovals).find((item) => item.approvalId === input.approvalId) ?? fail("CTE_RESERVED_APPROVAL_NOT_FOUND");
+    const revocation: CteReservedApproval = { ...approved, approvalId: `cte-reserved-revocation-${randomUUID()}`, action: "REVOKE", revokes: approved.approvalId, motivation, actorId: principal.userId, actorRole: principal.role, tenantId: principal.tenantId, at: nowIso() };
+    if (input.beforeWrite) await input.beforeWrite(revocation);
+    const record = await input.repository.put({ tenantId: principal.tenantId, recordId: current.recordId, expectedVersion: current.version, payload: { ...current.payload, reservedApprovals: [...(current.payload.reservedApprovals ?? []), revocation] }, now: revocation.at });
+    return { record, revocation };
   });
 }
 
@@ -140,11 +193,14 @@ export interface CteValidationView {
   readonly result: CteRegulatoryCheckResult | null;
   readonly documents: readonly { readonly documentId: string; readonly role: CteSourceDocumentRole; readonly fileName: string; readonly sha256: string; readonly size: number; readonly addedAt: string; readonly addedBy: string | null; readonly textStatus: string }[];
   readonly clarifications: readonly CteClarification[];
+  /** Tony 23/12/2026 11:39Z: every «Approva con riserva» and revocation, and whether the requester may approve. */
+  readonly reservedApprovals: readonly CteReservedApproval[];
+  readonly canApproveWithReserve: boolean;
   readonly history: readonly Pick<CteValidationRecord, "validationId" | "trigger" | "actor" | "at" | "decision" | "resultSha256">[];
 }
 
 /** «Stato validazione» of one CTE, without the documents' text: what the screen shows. */
-export async function cteValidationView(input: { readonly tenantId: string; readonly ingestionId: string; readonly repository: CteIngestionRepository; readonly validations: CteValidationRepository; readonly now?: string }): Promise<CteValidationView> {
+export async function cteValidationView(input: { readonly tenantId: string; readonly ingestionId: string; readonly repository: CteIngestionRepository; readonly validations: CteValidationRepository; readonly now?: string; readonly principal?: Pick<AuthenticatedPrincipal, "role" | "tenantId"> }): Promise<CteValidationView> {
   const current = await loaded(input.repository, input.tenantId, input.ingestionId);
   const payload = current.payload;
   const result = regulatoryCheckOf(payload, input.tenantId);
@@ -160,6 +216,8 @@ export async function cteValidationView(input: { readonly tenantId: string; read
     result,
     documents: (payload.sourceDocuments ?? []).map(({ documentId, role, fileName, sha256, size, addedAt, addedBy, textStatus }) => ({ documentId, role, fileName, sha256, size, addedAt, addedBy, textStatus })),
     clarifications: payload.clarifications ?? [],
+    reservedApprovals: payload.reservedApprovals ?? [],
+    canApproveWithReserve: input.principal ? canApproveWithReserve(input.principal, input.tenantId) : false,
     history,
   };
 }
