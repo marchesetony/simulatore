@@ -190,6 +190,26 @@ export class SupabaseRecordRepository<TPayload> implements TenantRecordRepositor
     return rows.map((row) => normalizeRuntimeRow<TPayload>(row, tenantId, row.record_id));
   }
 
+  /**
+   * Tony 23/12/2026 (storico approvazioni CTE): filtered on `payload->>field`, read page by page (1,000 rows, the default
+   * server limit) in creation order, so the records written while reading land on the last pages instead of shifting the
+   * earlier ones. `complete` is false only when the page cap is reached; a provider error throws, as for list().
+   */
+  async listWhere(tenantId: string, field: string, values: readonly string[], options: { readonly maxPages?: number } = {}): Promise<{ readonly records: readonly TenantRecord<TPayload>[]; readonly complete: boolean }> {
+    assertTenant(tenantId);
+    if (!/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(field) || values.length === 0 || values.length > 50 || values.some((value) => !/^[A-Za-z0-9_.:-]{1,120}$/.test(value))) throw new Error("PERSISTENCE_FILTER_INVALID");
+    const pageSize = 1000;
+    const maxPages = Math.max(1, Math.min(options.maxPages ?? 200, 1000));
+    const seen = new Map<string, TenantRecord<TPayload>>();
+    for (let page = 0; page < maxPages; page += 1) {
+      const query = this.client.from(RUNTIME_RECORDS_TABLE).select("collection,tenant_id,record_id,schema_version,version,created_at,updated_at,payload,idempotency_key").eq("collection", this.collection).eq("tenant_id", tenantId).in(`payload->>${field}`, [...values]).order("created_at", { ascending: true }).order("record_id", { ascending: true }).range(page * pageSize, page * pageSize + pageSize - 1);
+      const rows = await unwrap(query as unknown as QueryResult<RuntimeRow[]>);
+      for (const row of rows) seen.set(row.record_id, normalizeRuntimeRow<TPayload>(row, tenantId, row.record_id));
+      if (rows.length < pageSize) return { records: [...seen.values()], complete: true };
+    }
+    return { records: [...seen.values()], complete: false };
+  }
+
   async put(input: PutRecordInput<TPayload>): Promise<TenantRecord<TPayload>> { return this.write(input, false); }
   async append(input: PutRecordInput<TPayload>): Promise<TenantRecord<TPayload>> { return this.write(input, true); }
 

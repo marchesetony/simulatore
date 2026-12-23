@@ -15,7 +15,8 @@ assert.deepEqual(list("COMPANY_MAIN_MENU"), ["quote", "customers", "archive", "p
 // Tony (14/12/2026, accorpamenti approvati): «CTE» = Archivio CTE + Catena e CTE; «Azienda e squadra» = Azienda + Accessi;
 // «Altre funzioni» inside «Gestione e configurazione». Pages stay separate, reached by tabs.
 const entries = [...shell.matchAll(/\{ label: "([^"]+)", short: "[A-Z]", pages: (\[[^\]]*\]) \}/g)].map((match) => ({ label: match[1], pages: JSON.parse(match[2]) }));
-assert.deepEqual(entries, [{ label: "CTE", pages: ["cte", "chain"] }, { label: "Dati di mercato", pages: ["market"] }, { label: "Azienda e squadra", pages: ["company", "access"] }]);
+// Tony (23/12/2026 12:49Z): «Storico approvazioni CTE» is a third page of «CTE», for the company administrator only.
+assert.deepEqual(entries, [{ label: "CTE", pages: ["cte", "chain", "approvals"] }, { label: "Dati di mercato", pages: ["market"] }, { label: "Azienda e squadra", pages: ["company", "access"] }]);
 // Every page a role saw before is still reachable: main + merged entries cover the company administrator's menu, nothing more.
 const admin = roleList("COMPANY_ADMIN_SECTIONS");
 assert.deepEqual([...list("COMPANY_MAIN_MENU"), ...entries.flatMap((entry) => entry.pages)].sort(), [...admin].sort(), "same pages, grouped");

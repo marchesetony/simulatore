@@ -100,9 +100,10 @@ const coverage = {
   const room = await readFile("app/components/ControlRoom.tsx", "utf8");
   const access = await readFile("app/components/AccessPanel.tsx", "utf8");
   const cleanup = await readFile("app/components/ArchiveCleanupPanel.tsx", "utf8");
-  assert.match(shell, /const PLATFORM_SECTIONS: readonly string\[\] = \["dashboard", "access", "official", "testarea", "system"\];/);
+  // Tony (23/12/2026 12:49Z): «Storico approvazioni CTE» added to the Control Room (read only).
+  assert.match(shell, /const PLATFORM_SECTIONS: readonly string\[\] = \["dashboard", "access", "approvals", "official", "testarea", "system"\];/);
   // Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): the fifth entry «Area di Prova» (declared change of the expected menu).
-  assert.match(shell, /dashboard: "Riepilogo", access: "Aziende", official: "Dati ufficiali", testarea: "Area di Prova", system: "Manutenzione"/);
+  assert.match(shell, /dashboard: "Riepilogo", access: "Aziende", approvals: "Storico approvazioni CTE", official: "Dati ufficiali", testarea: "Area di Prova", system: "Manutenzione"/);
   assert.match(shell, /item\.id !== "official"/, "«Dati ufficiali» of the owner never in a company's «Altre funzioni»");
   assert.match(shell, /section === "official" && platformTenant \? <OwnerOfficialData \/>/);
   assert.doesNotMatch(room, /Phase 6|readiness contract|Principal/, "no server internals on the main screens");

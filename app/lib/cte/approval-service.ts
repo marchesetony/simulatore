@@ -21,11 +21,18 @@ import { cteApprovalGate } from "./review.ts";
 import type { CteRegulatoryCheckResult } from "./regulatory-check";
 // @ts-expect-error Node's strip-only test runner requires the explicit extension.
 import { validateCteIngestion } from "./regulatory-workflow.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { PLATFORM_TENANT_ID } from "../access/types.ts";
+// @ts-expect-error Node's strip-only test runner requires the explicit extension.
+import { approvalAuditDetails } from "./approval-history.ts";
 
 type Repositories = Pick<RuntimeRepositories, "cteArchives" | "cteArchiveRepository" | "cteValidations">;
 
 export async function approveCteIngestionIntoArchive(input: { readonly principal: AuthenticatedPrincipal; readonly ingestionId: string; readonly repositories: Repositories; readonly automatic?: boolean }): Promise<ApproveCteIngestionResult> {
   const { principal, repositories } = input;
+  // Tony 23/12/2026 12:49Z, punto 11: the NEX owner never approves a CTE, by hand or automatically (defence in depth: the
+  // routes refuse first and record the attempt).
+  if (principal.tenantId === PLATFORM_TENANT_ID) throw new Error("CTE_APPROVAL_FORBIDDEN");
   const result = await approveCteIngestion({
     tenantId: principal.tenantId,
     ingestionId: input.ingestionId,
@@ -59,13 +66,14 @@ export async function approveCteIngestionIntoArchive(input: { readonly principal
  */
 export async function autoApproveVerifiedCte(input: { readonly principal: AuthenticatedPrincipal; readonly ingestionId: string; readonly repositories: Repositories; readonly result: CteRegulatoryCheckResult }): Promise<boolean> {
   if (input.result.status !== "VERIFICATA" || input.result.outcome !== "VALIDATA") return false;
+  if (input.principal.tenantId === PLATFORM_TENANT_ID) return false;
   const repository = input.repositories.cteArchives as CteIngestionRepository;
   const current = await repository.get(input.principal.tenantId, input.ingestionId);
   if (!current || current.payload.status !== "REVIEW_REQUIRED") return false;
   if (!cteApprovalGate({ ...current.payload, tenantId: input.principal.tenantId }).approvalReady) return false;
   try {
     const approved = await approveCteIngestionIntoArchive({ principal: input.principal, ingestionId: input.ingestionId, repositories: input.repositories, automatic: true });
-    await recordRuntimeAudit({ tenantId: input.principal.tenantId, principal: input.principal, action: "CTE_INGESTION_AUTO_APPROVAL", resourceType: "CTE_INGESTION", resourceId: input.ingestionId, outcome: "ALLOWED", correlationId: "cte-regulatory-check-v2", metadata: { alreadyApproved: approved.alreadyApproved } });
+    await recordRuntimeAudit({ tenantId: input.principal.tenantId, principal: input.principal, action: "CTE_INGESTION_AUTO_APPROVAL", resourceType: "CTE_INGESTION", resourceId: input.ingestionId, outcome: "ALLOWED", correlationId: "cte-regulatory-check-v2", metadata: { alreadyApproved: approved.alreadyApproved, ...approvalAuditDetails(approved.record.payload) } });
     return !approved.alreadyApproved;
   } catch (error) {
     if (error instanceof Error && ["CTE_APPROVAL_BLOCKED", "CTE_REVIEW_REQUIRED"].includes(error.message)) return false;

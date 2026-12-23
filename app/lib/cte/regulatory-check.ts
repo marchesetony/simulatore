@@ -260,7 +260,12 @@ export function cteFindingFingerprint(finding: Pick<CteRegulatoryFinding, "code"
 
 /** The document version an approval refers to: the originals kept (SHA-256) and the contract read from them. */
 export function cteDocumentVersion(documents: readonly Pick<CteSourceDocument, "sha256">[] | undefined, contract: CteContract | null): string {
-  return createHash("sha256").update(JSON.stringify([(documents ?? []).map((document) => document.sha256).sort(), contract])).digest("hex");
+  // Tony 23/12/2026 12:49Z (collaudo dello storico): the version covers the documents and the terms read, not the approval
+  // state of the contract. «Approva CTE» writes the approval metadata (reviewer, date, decision) into the contract: hashing it
+  // reopened every anomaly approved with reserve right after the approval, and the post-approval validation then tried to
+  // suspend the CTE and failed (CTE_NOT_APPROVED, 503) with the CTE already approved.
+  const terms = contract ? (({ approval: _approval, ...rest }) => { void _approval; return rest; })(contract) : null;
+  return createHash("sha256").update(JSON.stringify([(documents ?? []).map((document) => document.sha256).sort(), terms])).digest("hex");
 }
 
 /** Approvals in force: approved and not revoked, latest per finding. */

@@ -35,6 +35,15 @@ export interface TenantRecordRepository<TPayload> {
   append(input: PutRecordInput<TPayload>): Promise<TenantRecord<TPayload>>;
 }
 
+/**
+ * Tony 23/12/2026 (storico approvazioni CTE): a read filtered on one top-level payload field, read in full. A plain list()
+ * from Supabase stops at the server's row limit (1,000 by default) without saying so; this read pages until the end and
+ * says whether it is complete (false only if its page cap was reached).
+ */
+export interface FilteredRecordRead<TPayload> {
+  listWhere(tenantId: string, field: string, values: readonly string[], options?: { readonly maxPages?: number }): Promise<{ readonly records: readonly TenantRecord<TPayload>[]; readonly complete: boolean }>;
+}
+
 export interface DeletableTenantRecordRepository<TPayload> extends TenantRecordRepository<TPayload> {
   delete(input: DeleteRecordInput): Promise<void>;
 }

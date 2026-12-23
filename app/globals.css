@@ -1096,3 +1096,15 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .test-area-publish-confirm input { min-height:44px; padding:8px 12px; border:2px solid #94a3b8; border-radius:8px; background:#fff; color:var(--ink); font-size:16px; letter-spacing:0.04em; }
 .test-area-publish-confirm input:focus { border-color:var(--navy); }
 .test-area-publish-confirm small { font-weight:400; font-size:12px; }
+/* Tony 23/12/2026 12:49Z: «Storico approvazioni CTE» */
+.approval-history-filters { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.approval-history-actions { display:flex; flex-wrap:wrap; align-items:end; gap:8px; }
+.approval-history-table td { overflow-wrap:anywhere; }
+.approval-history-table td:first-child { white-space:nowrap; }
+.responsive-table table.approval-history-table { min-width:900px; }
+.approval-history-table .approval-history-cte { min-width:190px; }
+.approval-history-table .status-badge { white-space:nowrap; }
+.approval-history-pages { display:flex; gap:8px; margin-bottom:8px; }
+.approval-history-incomplete ul { margin:4px 0; padding-left:18px; }
+.approval-history-note { display:block; margin-top:3px; color:var(--muted); font-size:11px; }
+@media (max-width:760px) { .approval-history-filters { grid-template-columns:1fr; } }

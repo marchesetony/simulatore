@@ -25,13 +25,15 @@ assert.doesNotMatch(shell, /Clienti e Forniture|Clienti e POD/, "the 24/11 combi
 assert.match(shell, /<CustomerRegistryPanel /, "«Clienti» is its own screen (3/12/2026)");
 assert.deepEqual(shell.match(/label: "Archivio bollette"/g), ['label: "Archivio bollette"'], "una sola voce Archivio bollette");
 // Tony (3/12/2026, "ANAGRAFICA AZIENDA E LOGO"): the company administrator has its own «Azienda» entry for data and logo.
-assert.deepEqual(menu("ADMIN"), ["quote", "customers", "archive", "proposals", "company", "cte", "market", "chain", "access"], "Amministratore: Archivio bollette e Azienda in più");
+// Tony (23/12/2026 12:49Z): «Storico approvazioni CTE» for the company administrator (not for the Direttore).
+assert.deepEqual(menu("ADMIN"), ["quote", "customers", "archive", "proposals", "company", "cte", "market", "chain", "access", "approvals"], "Amministratore: Archivio bollette e Azienda in più");
 assert.deepEqual(menu("ANALYST"), ["quote", "customers", "archive", "proposals", "cte"], "Direttore/Area Manager: Archivio CTE e Archivio bollette");
 assert.deepEqual(menu("VIEWER"), ["quote", "customers", "archive", "proposals"], "Agente: Archivio bollette (solo le sue)");
 // Tony (14/12/2026, «Control Room semplificata»): Riepilogo, Aziende, Dati ufficiali, Manutenzione (declared change of the expected menu).
 // Tony (14/12/2026, «AREA DI PROVA PERMANENTE»): fifth entry «Area di Prova»; inside the Area di Prova the owner has the
 // same menu as a company administrator (declared change of the expected menu).
-assert.deepEqual(menu("ADMIN", "tenant_piattaforma"), ["dashboard", "access", "official", "testarea", "system"], "Piattaforma: Control Room in cinque sezioni");
+// Tony (23/12/2026 12:49Z): sixth section «Storico approvazioni CTE», read only.
+assert.deepEqual(menu("ADMIN", "tenant_piattaforma"), ["dashboard", "access", "approvals", "official", "testarea", "system"], "Piattaforma: Control Room in sei sezioni");
 assert.deepEqual(menu("ADMIN", "tenant_area-prova"), menu("ADMIN"), "Area di Prova: stesso menu dell'amministratore aziendale");
 for (const role of ["ADMIN", "ANALYST", "VIEWER"]) for (const id of ["quote", "proposals"]) assert.ok(menu(role).includes(id), `${role} conserva ${id}`);
 for (const id of ["market", "chain", "access"]) assert.ok(!menu("ANALYST").includes(id), `ANALYST non vede ${id}`);

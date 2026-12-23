@@ -247,9 +247,9 @@ assert.equal(gateAfter.approvalReady, true, gateAfter.blockers.map((item) => ite
   const approve = await source("../app/api/cte/ingestion/[id]/reserved-approvals/route.ts");
   const revoke = await source("../app/api/cte/ingestion/[id]/reserved-approvals/revoke/route.ts");
   for (const route of [approve, revoke]) {
-    assert.match(route, /canApproveWithReserve\(principal, principal\.tenantId\)/);
-    assert.match(route, /outcome: "DENIED"/);
-    assert.match(route, /ROLE_NOT_COMPANY_ADMIN/);
+    // Tony 23/12/2026 12:49Z (audit accessi negati): the role check (canApproveWithReserve) and the DENIED audit moved to the
+    // shared server check, which records the reason (ruolo, azienda, permesso, risorsa); tests/cte-approval-history.smoke.mjs.
+    assert.match(route, /authorizeCteApproval\(\{ principal, operation: "(APPROVA_CON_RISERVA|REVOCA_RISERVA)"/);
     assert.match(route, /validateCteIngestion\(/);
   }
   for (const key of ["approvalId", "findingKey", "findingCode", "versioneCte", "motivation", "approvedAt"]) assert.match(approve, new RegExp(`${key}:`), key);

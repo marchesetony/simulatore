@@ -57,6 +57,12 @@ export class LocalFilesystemRepository<TPayload> implements TenantRecordReposito
     }
     return records;
   }
+  /** Same contract as the Supabase read: the local archive has no row limit, so the read is always complete. */
+  async listWhere(tenantId: string, field: string, values: readonly string[]): Promise<{ readonly records: readonly TenantRecord<TPayload>[]; readonly complete: boolean }> {
+    const wanted = new Set(values);
+    const records = (await this.list(tenantId)).filter((record) => { const payload = record.payload as unknown; return typeof payload === "object" && payload !== null && wanted.has(String((payload as Record<string, unknown>)[field])); });
+    return { records, complete: true };
+  }
   private async putUnlocked(input: PutRecordInput<TPayload>): Promise<TenantRecord<TPayload>> {
     const existing = await this.read(input.tenantId, input.recordId);
     if (input.idempotencyKey !== undefined) { const match = (await this.list(input.tenantId)).find((record) => record.recordId === input.recordId && record.idempotencyKey === input.idempotencyKey); if (match) return match; }

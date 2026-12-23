@@ -1,6 +1,6 @@
 # Registro tecnico del Simulatore EE
 
-Versione registro: **58** · aggiornato il 23/12/2026 (approvazione con riserva delle anomalie CTE, commit unico in Preview autorizzato da Tony alle 11:57Z; PUN Index GME dalla Newsletter, conferma ARERA 343/2026; collaudo economico con quattro agenti: CTE come unico riferimento economico, anomalie interne riservate, partite straordinarie escluse con motivo, IVA della bolletta, periodicità delle componenti ARERA; commit unico in Preview su feature/access-management-v1)
+Versione registro: **60** · aggiornato il 23/12/2026 (storico approvazioni CTE e audit degli accessi negati, commit unico in Preview autorizzato da Tony alle 14:26Z, §7.55; approvazione con riserva delle anomalie CTE, commit unico in Preview autorizzato da Tony alle 11:57Z; PUN Index GME dalla Newsletter, conferma ARERA 343/2026; collaudo economico con quattro agenti; commit unico in Preview su feature/access-management-v1)
 
 Questo è l'unico registro tecnico del progetto. Ogni modifica approvata aggiorna questo file nello stesso commit del codice.
 
@@ -1893,6 +1893,44 @@ Origine: Tony 23/12 11:39Z, «introduci nel validatore CTE di NEX un sistema di 
 **Prova a schermo (locale, `next start`, Playwright, archivio locale cancellato a fine prova):** amministratore, Direttore, Agente, proprietario NEX e un'altra azienda; CTE sintetiche e il testo integrale di CASA PROTETTA, Family Fast e Be Relax. Esito: superata. Ha trovato un difetto, corretto prima del rilascio: l'audit rifiuta le chiavi che contengono «document» (`AUDIT_REDACTION_REQUIRED`), quindi l'approvazione veniva salvata senza audit e la schermata dava errore. Ora la versione va nell'audit come `versioneCte` e l'audit si scrive prima dell'evento (`beforeWrite`): senza audit l'approvazione non si salva. Il riquadro di conferma ha ora una voce per riga (`.cte-reserved-approval`).
 
 **Verifiche:** test nuovo `cte-approvazione-con-riserva` superato (anche le chiavi dell'audit e l'ordine audit → salvataggio); `cte-validator-v2` aggiornato al punto 8. Suite 271 superati e 63 falliti, gli stessi 63 della base. tsc 0 errori; ESLint 0 errori sui file toccati; build riuscita.
+
+### 7.55 Storico approvazioni CTE e audit degli accessi negati (23/12/2026, Tony 12:49Z)
+
+Origine: Tony 23/12 12:49Z, «completare la tracciabilità delle approvazioni CTE e dei tentativi di accesso non autorizzati, mantenendo l'isolamento tra aziende». Preparato e provato in locale su `dfbf9b5`; commit unico e push su feature/access-management-v1 autorizzati da Tony il 23/12 alle 14:26Z (nessuna migrazione, nessuna scrittura nel database condiviso, Production invariata). Diff e rapporto in `audit/storico-approvazioni-cte-2026-12-23/` (cartella condivisa del progetto).
+
+**Controllo unico lato server** (`app/lib/cte/approval-access.ts`), usato da «Approva CTE», «Approva con riserva» e «Revoca approvazione»; sostituisce i controlli separati delle due rotte della riserva (nessun secondo sistema):
+- ruolo: «Approva CTE» Amministratore o Direttore (come prima); riserva e revoca solo l'Amministratore dell'azienda proprietaria; il proprietario NEX (tenant_piattaforma) nessuna delle tre, anche nel servizio (`approveCteIngestionIntoArchive` e approvazione automatica);
+- permesso: la membership esistente della persona (stato ACTIVE, non revocata, permesso `document:manage` per «Approva CTE», `tenant:manage` per riserva e revoca) e lo stato dell'account; chi non ha una membership registrata mantiene il comportamento del solo ruolo;
+- azienda e risorsa: la CTE si cerca solo nell'azienda del chiamante; se non c'è, il server verifica solo l'esistenza in un'altra azienda per classificare il tentativo; al chiamante risponde sempre «CTE non trovata».
+
+**Audit dei rifiuti** (raccolta `audit-events` esistente), scritto prima del rifiuto e senza toccare la CTE:
+- `CTE_APPROVAL_ACCESS_DENIED` nell'azienda di chi prova: identità, ruolo, azienda, operazione, risorsa, data, esito DENIED, motivo tra RUOLO_NON_AUTORIZZATO, AZIENDA_DIVERSA, PERMESSO_MANCANTE_O_REVOCATO, RISORSA_NON_ACCESSIBILE, id del tentativo;
+- `CTE_APPROVAL_ACCESS_NOTICE` nell'azienda proprietaria quando il tentativo viene da fuori: senza identità né azienda di chi ha provato;
+- `CTE_APPROVAL_REFUSED` («Rifiutata») quando una persona autorizzata è fermata dai controlli dell'operazione (gate, versione, anomalia non aperta o non approvabile, motivazione);
+- «Approva CTE» registra ora anche nome e versione della CTE; cookie, token, password e corpo della richiesta non sono mai registrati (l'audit rifiuta quelle chiavi e i valori null).
+
+**Storico** (`app/lib/cte/approval-history.ts`, `GET /api/cte/approval-history`, schermata `CteApprovalHistoryPanel`): approvazioni (anche automatiche), approvazioni con riserva, revoche, rifiuti e accessi negati, con azienda, CTE, versione, utente responsabile, data, motivazione ed esito; filtri azienda, CTE, periodo (date di Roma) ed esito, applicati e validati dal server. Proprietario NEX: voce «Storico approvazioni CTE» della Control Room, tutte le aziende, ogni tentativo tra aziende una sola volta con le due aziende. Amministratore aziendale: scheda «Storico approvazioni» sotto «CTE», solo la propria azienda. Direttore, Agente e Subagente: nessuna voce, il server risponde 403 e registra il tentativo.
+
+**Difetto trovato e corretto (presente in `dfbf9b5`):** «Approva CTE» su una CTE approvata con riserva rispondeva 503 dopo aver già approvato la CTE. La versione documentale includeva i metadati di approvazione del contratto: dopo l'approvazione la riserva non valeva più, la validazione successiva provava a sospendere la CTE e falliva (`CTE_NOT_APPROVED`). Ora `cteDocumentVersion` esclude il solo campo `approval`. Effetto: le eventuali approvazioni con riserva già registrate in Preview verrebbero ricalcolate con una versione diversa e il punto tornerebbe aperto (direzione prudente).
+
+**Verifiche:** test nuovo `cte-approval-history` superato (12 tentativi negati con i 4 motivi, avvisi all'azienda proprietaria, nessun segreto nei file dell'archivio, CTE invariata, rifiuti, riserva, revoca, approvazione, storico per i 5 utenti, filtri e loro errori, rotte protette). Aggiornati con la decisione di Tony 5 test che fissavano i menu o i controlli precedenti. Suite 274 superati e 64 falliti; i 64 sono gli stessi della base `dfbf9b5` (273 e 64). tsc 0 errori; ESLint: nessun errore nuovo (restano i 2 di `OperationalShell.tsx` già presenti); build riuscita con la rotta nuova. Prova a schermo in locale (`next start`, archivio locale cancellato a fine prova): proprietario NEX (anche telefono), amministratori di due aziende, Direttore.
+
+**Migrazioni:** nessuna. Eventi nuovi nella raccolta `audit-events` di `runtime_records`; `main` 4949ba5 non legge il database condiviso.
+
+**Membership obbligatoria (rilascio autorizzato da Tony alle 14:26Z):** verificato in sola lettura sul database reale che ogni utente attivo delle aziende (Energia Priva: Amministratore e Direttore; Area di Prova: Amministratore) ha una membership ACTIVE con il permesso richiesto; il proprietario NEX non ne ha ed è comunque escluso; l'unico altro utente è disattivato. Ora chi non ha una membership registrata è rifiutato con «Permesso mancante o revocato» (prima valeva il solo ruolo). Test: `cte-approval-history`, Direttore senza membership → 403 registrato, CTE invariata.
+
+**Storico completo oltre 1.000 eventi (stesso giorno, richiesta di completare la tracciabilità):** il database condiviso risponde con al massimo 1.000 righe per richiesta, quindi la semplice lettura degli eventi di un'azienda si fermava lì senza dirlo. Ora:
+- `FilteredRecordRead.listWhere` (`persistence/types.ts`): lettura filtrata sul campo del payload, implementata in `SupabaseRecordRepository` (filtro `payload->>action` sul server, pagine da 1.000 righe in ordine `created_at` + `record_id`, nessun evento letto due volte, al massimo 200 pagine; oltre, `complete: false`) e nell'archivio locale (sempre completa); campo e valori validati (`PERSISTENCE_FILTER_INVALID`);
+- lo storico legge solo le 7 azioni che lo riguardano; se la lettura non è finita, o un elenco di CTE o utenti arriva a 1.000, la risposta ha `complete: false` e il motivo per azienda; senza `listWhere` (lettura semplice) una risposta di 1.000 righe è considerata incompleta;
+- lo storico non mostra più solo i 500 più recenti: pagine da 500 dal più recente (parametro `pagina`, validato), pulsanti «Più recenti» e «Meno recenti»;
+- la schermata mostra il riquadro rosso «Storico incompleto: non tutti i dati sono stati letti» con l'elenco di ciò che manca.
+
+Test nuovo `cte-approval-history-pagination`: fornitore finto con lo stesso limite di 1.000 righe, 3.100 eventi di cui 1.300 di approvazione; la lettura semplice si ferma a 1.000, quella filtrata legge 1.300 in 2 pagine, lo storico conta 1.300 eventi in 3 pagine e li raggiunge tutti; con il limite di pagine o senza lettura filtrata lo storico si dichiara incompleto. Suite 275 superati e 64 falliti, gli stessi 64 della base. Prova a schermo locale con 619 eventi (2 pagine) e con una risposta incompleta simulata. Nessuna migrazione: il filtro usa la colonna `payload` esistente; un indice su `payload->>'action'` servirebbe solo per la velocità con archivi molto grandi. Non provato sul database reale (vincolo: nessuna scrittura né collaudo sul database condiviso).
+
+**Problemi residui:**
+- una sessione revocata o una membership sospesa sono già respinte all'accesso (401) senza identità: quei tentativi restano nell'audit di autenticazione, non nello storico;
+- i rifiuti generici registrati prima di questa modifica (`AUTHORIZATION_DENIAL`, per esempio di un Agente) non indicano la CTE e non entrano nello storico;
+- l'area di Prova resta approvabile dal proprietario solo entrando come amministratore dell'Area di Prova (scelta già approvata il 12/12).
 
 ## 8. Architettura degli agenti (approvata da Tony il 24/11/2026)
 
